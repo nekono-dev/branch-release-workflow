@@ -3,7 +3,7 @@
 // 通信なし（ローカルの一時の配布元）で確かめる。期限切れは、応答しない loopback の TCP 相手（外へは出ない）で確かめる。
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:net";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -484,6 +484,27 @@ export const runFreshStartStrategiesChecks = async (eq) => {
       const u = await s.update({ root: f.clone, latest: c.value.latest, plan: c.value.plan, deadline: deadlineIn() });
       eq("git 更新（分岐）: 更新せず failed、HEAD は独自の commit のまま、状態は unchanged", [u.ok, u.code, git(f.clone, ["rev-parse", "HEAD"]).out === own, u.state], [false, "failed", true, "unchanged"]);
       eq("git 更新（分岐）: 取り込みの手順（利用者が行う merge）を案内する", u.next.some((n) => n.includes("merge origin/main")), true);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // 空白・単一引用符を含む導入先: 表示する復旧コマンドは、シェルにそのまま渡して実行できる（要件 2.7）
+    const f = createFixture();
+    try {
+      const odd = join(mkdtempSync(join(tmpdir(), "fs-odd-")), "a b'c $x");
+      renameSync(f.clone, odd);
+      git(odd, ["switch", "-q", "-c", "dev/diverged"]);
+      commitFile(odd, "own.txt", "own\n");
+      f.advanceOrigin();
+      const c = await s.check({ root: odd, deadline: deadlineIn() });
+      const u = await s.update({ root: odd, latest: c.value.latest, plan: c.value.plan, deadline: deadlineIn() });
+      const merge = (u.next ?? []).find((n) => n.includes("merge"));
+      eq("git 復旧コマンド（特殊文字の導入先）: 取り込みの手順が表示される", Boolean(merge), true);
+      const cmd = merge ? merge.replace(/^[^:]*: /, "") : "false";
+      const r = spawnSync("sh", ["-c", cmd.replace(" merge ", " merge --no-edit ")], { encoding: "utf8" });
+      eq("git 復旧コマンド（特殊文字の導入先）: 表示されたコマンドを sh に渡すと実行でき、取り込める", [r.status, git(odd, ["log", "--oneline", "-1", "--merges"]).out !== ""], [0, true]);
+      rmSync(resolve(odd, ".."), { recursive: true, force: true });
     } finally {
       f.cleanup();
     }

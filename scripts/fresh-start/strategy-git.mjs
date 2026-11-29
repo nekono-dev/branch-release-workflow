@@ -23,6 +23,9 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
+
+// 表示する復旧コマンドの値を、シェルの 1 つの単語にする（空白・記号を含むときだけ単一引用符で囲み、そのまま実行できる）
+const sq = (v) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(String(v)) ? String(v) : `'${String(v).replace(/'/g, "'\\''")}'`);
 import { resolve } from "node:path";
 import { runBounded } from "./proc.mjs";
 
@@ -176,16 +179,16 @@ export function makeGitStrategy(run = runBounded, options = {}) {
 
   /** 更新の失敗（git の拒否を含む）。状態を読み直して state を決め、変わっていれば現在と元の位置を示す。 */
   async function failed({ root, deadline, before, detail, next, code = "failed", expired = false, entryName }) {
-    const restoreHint = (b) => (b.branch ? `git -C ${root} switch ${b.branch}` : `git -C ${root} switch --detach ${b.head}`);
+    const restoreHint = (b) => (b.branch ? `git -C ${sq(root)} switch ${sq(b.branch)}` : `git -C ${sq(root)} switch --detach ${sq(b.head)}`);
     if (expired) {
-      return { ok: false, code, detail: `${detail}（期限切れ・強制終了のため、状態を確定できません）`, next: [...next, `確認: git -C ${root} status`], state: "unknown", interrupted: true };
+      return { ok: false, code, detail: `${detail}（期限切れ・強制終了のため、状態を確定できません）`, next: [...next, `確認: git -C ${sq(root)} status`], state: "unknown", interrupted: true };
     }
     const read = await snapshot(root, deadline);
     if (read.broke) {
-      return { ok: false, code, detail: `${detail}（期限切れ・強制終了のため、状態を確定できません）`, next: [...next, `確認: git -C ${root} status`], state: "unknown", interrupted: true };
+      return { ok: false, code, detail: `${detail}（期限切れ・強制終了のため、状態を確定できません）`, next: [...next, `確認: git -C ${sq(root)} status`], state: "unknown", interrupted: true };
     }
     if (!read.snap) {
-      return { ok: false, code, detail, next: [...next, `確認: git -C ${root} status`], state: "unknown" };
+      return { ok: false, code, detail, next: [...next, `確認: git -C ${sq(root)} status`], state: "unknown" };
     }
     const after = read.snap;
     const state = judge(root, before, after, entryName);
@@ -195,7 +198,7 @@ export function makeGitStrategy(run = runBounded, options = {}) {
       text += `。現在のブランチ: ${after.branch || "（分離した HEAD）"}、HEAD: ${after.head}。元のブランチ: ${before.branch || "（分離した HEAD）"}、元の HEAD: ${before.head}`;
       extra.push(`復旧: ${restoreHint(before)}`);
     }
-    if (state !== "unchanged") extra.push(`確認: git -C ${root} status`);
+    if (state !== "unchanged") extra.push(`確認: git -C ${sq(root)} status`);
     return { ok: false, code, detail: text, next: [...next, ...extra], state };
   }
 
@@ -209,12 +212,12 @@ export function makeGitStrategy(run = runBounded, options = {}) {
     const L = plan.sha;
     const b = plan.branch;
     const rec = await snapshot(root, deadline);
-    if (rec.broke) return { ok: false, code: "failed", detail: "期限切れ・強制終了のため、更新前の状態を記録できません", next: [`確認: git -C ${root} status`], state: "unknown", interrupted: true };
-    if (!rec.snap) return { ok: false, code: "failed", detail: rec.error ?? "更新前の状態を記録できません", next: [`確認: git -C ${root} status`], state: "unknown" };
+    if (rec.broke) return { ok: false, code: "failed", detail: "期限切れ・強制終了のため、更新前の状態を記録できません", next: [`確認: git -C ${sq(root)} status`], state: "unknown", interrupted: true };
+    if (!rec.snap) return { ok: false, code: "failed", detail: rec.error ?? "更新前の状態を記録できません", next: [`確認: git -C ${sq(root)} status`], state: "unknown" };
     const before = rec.snap;
     const ctx = { root, deadline, before, entryName };
     const run1 = (args) => g(root, [...UPDATE_SAFE_CONFIG, ...args], deadline);
-    const diverged = () => failed({ ...ctx, detail: "分岐しています（独自の commit があり、確かめた先端を含みません）", next: [`取り込み（利用者が行う）: git -C ${root} merge origin/${b}`] });
+    const diverged = () => failed({ ...ctx, detail: "分岐しています（独自の commit があり、確かめた先端を含みません）", next: [`取り込み（利用者が行う）: git -C ${sq(root)} merge ${sq("origin/" + b)}`] });
     const refused = (r) => failed({ ...ctx, detail: firstLine(r.stderr) || "git が更新を拒否しました", next: ["変更を commit か退避してから、もう一度実行してください"] });
     const expiredNow = () => failed({ ...ctx, detail: "期限切れ・強制終了", next: [], expired: true });
 
@@ -242,7 +245,7 @@ export function makeGitStrategy(run = runBounded, options = {}) {
         const a = await ancestorOf(`refs/heads/${b}`);
         if (a.expired) return expiredNow();
         if (a.error) return failed({ ...ctx, detail: a.error, next: [] });
-        if (!a.ok) return failed({ ...ctx, detail: `ローカルの ${b} が確かめた先端の祖先ではありません`, next: [`取り込み（利用者が行う）: git -C ${root} merge origin/${b}`] });
+        if (!a.ok) return failed({ ...ctx, detail: `ローカルの ${b} が確かめた先端の祖先ではありません`, next: [`取り込み（利用者が行う）: git -C ${sq(root)} merge ${sq("origin/" + b)}`] });
         const sw = await run1(["switch", b]);
         if (broke(sw)) return expiredNow();
         if (sw.status !== 0) return refused(sw);
