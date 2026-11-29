@@ -63,6 +63,7 @@ import { runCreateOrReusePrChecks } from "./create-or-reuse-pr.mjs";
 import { runBasePrChecks } from "./base-pr.mjs";
 import { runBasePrObserveChecks } from "./base-pr-observe.mjs";
 import { runRealEnvCleanupChecks } from "./real-env-cleanup.mjs";
+import { runRealEnvPluginLabChecks } from "./real-env-plugin-lab.mjs";
 import { runResumeRecordChecks, runResumeRecordStrictChecks } from "./resume-record.mjs";
 import { runResumeListChecks } from "./resume-list.mjs";
 import { runUserPromptSubmitChecks } from "./user-prompt-submit.mjs";
@@ -737,6 +738,7 @@ await runBasePrChecks(eq);
 // ---- 分岐元からの PR の実環境の観測の道具（brw-pr-handoff 5.2・8.2）。判定・記録の検証のみ（実 GitHub・実ホストは呼ばない） ----
 await runBasePrObserveChecks(eq);
 await runRealEnvCleanupChecks(eq);
+await runRealEnvPluginLabChecks(eq);
 
 // ---- 再開の記録の書き読み・再開の判定・セッションの関連付け（brw-pr-handoff 9.2） ----
 await runResumeRecordChecks(eq);

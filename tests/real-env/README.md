@@ -520,3 +520,19 @@ Claude Code 2.1.329（`claude --version`）、モデルは Haiku（`--model haik
 - 観測された事実: 本文は `<本体>/.worktree/.brw/dev-body.md` に Write でき、`brw pr --body-file` がそれを受け付けて PR を作成し、片付けで本文ファイルと作業場所が消えた。旧置き場の本文は `brw pr --body-file` で拒否され、移し方（`mkdir -p` と `mv`）が案内され、自動では移されず、PR は作られなかった。
 - 限界: 本文の書き込みは作業場所（worktree）で開始したセッションでは確かめていない（PoC `poc/design_01.md` で拒否されることは確認済み）。Codex での本文の書き込みは未観測（認証なし）。
 - 実行の記録（標準出力）は `/home/ubuntu/.cache/cc-sdd-bootstrap-scratch/body-103-run1.log`・`body-103-run2.log`・`body-103-run3.log`・`body-103-run4.log`（現行の判定）。
+
+# Claude プラグインの実機の観察の道具（brw-fresh-start 1.1）
+
+Claude Code のプラグインの導入・更新を、利用者の設定に触れずに観察するための分離環境と一時の配布元を用意する。`BRW_REAL_ENV=1` のときだけ動き、付けなければ説明を出して終了コード 0 で何もしない。
+
+```sh
+export BRW_REAL_ENV=1
+node tests/real-env/plugin-lab.mjs            # 作る→マーケットプレイス追加→ユーザー単位・プロジェクト単位で導入→導入の記録を読む→後片付け
+node tests/real-env/plugin-lab.mjs --cleanup  # 途中で止まって残った一時ディレクトリを、記録されたものだけ片付ける
+```
+
+- 設定は `CLAUDE_CONFIG_DIR` で一時ディレクトリに分離する（`~/.claude`・認証は読まない）。
+- 配布元は、このリポジトリの commit 済みの内容を一時の bare 複製にし、127.0.0.1 の `git http-backend`（スマートな HTTP）で公開する。外部へは出ない。
+- 導入の記録（`plugins/installed_plugins.json`）の version 2 の形から、導入先・版・`gitCommitSha` を読み、配布元の HEAD・導入先の `plugin.json` の版と照合する。
+- 後片付けは、この道具が作った一時ディレクトリ（接頭辞 `brw-plugin-lab-`）と、この道具の HTTP サーバーだけを対象にする。
+- 後続の観察（1.2・1.3）は `tests/real-env/plugin-lab.mjs` の `createLab()`・`teardownLab()`・`readInstalled()` を使う。
