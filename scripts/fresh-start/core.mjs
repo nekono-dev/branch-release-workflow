@@ -9,7 +9,8 @@
 //   次の手順:
 //     - <next の各行>
 // 案内の固有部分（手動の更新の手順・起動スクリプトの場所・製品の名前）はプロファイルから受け取る。
-// 更新（UpdateResult の失敗）の契約: interrupted: true は、期限切れ・強制終了・子の終了未確認（proc.mjs の timedOut・exited: false・signal による終了）を表す。
+// 戦略の update の引数: { root, latest, plan, deadline, entry }。entry は起動スクリプトの相対パス（profile.entry）。戦略はこれで更新後の起動スクリプトの有無を確かめる（changed-usable の判定）。
+// 更新（UpdateResult の失敗）の契約: interrupted: true は、期限切れ・強制終了（signal による終了を含む）・子の終了未確認（proc.mjs の timedOut・exited: false）を表す。
 // core は、このとき時刻に関係なく state を unknown とし、要確認の印を残し、排他を解放しない（子孫が更新を続けている可能性があるため）。
 // 確認（戦略の check・update）を行う前に、プロファイルの必須項目を検査し、欠けていれば中止する。
 
@@ -249,7 +250,7 @@ export async function ensureFresh(profile, argv, deps = {}) {
     if (!again.ok) return probeAbort(again, ctx);
     if (again.value.fresh) return { kind: "fresh" };
     const updateDeadline = d.now() + updateMs;
-    const r = await strategy.update({ root: target, latest: again.value.latest, plan: again.value.plan, deadline: updateDeadline });
+    const r = await strategy.update({ root: target, latest: again.value.latest, plan: again.value.plan, deadline: updateDeadline, entry: profile.entry });
     if (!r.ok) {
       // 期限切れ・強制終了（interrupted）で終わった更新は、状態を確定せず、排他を解放せず要確認の印に変える
       const interrupted = r.interrupted === true || d.now() >= updateDeadline;

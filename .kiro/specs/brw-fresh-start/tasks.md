@@ -81,7 +81,7 @@
   - _Boundary: git 戦略_
   - _Depends: 3.1_
   - _Requirements: 1.8, 1.9, 3.1_
-- [ ] 4.2 更新（正確な SHA への fast-forward・固定された clone の既定ブランチへの切り替え）と状態の判定を作る
+- [x] 4.2 更新（正確な SHA への fast-forward・固定された clone の既定ブランチへの切り替え）と状態の判定を作る
   - 既定ブランチ上・固定（detached）・遅れた開発ブランチを、先に fast-forward できると確かめてから更新する。分岐した開発ブランチは更新せず、利用者が行う取り込みの手順を案内する。マージ・リベースは自動で行わない。
   - 更新前の状態（ブランチ・HEAD・変更の状態・追跡ファイルの内容のハッシュ）を記録し、失敗後に読み直して 4 つの状態を決める。期限切れは常に「不明」。
   - 完了の状態: 未コミットの変更が衝突する場合に更新が拒否されて何も変わらず「更新前のまま」と案内され、衝突しない場合は変更が残ったまま更新される。
@@ -190,3 +190,5 @@
 - `proc.mjs`（2.1）の結果は `{status, stdout, stderr, timedOut, signal, error, exited}`。`exited: false` は子の終了を確認できなかったことを表し、呼び出し側は状態を確定させない。設計の契約（`{status, stdout, stderr, timedOut}`）への追加。
 - `core.mjs`（3.2）は、`UpdateResult` の失敗に任意のフィールド `interrupted: true`（期限切れ・強制終了・子の終了未確認）を持つ。このとき状態を `unknown` とし、要確認の印を残し、排他を解放しない。設計の `UpdateResult` の記述（`{ok:false, code, detail, next, state}`）には無い追加。戦略（4.x・5.x）は、`proc.mjs` の `timedOut`・`exited: false`・`signal` による終了を `interrupted: true` として返すこと。設計への反映は検証（8.x）の前に要判断。
 - 3.2 のレビューでの申し送り（必須ではない）: 期限後の印があり、最初の確認が最新・排他内の再確認が古いときの中止案内に、印の場所が含まれない。
+- `core.mjs` は戦略の `update` に `entry`（プロファイルの起動スクリプトの相対パス）を渡す（4.2）。戦略は起動スクリプトの有無で `changed-usable`・`unusable` を決める。
+- git 戦略（4.1・4.2）は、取得・更新・状態取得で利用者の設定による副作用を抑止する（`--no-tags`・`--refmap=`・`core.hooksPath=/dev/null`・`--no-ext-diff` など）。他の戦略（5.x）も、利用者の環境設定に左右されない呼び出しにすること。

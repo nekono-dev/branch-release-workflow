@@ -312,6 +312,257 @@ export const runFreshStartStrategiesChecks = async (eq) => {
     }
   }
 
+  // ---- 4.2 更新（fast-forward・固定からの切り替え・分岐の案内・状態の判定・interrupted）----
+  {
+    // 既定ブランチ上の fast-forward: 確かめた SHA へ進み、衝突しない未コミットの変更は残る
+    const f = createFixture();
+    try {
+      commitFile(f.seed, "keep.txt", "K1\n");
+      git(f.seed, ["push", "-q", "origin", "main"]);
+      git(f.clone, ["pull", "-q", "origin", "main"]);
+      writeFileSync(join(f.clone, "keep.txt"), "K2 local\n");
+      const b = f.advanceOrigin("other.txt");
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const u = await s.update({ root: f.clone, latest: c.value.latest, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 更新（既定ブランチ・fast-forward）: 確かめた先端へ進み、restartRoot は root", [u.ok, git(f.clone, ["rev-parse", "HEAD"]).out === b, u.restartRoot === f.clone], [true, true, true]);
+      eq("git 更新（既定ブランチ・fast-forward）: 衝突しない未コミットの変更は残ったまま", readFileSync(join(f.clone, "keep.txt"), "utf8"), "K2 local\n");
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // 未コミットの変更が衝突する: 更新は拒否され、何も変わらず「更新前のまま」（state: unchanged）
+    const f = createFixture();
+    try {
+      const head0 = git(f.clone, ["rev-parse", "HEAD"]).out;
+      writeFileSync(join(f.clone, "a.txt"), "local change\n");
+      f.advanceOrigin("a.txt");
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const u = await s.update({ root: f.clone, latest: c.value.latest, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 更新（衝突）: 更新は拒否され ok false（failed）、HEAD は動かない", [u.ok, u.code, git(f.clone, ["rev-parse", "HEAD"]).out === head0], [false, "failed", true]);
+      eq("git 更新（衝突）: 何も変わらないので状態は unchanged（更新前のまま）", u.state, "unchanged");
+      eq("git 更新（衝突）: 案内は退避・commit してから再実行を示す", u.next.some((n) => n.includes("commit か退避")), true);
+      eq("git 更新（衝突）: 未コミットの変更は残る", readFileSync(join(f.clone, "a.txt"), "utf8"), "local change\n");
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // 固定（detached HEAD）: 既定ブランチへ切り替えてから fast-forward する
+    const f = createFixture();
+    try {
+      git(f.clone, ["checkout", "-q", "--detach", f.firstCommit]);
+      const b = f.advanceOrigin();
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const u = await s.update({ root: f.clone, latest: c.value.latest, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 更新（固定）: 既定ブランチへ切り替えて先端へ進む", [u.ok, git(f.clone, ["symbolic-ref", "-q", "--short", "HEAD"]).out, git(f.clone, ["rev-parse", "HEAD"]).out], [true, "main", b]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // 遅れた開発ブランチ（独自の commit が無い）: fast-forward で先端へ進む
+    const f = createFixture();
+    try {
+      git(f.clone, ["switch", "-q", "-c", "dev/behind"]);
+      const b = f.advanceOrigin();
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const u = await s.update({ root: f.clone, latest: c.value.latest, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 更新（遅れた開発ブランチ）: 独自の commit が無ければ fast-forward で先端へ進む", [u.ok, git(f.clone, ["rev-parse", "HEAD"]).out === b, git(f.clone, ["symbolic-ref", "-q", "--short", "HEAD"]).out], [true, true, "dev/behind"]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // 分岐した開発ブランチ（独自の commit があり先端を含まない）: 更新せず、取り込みの手順を案内する（マージしない）
+    const f = createFixture();
+    try {
+      git(f.clone, ["switch", "-q", "-c", "dev/diverged"]);
+      const own = commitFile(f.clone, "own.txt", "own\n");
+      f.advanceOrigin();
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const u = await s.update({ root: f.clone, latest: c.value.latest, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 更新（分岐）: 更新せず failed、HEAD は独自の commit のまま、状態は unchanged", [u.ok, u.code, git(f.clone, ["rev-parse", "HEAD"]).out === own, u.state], [false, "failed", true, "unchanged"]);
+      eq("git 更新（分岐）: 取り込みの手順（利用者が行う merge）を案内する", u.next.some((n) => n.includes("merge origin/main")), true);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // 既定ブランチ上の分岐（独自の commit があり先端を含まない）: 更新せず、取り込みの手順を案内する（マージしない）
+    const f = createFixture();
+    try {
+      const own = commitFile(f.clone, "own.txt", "own\n");
+      f.advanceOrigin();
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const u = await s.update({ root: f.clone, latest: c.value.latest, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 更新（既定ブランチ上の分岐）: 更新せず failed、HEAD は独自の commit のまま、状態は unchanged", [u.ok, u.code, git(f.clone, ["rev-parse", "HEAD"]).out === own, u.state], [false, "failed", true, "unchanged"]);
+      eq("git 更新（既定ブランチ上の分岐）: 取り込みの手順（利用者が行う merge）を案内する", u.next.some((n) => n.includes("merge origin/main")), true);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // 期限切れ・強制終了（interrupted）: 時刻に関係なく unknown とし、interrupted: true を付ける
+    const f = createFixture();
+    try {
+      f.advanceOrigin();
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const timeoutRun = async (opts) => {
+        if (opts.args.includes("merge")) return { status: null, stdout: "", stderr: "", timedOut: true, signal: "SIGKILL", error: null, exited: false };
+        return runBounded(opts);
+      };
+      const u = await makeGitStrategy(timeoutRun).update({ root: f.clone, latest: c.value.latest, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 更新（期限切れ・強制終了）: interrupted: true・state は unknown（時刻に関係なく）", [u.ok, u.interrupted, u.state, u.code], [false, true, "unknown", "failed"]);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  // ---- 4.2 レビュー指摘の試験 ----
+  {
+    // (1) signal だけの終了（timedOut: false・exited: true・signal: SIGKILL）も強制終了として中断扱い
+    const f = createFixture();
+    try {
+      f.advanceOrigin();
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const sigRun = async (opts) => (opts.args.includes("merge") ? { status: null, stdout: "", stderr: "", timedOut: false, signal: "SIGKILL", error: null, exited: true } : runBounded(opts));
+      const u = await makeGitStrategy(sigRun).update({ root: f.clone, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 更新（signal のみの終了）: 強制終了として interrupted: true・state は unknown", [u.ok, u.interrupted, u.state], [false, true, "unknown"]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // (2) 比較できない項目（diff の読み取り失敗）がある: 前後が同じ null でも unchanged とせず unknown
+    const f = createFixture();
+    try {
+      writeFileSync(join(f.clone, "a.txt"), "local change\n");
+      f.advanceOrigin("a.txt");
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const diffRun = async (opts) => (opts.args.includes("diff") ? { status: 1, stdout: "", stderr: "diff failed", timedOut: false, signal: null, error: null, exited: true } : runBounded(opts));
+      const u = await makeGitStrategy(diffRun).update({ root: f.clone, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 更新（比較できない項目）: 読めない項目があれば unchanged とせず unknown", [u.ok, u.state], [false, "unknown"]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // (3) 起動スクリプトの有無（entry）で changed-usable と unusable を分ける（update の引数で渡す）
+    const f = createFixture();
+    try {
+      git(f.clone, ["checkout", "-q", "--detach", f.firstCommit]);
+      writeFileSync(join(f.clone, "a.txt"), "local\n");
+      f.advanceOrigin("a.txt");
+      writeFileSync(join(f.clone, "launch.mjs"), "");
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const u = await s.update({ root: f.clone, plan: c.value.plan, deadline: deadlineIn(), entry: "launch.mjs" });
+      eq("git 更新（切り替え後の失敗・起動スクリプトあり）: changed-usable", [u.ok, u.state], [false, "changed-usable"]);
+      eq("git 更新（切り替え後の失敗）: 現在のブランチ・HEAD と元の位置、復旧の switch を示す", [u.detail.includes("現在のブランチ: main"), u.detail.includes("元のブランチ: （分離した HEAD）"), u.next.some((n) => n.includes(`switch --detach ${f.firstCommit}`))], [true, true, true]);
+    } finally {
+      f.cleanup();
+    }
+    const g2 = createFixture();
+    try {
+      git(g2.clone, ["checkout", "-q", "--detach", g2.firstCommit]);
+      writeFileSync(join(g2.clone, "a.txt"), "local\n");
+      g2.advanceOrigin("a.txt");
+      const c = await s.check({ root: g2.clone, deadline: deadlineIn() });
+      const u = await s.update({ root: g2.clone, plan: c.value.plan, deadline: deadlineIn(), entry: "nope.mjs" });
+      eq("git 更新（切り替え後の失敗・起動スクリプトなし）: unusable", [u.ok, u.state], [false, "unusable"]);
+    } finally {
+      g2.cleanup();
+    }
+  }
+  {
+    // (4) 利用者の設定によるフック・外部 diff・textconv を走らせない
+    const f = createFixture();
+    try {
+      const marker = (name) => join(f.root, `marker-${name}`);
+      for (const name of ["post-merge", "post-checkout", "reference-transaction"]) {
+        writeFileSync(join(f.clone, ".git", "hooks", name), `#!/bin/sh\ntouch "${marker(name)}"\n`, { mode: 0o755 });
+      }
+      git(f.clone, ["config", "diff.external", `sh -c 'touch "${marker("diff-external")}"'`]);
+      git(f.clone, ["config", "diff.evil.textconv", `sh -c 'touch "${marker("textconv")}"'; cat`]);
+      writeFileSync(join(f.clone, ".git", "info", "attributes"), "a.txt diff=evil\n");
+      writeFileSync(join(f.clone, "a.txt"), "local\n");
+      f.advanceOrigin("other.txt");
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const u = await s.update({ root: f.clone, plan: c.value.plan, deadline: deadlineIn() });
+      const ran = ["post-merge", "post-checkout", "reference-transaction", "diff-external", "textconv"].filter((n) => existsSync(marker(n)));
+      eq("git 副作用（フック・外部 diff）: 更新・状態取得で利用者のフック・外部 diff・textconv が走らない", [u.ok, ran], [true, []]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // (5a) 判定の後で配布元がさらに進んでも、更新は確かめた SHA（plan.sha）以外へは進まない
+    const f = createFixture();
+    try {
+      const b = f.advanceOrigin();
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const later = f.advanceOrigin("later.txt");
+      const u = await s.update({ root: f.clone, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 統合（判定の後に配布元が進む）: 確かめた SHA へだけ進み、後から進んだ先端へは進まない", [u.ok, git(f.clone, ["rev-parse", "HEAD"]).out === b, git(f.origin, ["rev-parse", "main"]).out === later], [true, true, true]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // (5b) ローカルの既定ブランチが無い detached: switch -c で作り、上流（origin/<既定>）を設定する
+    const f = createFixture();
+    try {
+      git(f.clone, ["checkout", "-q", "--detach", f.firstCommit]);
+      git(f.clone, ["branch", "-D", "main"]);
+      const b = f.advanceOrigin();
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const u = await s.update({ root: f.clone, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 更新（ローカルの既定ブランチが無い）: main を作って先端へ進み、上流を origin/main にする", [u.ok, git(f.clone, ["rev-parse", "HEAD"]).out === b, git(f.clone, ["symbolic-ref", "-q", "--short", "HEAD"]).out, git(f.clone, ["rev-parse", "--abbrev-ref", "main@{upstream}"]).out], [true, true, "main", "origin/main"]);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  // ---- 4.2 再レビュー指摘: ブランチ名の取得エラーを detached と誤認しない ----
+  {
+    // (a) 更新前のブランチ名の取得エラー: 何も変更せず state は unknown（switch などを試みない）
+    const f = createFixture();
+    try {
+      f.advanceOrigin();
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const head0 = git(f.clone, ["rev-parse", "HEAD"]).out;
+      const brErr = async (opts) => (opts.args.includes("symbolic-ref") ? { status: 128, stdout: "", stderr: "fatal: boom", timedOut: false, signal: null, error: null, exited: true } : runBounded(opts));
+      const u = await makeGitStrategy(brErr).update({ root: f.clone, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 取得エラー（更新前）: 何も変更せず、state は unknown", [u.ok, u.state, git(f.clone, ["rev-parse", "HEAD"]).out === head0, git(f.clone, ["symbolic-ref", "-q", "--short", "HEAD"]).out], [false, "unknown", true, "main"]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // (b) 更新後（失敗後の読み直し）のブランチ名の取得エラー: state は unknown
+    const f = createFixture();
+    try {
+      commitFile(f.seed, "a.txt", "seed\n");
+      git(f.seed, ["push", "-q", "origin", "main"]);
+      git(f.clone, ["pull", "-q", "origin", "main"]);
+      writeFileSync(join(f.clone, "a.txt"), "local change\n");
+      f.advanceOrigin("a.txt");
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      let calls = 0;
+      const afterErr = async (opts) => {
+        if (opts.args.includes("symbolic-ref")) {
+          calls++;
+          if (calls >= 2) return { status: 128, stdout: "", stderr: "fatal: boom", timedOut: false, signal: null, error: null, exited: true };
+        }
+        return runBounded(opts);
+      };
+      const u = await makeGitStrategy(afterErr).update({ root: f.clone, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 取得エラー（失敗後の読み直し）: 読み直せないなら state は unknown", [u.ok, u.state], [false, "unknown"]);
+    } finally {
+      f.cleanup();
+    }
+  }
+
   // 共通の期限: 複数の git の呼び出しは、絶対時刻の期限を共有する（合計が上限を超えない）
   {
     const f = createFixture();
