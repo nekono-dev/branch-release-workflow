@@ -56,15 +56,6 @@
             "timeout": 10
           }
         ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"$(git rev-parse --show-toplevel)/.agent-hooks/cc-sdd-bootstrap/feasibility-gate.mjs\" user-prompt-submit --tool codex",
-            "timeout": 10
-          }
-        ]
       }
     ],
     "PreToolUse": [
