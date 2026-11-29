@@ -1,5 +1,5 @@
 // Claude プラグインの戦略（汎用部品。配布の形が Claude のプラグインの導入のもの）。Node 標準モジュールのみ。製品名を持たない（設計: strategy-claude-plugin.mjs）。
-// 5.1: matches（配布の形の判定）と check（最新の判定）。update と状態の判定は 5.2。
+// 5.1: matches（配布の形の判定）と check（最新の判定）。5.2: update（更新・入れ直し）と、失敗後の状態の判定。
 //
 // 導入の記録（<設定>/plugins/installed_plugins.json、version: 2）と取得先の一覧（<設定>/plugins/known_marketplaces.json）を読む。
 // <設定> は導入先のパス（<設定>/plugins/cache/<マーケットプレイス>/<プラグイン>/<版>）から求める（CLAUDE_CONFIG_DIR には依存しない）。
@@ -16,7 +16,9 @@
 // 外部コマンドは proc.mjs の runBounded で実行し、全ての呼び出しは同じ絶対時刻の期限（deadline）を共有する。
 // 失敗は Probe の形 { ok: false, code, detail }（code: timeout・unreachable・invalid・unsupported）で返す。
 
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { runBounded } from "./proc.mjs";
 
@@ -24,6 +26,11 @@ const SHA = /^[0-9a-f]{40}$/;
 const GITHUB_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 const fail = (code, detail) => ({ ok: false, code, detail });
+// シェルの引数として安全な文字だけなら引用しない。空白などを含むときは単一引用符で囲む（復旧の案内をそのまま実行できるように）
+const SHELL_SAFE = /^[A-Za-z0-9_/.@:=+,-]+$/;
+export function shellQuote(v) {
+  return SHELL_SAFE.test(v) ? v : `'${v.replace(/'/g, "'\\''")}'`;
+}
 const firstLine = (s) => (s ?? "").split("\n").find((l) => l.trim() !== "") ?? "";
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const real = (p) => {
@@ -69,6 +76,29 @@ function readJson(path) {
     return { ok: true, value: JSON.parse(readFileSync(path, "utf8")) };
   } catch (e) {
     return { ok: false, detail: e instanceof SyntaxError ? "JSON の形式が違います" : "ファイルを読めません" };
+  }
+}
+
+/** 導入先ディレクトリの内容の指紋（相対パスの並びと、各ファイルの内容の SHA-256 から作る SHA-256）。読めなければ null。 */
+export function fingerprint(dir) {
+  const lines = [];
+  const walk = (d, rel) => {
+    for (const name of readdirSync(d).sort()) {
+      const p = join(d, name);
+      const r = rel ? `${rel}/${name}` : name;
+      const st = lstatSync(p);
+      if (st.isSymbolicLink()) lines.push(`L ${r} ${readlinkSync(p)}`);
+      else if (st.isDirectory()) {
+        lines.push(`D ${r}`);
+        walk(p, r);
+      } else lines.push(`F ${r} ${createHash("sha256").update(readFileSync(p)).digest("hex")}`);
+    }
+  };
+  try {
+    walk(dir, "");
+    return createHash("sha256").update(lines.join("\n")).digest("hex");
+  } catch {
+    return null;
   }
 }
 
@@ -193,7 +223,121 @@ export function makeClaudePluginStrategy(run = runBounded, options = {}) {
     };
   }
 
-  return { id: "claude-plugin", matches: (root) => matches(root), check };
+  // ---- 5.2: 更新・入れ直し ----
+  const claudeCmd = options.claude ?? "claude";
+  const flatten = (plugins) => {
+    const out = [];
+    for (const [key, list] of Object.entries(plugins)) {
+      if (!Array.isArray(list)) return null;
+      for (const e of list) if (isObj(e)) out.push({ ...e, key });
+    }
+    return out;
+  };
+  // 導入の同一性: キー（プラグイン@マーケットプレイス）・scope・（project のとき）projectPath
+  const sameId = (e, id) => e.key === id.key && e.scope === id.scope && (id.scope !== "project" || e.projectPath === id.projectPath);
+
+  /** 導入の記録と導入先の状態を読む（更新前の記録と、失敗後の読み直しに同じ方法を使う）。読めなければ null。 */
+  function take(cfg, id, entryName) {
+    const rec = readJson(join(cfg, "plugins", "installed_plugins.json"));
+    if (!rec.ok || !isObj(rec.value) || rec.value.version !== 2 || !isObj(rec.value.plugins)) return null;
+    const all = flatten(rec.value.plugins);
+    if (all === null) return null;
+    const mine = all.find((e) => sameId(e, id));
+    const fp = fingerprint(id.installPath);
+    return {
+      mine,
+      all,
+      rec: mine ? { installPath: mine.installPath, version: mine.version, gitCommitSha: mine.gitCommitSha } : null,
+      fp,
+      entryOk: Boolean(entryName && fp !== null && existsSync(join(id.installPath, entryName))),
+    };
+  }
+
+  /**
+   * 失敗後の状態。入れ直しが始まっていなくて、導入の記録・指紋・起動スクリプトの有無がすべて更新前と一致すれば unchanged。
+   * 入れ直しが始まった後は unchanged と言わない。残っていて起動スクリプトがあれば changed-usable、なければ unusable。
+   */
+  function judge(before, after, started, entryName) {
+    // 比べられない（指紋を計算できない）ときは、入れ直しの前でも後でも unknown（設計: 比べられない・計算できないときは unknown）
+    if (before.fp === null || after.fp === null) return "unknown";
+    if (!started && JSON.stringify(before.rec) === JSON.stringify(after.rec) && before.fp === after.fp && before.entryOk === after.entryOk) return "unchanged";
+    const clue = Boolean(after.mine && entryName && typeof after.mine.installPath === "string" && existsSync(join(after.mine.installPath, entryName)));
+    return clue ? "changed-usable" : "unusable";
+  }
+
+  async function update({ root, latest, plan, deadline, entry }) {
+    const entryName = entry ?? options.entry;
+    const cfg = configDirOf(root);
+    if (cfg === null) return { ok: false, code: "failed", detail: "導入先が Claude プラグインの形ではありません", next: [], state: "unknown" };
+    const key = `${plan.plugin}@${plan.marketplace}`;
+    const id = { ...plan, key };
+    // 更新コマンドの実行場所: project は導入先のプロジェクト、user は導入の記録のあるディレクトリ（poc/design_01.md の 7）
+    const cwdDir = plan.scope === "project" ? plan.projectPath : join(cfg, "plugins");
+    const scopeArgs = ["--scope", plan.scope];
+    // 判定対象の設定ディレクトリを CLAUDE_CONFIG_DIR で明示する（継承した環境が別の設定を指していても、同じ設定を更新する）
+    const cli = (args) => run({ cmd: claudeCmd, args, cwd: cwdDir, env: { ...process.env, CLAUDE_CONFIG_DIR: cfg }, deadline });
+    // 復旧の案内: 既定の設定ディレクトリと異なるときだけ CLAUDE_CONFIG_DIR を付ける。パスはシェル用に引用する
+    const defaultCfg = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+    const envPrefix = real(defaultCfg) === cfg ? "" : `CLAUDE_CONFIG_DIR=${shellQuote(cfg)} `;
+    const installCmd = `cd ${shellQuote(cwdDir)} && ${envPrefix}${claudeCmd} plugin install ${shellQuote(key)} --scope ${plan.scope}`;
+    const recover = `復旧: ${installCmd}`;
+    const confirm = `確認: ${claudeCmd} plugin list`;
+
+    const before = take(cfg, id, entryName);
+    if (before === null || before.fp === null) return { ok: false, code: "failed", detail: "更新前の状態を記録できません", next: [recover, confirm], state: "unknown" };
+
+    let started = false; // 入れ直し（uninstall）が始まったか
+    // unknown（期限切れ・読み直し失敗・比べられない）と unusable では、実行可能な復旧の install を示す
+    const finish = (code, detail, extraNext = [], expired = false) => {
+      if (expired) return { ok: false, code: "failed", detail: `${detail}（期限切れ・強制終了のため、状態を確定できません）`, next: [recover, confirm], state: "unknown", interrupted: true };
+      const after = take(cfg, id, entryName);
+      if (after === null) return { ok: false, code, detail, next: [recover, confirm], state: "unknown" };
+      const state = judge(before, after, started, entryName);
+      const next = [...extraNext];
+      if (state === "unusable" || state === "unknown") next.push(recover);
+      if (state !== "unchanged") next.push(confirm);
+      return { ok: false, code, detail, next, state };
+    };
+    const reason = (r) => firstLine(r.stderr) || (r.error ? String(r.error.message ?? r.error) : `終了コード ${r.status}`);
+
+    const mk = await cli(["plugin", "marketplace", "update", plan.marketplace]);
+    if (broke(mk)) return finish("failed", "マーケットプレイスの更新が期限を過ぎました", [], true);
+    if (mk.status !== 0) return finish("failed", `マーケットプレイスを更新できませんでした（${reason(mk)}）`);
+    const up = await cli(["plugin", "update", key, ...scopeArgs, "--json"]);
+    if (broke(up)) return finish("failed", "プラグインの更新が期限を過ぎました", [], true);
+    if (up.status !== 0) return finish("failed", `プラグインを更新できませんでした（${reason(up)}）`);
+
+    // 更新の後、記録を読み直す。最新と一致すれば成功（起動し直す場所は新しい installPath）
+    let now = take(cfg, id, entryName);
+    if (now === null) return finish("failed", "導入の記録を読み直せません");
+    if (now.mine && now.mine.gitCommitSha === latest) return { ok: true, restartRoot: now.mine.installPath };
+
+    // 版が同じで更新が効かなかった。入れ直す前に、更新後の記録で、選んだ導入の現在の installPath を他の導入が共有しているかを数える
+    // 共有していれば入れ直さず、共有している導入の一覧つきで手動の手順を示す
+    const shared = now.mine && typeof now.mine.installPath === "string" ? now.mine.installPath : null;
+    const sharers = shared === null ? [] : now.all.filter((e) => typeof e.installPath === "string" && real(e.installPath) === real(shared) && !sameId(e, id));
+    if (sharers.length > 0) {
+      return finish("not-effective", "版が同じで更新が効きませんでした。同じ版のキャッシュを他の導入も使っているため、入れ直しません", [
+        `手動の手順: 次の導入も同じ版のキャッシュを使っています（${sharers.map(describe).join("、")}）。各導入の実行場所で ${claudeCmd} plugin update ${key} --scope <scope> を実行するか、入れ直しを判断してください`,
+      ]);
+    }
+
+    // 入れ直し: uninstall → install（同じ scope・同じ実行場所）
+    started = true;
+    const un = await cli(["plugin", "uninstall", key, ...scopeArgs]);
+    if (broke(un)) return finish("failed", "入れ直し（uninstall）が期限を過ぎました", [], true);
+    if (un.status !== 0) return finish("failed", `入れ直し（uninstall）に失敗しました（${reason(un)}）`);
+    const ins = await cli(["plugin", "install", key, ...scopeArgs]);
+    if (broke(ins)) return finish("failed", "入れ直し（install）が期限を過ぎました", [], true);
+    if (ins.status !== 0) return finish("failed", `入れ直し（install）に失敗しました（${reason(ins)}）`);
+
+    now = take(cfg, id, entryName);
+    if (now === null) return finish("failed", "導入の記録を読み直せません");
+    if (now.mine && now.mine.gitCommitSha === latest) return { ok: true, restartRoot: now.mine.installPath };
+    return finish("not-effective", "入れ直しても、導入の版が最新になりませんでした");
+  }
+
+  return { id: "claude-plugin", matches: (root) => matches(root), check, update };
 }
 
 /** 既定の戦略（実際の runBounded・実行元は process.cwd()）。 */

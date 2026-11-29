@@ -3,7 +3,7 @@
 // 通信なし（ローカルの一時の配布元）で確かめる。期限切れは、応答しない loopback の TCP 相手（外へは出ない）で確かめる。
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:net";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -82,6 +82,50 @@ function pluginSetup() {
 }
 const PLUGIN_KEY = "brw-test@nekono-dev";
 const recordOf = (entries) => ({ version: 2, plugins: { [PLUGIN_KEY]: entries } });
+
+/** 偽の claude（試験用のシェルスクリプト）。動詞ごとに、呼び出しと実行場所を記録し、準備された結果（終了コード・導入の記録への書き換え）を返す。 */
+const FAKE_CLAUDE_SH = [
+  "#!/bin/sh",
+  'D="$FAKE_CLAUDE_DIR"',
+  'if [ "$1" = "plugin" ] && [ "$2" = "marketplace" ]; then key=marketplace; else key="$2"; fi',
+  'echo "$key $*" >> "$D/calls.log"',
+  'pwd -P > "$D/cwd-$key.log"',
+  'echo "$CLAUDE_CONFIG_DIR" > "$D/env-$key.log"',
+  'if [ -n "$FAKE_CLAUDE_CHMOD" ]; then chmod 000 "$FAKE_CLAUDE_CHMOD"; fi',
+  'if [ -f "$D/$key.record" ]; then cp "$D/$key.record" "$FAKE_CLAUDE_RECORD"; fi',
+  "code=0",
+  'if [ -f "$D/$key.exit" ]; then code=$(cat "$D/$key.exit"); fi',
+  "echo done",
+  "exit $code",
+  "",
+].join("\n");
+
+/** 偽の claude を PATH の先頭に置いて fn を実行する（後片付けと環境の復元つき）。scripts は { 動詞: { exit, record } }。 */
+async function withFakeClaude(recordPath, scripts, fn) {
+  const d = mkdtempSync(join(tmpdir(), "brw-fs-claude-"));
+  const bin = join(d, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), FAKE_CLAUDE_SH);
+  chmodSync(join(bin, "claude"), 0o755);
+  for (const [k, v] of Object.entries(scripts)) {
+    if (v.exit !== undefined) writeFileSync(join(d, `${k}.exit`), String(v.exit));
+    if (v.record !== undefined) writeFileSync(join(d, `${k}.record`), v.record);
+  }
+  const saved = { PATH: process.env.PATH, D: process.env.FAKE_CLAUDE_DIR, R: process.env.FAKE_CLAUDE_RECORD };
+  process.env.PATH = `${bin}:${saved.PATH}`;
+  process.env.FAKE_CLAUDE_DIR = d;
+  process.env.FAKE_CLAUDE_RECORD = recordPath;
+  try {
+    return await fn(d);
+  } finally {
+    process.env.PATH = saved.PATH;
+    if (saved.D === undefined) delete process.env.FAKE_CLAUDE_DIR; else process.env.FAKE_CLAUDE_DIR = saved.D;
+    if (saved.R === undefined) delete process.env.FAKE_CLAUDE_RECORD; else process.env.FAKE_CLAUDE_RECORD = saved.R;
+    rmSync(d, { recursive: true, force: true });
+  }
+}
+const callsOf = (d) => readFileSync(join(d, "calls.log"), "utf8").trim().split("\n").map((l) => l.split(" ")[0]);
+const cwdOf = (d, key) => readFileSync(join(d, `cwd-${key}.log`), "utf8").trim();
 
 export const runFreshStartStrategiesChecks = async (eq) => {
   const s = makeGitStrategy();
@@ -926,6 +970,257 @@ export const runFreshStartStrategiesChecks = async (eq) => {
       ]));
       const lp = await cp.check({ root: p.installPath, deadline: deadlineIn() });
       eq("claude-plugin 候補が決まらない（local と別の導入先の project）: invalid で projectPath を示す", [lp.ok, lp.code, (lp.detail ?? "").includes("projectPath=/elsewhere/proj")], [false, "invalid", true]);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+
+  // ---- 5.2 Claude プラグインの更新・入れ直し・状態の判定（偽の claude を PATH に置く）----
+  const updEnv = () => {
+    const f = createFixture();
+    const p = pluginSetup();
+    writeFileSync(join(p.installPath, "launch.mjs"), "");
+    const newPath = join(p.base, "claude", "plugins", "cache", "nekono-dev", "brw-test", "1.0.1");
+    mkdirSync(newPath, { recursive: true });
+    writeFileSync(join(newPath, "launch.mjs"), "");
+    p.markets({ "nekono-dev": { source: { source: "git", url: f.origin } } });
+    return { f, p, newPath };
+  };
+  {
+    const { f, p, newPath } = updEnv();
+    try {
+      const oldSha = f.firstCommit;
+      p.record(recordOf([{ scope: "project", projectPath: f.clone, installPath: p.installPath, version: "1.0.0", gitCommitSha: oldSha }]));
+      const latest = f.advanceOrigin("b.txt");
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: f.clone });
+      const pr = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      const after = recordOf([{ scope: "project", projectPath: f.clone, installPath: newPath, version: "1.0.1", gitCommitSha: latest }]);
+      const r = await withFakeClaude(p.recordPath, { update: { record: JSON.stringify(after) } }, async (d) => {
+        const u = await cp.update({ root: p.installPath, latest: pr.value.latest, plan: pr.value.plan, deadline: deadlineIn(), entry: "launch.mjs" });
+        return { u, calls: callsOf(d), cwd: cwdOf(d, "update") };
+      });
+      eq("claude-plugin 更新成功（プロジェクト単位）: 更新で最新になり、restartRoot は新しい installPath、導入先のディレクトリで実行", [r.u.ok, r.u.restartRoot, r.calls, r.cwd], [true, newPath, ["marketplace", "update"], realpathSync(f.clone)]);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+  {
+    const { f, p, newPath } = updEnv();
+    try {
+      const oldSha = f.firstCommit;
+      p.record(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: oldSha }]));
+      const latest = f.advanceOrigin("b.txt");
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      const pr = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      const r = await withFakeClaude(p.recordPath, {
+        update: {},
+        uninstall: { record: JSON.stringify(recordOf([])) },
+        install: { record: JSON.stringify(recordOf([{ scope: "user", installPath: newPath, version: "1.0.1", gitCommitSha: latest }])) },
+      }, async (d) => {
+        const u = await cp.update({ root: p.installPath, latest: pr.value.latest, plan: pr.value.plan, deadline: deadlineIn(), entry: "launch.mjs" });
+        return { u, calls: callsOf(d), cwd: cwdOf(d, "install") };
+      });
+      eq("claude-plugin 入れ直しで成功（同じ版で更新が効かない・ユーザー単位）: 入れ直しで最新、restartRoot は新しい installPath、記録のあるディレクトリで実行", [r.u.ok, r.u.restartRoot, r.calls, r.cwd], [true, newPath, ["marketplace", "update", "uninstall", "install"], realpathSync(join(p.base, "claude", "plugins"))]);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+  {
+    const { f, p } = updEnv();
+    try {
+      const oldSha = f.firstCommit;
+      p.record(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: oldSha }]));
+      f.advanceOrigin("b.txt");
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      const pr = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      const r = await withFakeClaude(p.recordPath, {
+        update: {},
+        uninstall: { record: JSON.stringify(recordOf([])) },
+        install: { record: JSON.stringify(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: oldSha }])) },
+      }, async () => cp.update({ root: p.installPath, latest: pr.value.latest, plan: pr.value.plan, deadline: deadlineIn(), entry: "launch.mjs" }));
+      eq("claude-plugin 入れ直しでも不一致: not-effective・state は changed-usable（入れ直しの開始後は unchanged と言わない）", [r.ok, r.code, r.state], [false, "not-effective", "changed-usable"]);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+  {
+    const { f, p } = updEnv();
+    try {
+      const oldSha = f.firstCommit;
+      p.record(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: oldSha }]));
+      f.advanceOrigin("b.txt");
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      const pr = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      const r = await withFakeClaude(p.recordPath, {
+        update: {},
+        uninstall: { record: JSON.stringify(recordOf([])) },
+        install: { exit: 1 },
+      }, async () => cp.update({ root: p.installPath, latest: pr.value.latest, plan: pr.value.plan, deadline: deadlineIn(), entry: "launch.mjs" }));
+      const want = `復旧: cd ${realpathSync(join(p.base, "claude", "plugins"))} && CLAUDE_CONFIG_DIR=${realpathSync(join(p.base, "claude"))} claude plugin install brw-test@nekono-dev --scope user`;
+      eq("claude-plugin 入れ直しの途中失敗（install）: state は unusable、復旧の install を実行場所つきで示す", [r.ok, r.code, r.state, r.next.includes(want)], [false, "failed", "unusable", true]);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+  {
+    const { f, p } = updEnv();
+    try {
+      const oldSha = f.firstCommit;
+      p.record(recordOf([
+        { scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: oldSha },
+        { scope: "project", projectPath: f.clone, installPath: p.installPath, version: "1.0.0", gitCommitSha: oldSha },
+      ]));
+      f.advanceOrigin("b.txt");
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      const pr = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      const r = await withFakeClaude(p.recordPath, { update: {} }, async (d) => {
+        const u = await cp.update({ root: p.installPath, latest: pr.value.latest, plan: pr.value.plan, deadline: deadlineIn(), entry: "launch.mjs" });
+        return { u, calls: callsOf(d) };
+      });
+      eq("claude-plugin 共有のキャッシュ: 入れ直さず not-effective で中止、共有している導入を示す（state は unchanged）", [r.u.ok, r.u.code, r.u.state, r.calls, r.u.next.some((n) => n.includes("scope=project") && n.includes(f.clone))], [false, "not-effective", "unchanged", ["marketplace", "update"], true]);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+  {
+    const { f, p } = updEnv();
+    try {
+      const oldSha = f.firstCommit;
+      p.record(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: oldSha }]));
+      f.advanceOrigin("b.txt");
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      const pr = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      const u = await withFakeClaude(p.recordPath, { update: {} }, async () => cp.update({ root: p.installPath, latest: pr.value.latest, plan: pr.value.plan, deadline: Date.now() - 1, entry: "launch.mjs" }));
+      eq("claude-plugin 期限切れ（更新の最中）: interrupted・state は unknown", [u.ok, u.interrupted, u.state], [false, true, "unknown"]);
+      eq("claude-plugin 期限切れ: unknown でも復旧の install を実行場所つきで示す", u.next.includes(`復旧: cd ${realpathSync(join(p.base, "claude", "plugins"))} && CLAUDE_CONFIG_DIR=${realpathSync(join(p.base, "claude"))} claude plugin install brw-test@nekono-dev --scope user`), true);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+
+  {
+    // 5.2 指摘 1: 継承した CLAUDE_CONFIG_DIR が別の場所でも、4 つの呼び出しは判定対象の設定ディレクトリを受け取る
+    const { f, p, newPath } = updEnv();
+    const savedCfg = process.env.CLAUDE_CONFIG_DIR;
+    try {
+      const oldSha = f.firstCommit;
+      p.record(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: oldSha }]));
+      const latest = f.advanceOrigin("b.txt");
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      const pr = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      const r = await withFakeClaude(p.recordPath, {
+        update: {},
+        uninstall: { record: JSON.stringify(recordOf([])) },
+        install: { record: JSON.stringify(recordOf([{ scope: "user", installPath: newPath, version: "1.0.1", gitCommitSha: latest }])) },
+      }, async (d) => {
+        process.env.CLAUDE_CONFIG_DIR = join(p.base, "other-config");
+        const u = await cp.update({ root: p.installPath, latest: pr.value.latest, plan: pr.value.plan, deadline: deadlineIn(), entry: "launch.mjs" });
+        return { u, envs: ["marketplace", "update", "uninstall", "install"].map((k) => readFileSync(join(d, `env-${k}.log`), "utf8").trim()) };
+      });
+      const cfg = realpathSync(join(p.base, "claude"));
+      eq("claude-plugin 設定ディレクトリ: 継承した CLAUDE_CONFIG_DIR が別でも、4 つの呼び出しは判定対象の設定ディレクトリを受け取る", [r.u.ok, r.envs], [true, [cfg, cfg, cfg, cfg]]);
+    } finally {
+      if (savedCfg === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = savedCfg;
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+  {
+    // 5.2 指摘 2: 更新後の記録で、選んだ導入の現在の installPath を他の導入が共有していれば、入れ直さず共有一覧つきで中止
+    const { f, p, newPath } = updEnv();
+    try {
+      const oldSha = f.firstCommit;
+      p.record(recordOf([
+        { scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: oldSha },
+        { scope: "project", projectPath: f.clone, installPath: newPath, version: "1.0.1", gitCommitSha: oldSha },
+      ]));
+      f.advanceOrigin("b.txt");
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      const pr = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      const moved = recordOf([
+        { scope: "user", installPath: newPath, version: "1.0.1", gitCommitSha: oldSha },
+        { scope: "project", projectPath: f.clone, installPath: newPath, version: "1.0.1", gitCommitSha: oldSha },
+      ]);
+      const r = await withFakeClaude(p.recordPath, { update: { record: JSON.stringify(moved) } }, async (d) => {
+        const u = await cp.update({ root: p.installPath, latest: pr.value.latest, plan: pr.value.plan, deadline: deadlineIn(), entry: "launch.mjs" });
+        return { u, calls: callsOf(d) };
+      });
+      eq("claude-plugin 更新後に新しいパスを共有（更新の後の記録で数える）: 入れ直さず not-effective、共有の導入を示す", [r.u.ok, r.u.code, r.u.state, r.calls, r.u.next.some((n) => n.includes("scope=project") && n.includes(f.clone))], [false, "not-effective", "changed-usable", ["marketplace", "update"], true]);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+  {
+    // 5.2 指摘 3: 失敗後の指紋が読めない（導入先の一部が読めない）ときは、入れ直しの前でも unknown
+    const { f, p } = updEnv();
+    try {
+      const oldSha = f.firstCommit;
+      mkdirSync(join(p.installPath, "locked"));
+      writeFileSync(join(p.installPath, "locked", "x.txt"), "x\n");
+      p.record(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: oldSha }]));
+      f.advanceOrigin("b.txt");
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      const pr = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      let r;
+      process.env.FAKE_CLAUDE_CHMOD = join(p.installPath, "locked");
+      try {
+        r = await withFakeClaude(p.recordPath, { marketplace: { exit: 1 } }, async () => cp.update({ root: p.installPath, latest: pr.value.latest, plan: pr.value.plan, deadline: deadlineIn(), entry: "launch.mjs" }));
+      } finally {
+        delete process.env.FAKE_CLAUDE_CHMOD;
+        chmodSync(join(p.installPath, "locked"), 0o755);
+      }
+      eq("claude-plugin 指紋が読めない（失敗後）: 比べられないので unknown", [r.ok, r.state], [false, "unknown"]);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+  {
+    // 5.2 指摘 4: 読み直しに失敗した（unknown）ときも、復旧の install を実行場所つきで示す
+    const { f, p } = updEnv();
+    try {
+      const oldSha = f.firstCommit;
+      p.record(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: oldSha }]));
+      f.advanceOrigin("b.txt");
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      const pr = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      const r = await withFakeClaude(p.recordPath, { marketplace: { record: "{" } }, async () => cp.update({ root: p.installPath, latest: pr.value.latest, plan: pr.value.plan, deadline: deadlineIn(), entry: "launch.mjs" }));
+      const want = `復旧: cd ${realpathSync(join(p.base, "claude", "plugins"))} && CLAUDE_CONFIG_DIR=${realpathSync(join(p.base, "claude"))} claude plugin install brw-test@nekono-dev --scope user`;
+      eq("claude-plugin 記録の読み直し失敗: unknown で、復旧の install を実行場所つきで示す", [r.ok, r.state, r.next.includes(want)], [false, "unknown", true]);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+  {
+    // 5.2 指摘 4（引用）: 空白を含む projectPath でも、復旧の install をシェルで実行できるように引用する
+    const f = createFixture();
+    const p = pluginSetup();
+    try {
+      const dir = join(p.base, "my proj");
+      mkdirSync(dir);
+      git(dir, ["init", "-q"]);
+      p.markets({ "nekono-dev": { source: { source: "git", url: f.origin } } });
+      const oldSha = f.firstCommit;
+      p.record(recordOf([{ scope: "project", projectPath: dir, installPath: p.installPath, version: "1.0.0", gitCommitSha: oldSha }]));
+      f.advanceOrigin("b.txt");
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: dir });
+      const pr = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      const r = await withFakeClaude(p.recordPath, {
+        update: {},
+        uninstall: { record: JSON.stringify(recordOf([])) },
+        install: { exit: 1 },
+      }, async () => cp.update({ root: p.installPath, latest: pr.value.latest, plan: pr.value.plan, deadline: deadlineIn(), entry: "launch.mjs" }));
+      const want = `復旧: cd '${dir}' && CLAUDE_CONFIG_DIR=${realpathSync(join(p.base, "claude"))} claude plugin install brw-test@nekono-dev --scope project`;
+      eq("claude-plugin 引用: 空白を含む projectPath は単一引用符で囲んで示す", [r.ok, r.state, r.next.includes(want)], [false, "unusable", true]);
     } finally {
       p.cleanup();
       f.cleanup();
