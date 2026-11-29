@@ -18,6 +18,10 @@ function sourceTree() {
   writeFileSync(join(src, "SKILL.md"), "# skill\n");
   mkdirSync(join(src, "references"));
   writeFileSync(join(src, "references", "setup.md"), "# setup\n");
+  mkdirSync(join(src, "assets"));
+  writeFileSync(join(src, "assets", "pr-template.ja.md"), "# 雛形\n");
+  mkdirSync(join(src, "hooks"));
+  writeFileSync(join(src, "hooks", "hooks.json"), "{}\n");
   // コピーしないもの: .git・node_modules・.worktree
   mkdirSync(join(src, ".git"));
   writeFileSync(join(src, ".git", "HEAD"), "ref: refs/heads/x\n");
@@ -37,7 +41,7 @@ export const runFreshStartDistChecks = async (eq) => {
       const cloneHead = git(d.clone, ["rev-parse", "HEAD"]).out;
       const originHead = git(d.origin, ["rev-parse", `refs/heads/${d.branch}`]).out;
       eq("配布 clone: 先端は配布元と同じ（作った直後）", [cloneHead, cloneHead === originHead, cloneHead === d.firstCommit], [cloneHead, true, true]);
-      eq("配布 clone: 実行物（scripts/brw.mjs・SKILL.md・references）を含む", [existsSync(join(d.clone, "scripts", "brw.mjs")), existsSync(join(d.clone, "SKILL.md")), existsSync(join(d.clone, "references", "setup.md"))], [true, true, true]);
+      eq("配布 clone: 実行物（scripts/brw.mjs・SKILL.md・references・assets・hooks）を含む", [existsSync(join(d.clone, "scripts", "brw.mjs")), existsSync(join(d.clone, "SKILL.md")), existsSync(join(d.clone, "references", "setup.md")), existsSync(join(d.clone, "assets", "pr-template.ja.md")), existsSync(join(d.clone, "hooks", "hooks.json"))], [true, true, true, true, true]);
       eq("配布 clone: 未コミットの変更も含めて現在の内容を使う（作業ツリーの内容）", readFileSync(join(d.clone, "scripts", "brw.mjs"), "utf8"), "// 未コミットの変更を含む版\n");
       eq("配布 clone: .git・node_modules・.worktree はコピーしない", [existsSync(join(d.clone, ".worktree")), existsSync(join(d.clone, "scripts", "node_modules")), existsSync(join(d.clone, "scripts", "fresh-start", "core.mjs"))], [false, false, true]);
     } finally {

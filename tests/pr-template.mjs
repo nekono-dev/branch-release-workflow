@@ -1,4 +1,5 @@
 // PR 本文の雛形・記入指示・本文ファイル（pr-template）の試験。selftest.mjs から呼ばれる。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -81,7 +82,7 @@ export const runPrTemplateChecks = async (eq) => {
     ins.includes(path), ins.includes("事実だけ"), ins.includes("git log develop..HEAD"), ins.includes("git diff --stat develop"), ins.includes(`brw pr --body-file ${path}`),
   ], [true, true, true, true, true]);
   // ---- 分岐元での brw pr-template（brw-pr-handoff 7.4）: 実際の scripts/brw.mjs を spawn する ----
-  const BRW = fileURLToPath(new URL("../scripts/brw.mjs", import.meta.url));
+  const BRW = brwEntry();
   const TPL_CONFIG = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop" };
   const tpl = (cwd) => {
     const r = spawnSync(process.execPath, [BRW, "pr-template"], { cwd, encoding: "utf8", env: { ...process.env, BRW_NO_GH: "1" } });

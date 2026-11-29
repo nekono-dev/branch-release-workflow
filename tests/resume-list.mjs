@@ -1,5 +1,6 @@
 // `brw resume`（引数なし）の一覧（brw-pr-handoff 7.3・9.3）の試験。selftest.mjs から呼ばれる。
 // 実際の scripts/brw.mjs を子プロセスで実行し、一時リポジトリ（本体・worktree・bare の遠隔）で確かめる。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { writeRecord } from "../scripts/resume-record.mjs";
 import { gitOut, mkRepoWithRemote, mkWorktree } from "./support/git-fixture.mjs";
 
-const BRW = join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "brw.mjs");
+const BRW = brwEntry();
 const CONFIG = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop" };
 
 /** brw を本体（cwd）で実行する。 */

@@ -1,5 +1,6 @@
 // PR の取り込み先からマージの可否を判定する純粋関数（brw-enforcement 18.2）と、brw pr-merge の CLI（18.3）の契約テスト。selftest.mjs から呼ばれる。
 // 判定の部分は通信・Git・ファイルには触れない。CLI の部分は一時リポジトリと偽の GitHub（応答層の注入）だけを使い、実際の通信はしない。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -104,7 +105,7 @@ export const runPrMergeChecks = (eq) => {
 
 // ---- brw pr-merge の CLI（18.3） ----
 
-const BRW = join(dirname(fileURLToPath(import.meta.url)), "../scripts/brw.mjs");
+const BRW = brwEntry();
 const CLI_CONFIG = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop" };
 const GH_SSH = "git@github.com:acme/app.git";
 const HEAD_SHA = "1234567890abcdef1234567890abcdef12345678";

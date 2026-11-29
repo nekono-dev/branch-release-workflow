@@ -8,6 +8,7 @@
 // 一時リポジトリ・bare remote・偽の gh（tests/support/gh-shim.mjs）だけを使い、GitHub と通信しない。
 // 利用者の ~/.claude・~/.codex・~/.gitconfig には触れない。fixture の初期化を含むすべての Git の子プロセスは、
 // 一時の HOME・XDG_CONFIG_HOME と、Git の全域設定を無効にした環境（ISO）で動かす。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +18,7 @@ import { bodyPathOf } from "../scripts/pr-template.mjs";
 import { hookInput } from "./support/hook-fixtures.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const BRW = join(here, "../scripts/brw.mjs");
+const BRW = brwEntry();
 const HOOKS = join(here, "../scripts/agent-hooks.mjs");
 const SHIM = join(here, "support/gh-shim.mjs");
 const GH_SSH = "git@github.com:acme/app.git";

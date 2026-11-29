@@ -2,6 +2,7 @@
 // GitHub はメモリ上の偽の GitHub（createWorld）だけを使い、通信も実際の認証もしない。要求の先と書き込み件数を記録する。
 // 導入の選択は一時リポジトリの Git 共通ディレクトリ、フックの登録は一時リポジトリの .codex に置く。CODEX_HOME は空の一時ディレクトリへ向ける。
 // 利用者の ~/.codex・~/.claude には触れない。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +15,7 @@ import { gitOut, mkRepoWithRemote } from "./support/git-fixture.mjs";
 // scripts/setup-cli.mjs は 7.3 で追加する。未実装の間も失敗として数えられるよう、名前が無くても落ちない形にする
 const cli = await import("../scripts/setup-cli.mjs").catch(() => ({}));
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const BRW = join(ROOT, "scripts/brw.mjs");
+const BRW = brwEntry();
 const CONFIG = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop", baseBranches: ["release"] };
 const LEGACY = ".claude/branch-release-workflow.json";
 const ROOT_CONFIG = ".branch-release-workflow.json";

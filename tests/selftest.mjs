@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 判定ロジックと各サブコマンドの自己テスト。一時 git リポジトリで実行する。 使い方: node tests/selftest.mjs
 // テスト名に含まれる「<機能名>/AC-n」は、導入時の受け入れ条件を識別するための履歴上のラベル。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -89,7 +90,7 @@ const cleanupRunTmp = () => { try { rmSync(runTmp, { recursive: true, force: tru
 process.on("exit", cleanupRunTmp);
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { cleanupRunTmp(); process.exit(130); });
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const brw = join(root, "scripts/brw.mjs");
+const brw = brwEntry();
 let failed = 0;
 const eq = (name, got, want) => {
   const ok = JSON.stringify(got) === JSON.stringify(want);

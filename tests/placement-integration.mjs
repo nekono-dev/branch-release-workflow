@@ -1,6 +1,7 @@
 // 配置先と旧置き場の統合試験（brw-branch-gate の 7.3・7.4・7.5・7.6・7.7・7.9・7.10・2.6）。selftest.mjs から呼ばれる（selftest への登録は 7.4 が行う）。
 // 一時リポジトリと bare remote の上で brw を子プロセスとして動かし、フックの判定は公開関数 handleHook を呼ぶ。通信はしない。
 // 一時ディレクトリは mkdtempSync で作り、finally で後始末する。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ import { gitOut, mkRepoWithRemote, mkWorktree } from "./support/git-fixture.mjs"
 import { hookInput } from "./support/hook-fixtures.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const BRW = join(here, "..", "scripts", "brw.mjs");
+const BRW = brwEntry();
 const SCRIPTS = join(here, "..", "scripts");
 // 開発ブランチ dev/*、保護 main、分岐元 develop（branch-ops の宣言と同じ）
 const CFG = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop", namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$", preview: { provider: "none" } };

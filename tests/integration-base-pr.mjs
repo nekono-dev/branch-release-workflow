@@ -6,6 +6,7 @@
 //   - 各 brw pr の前後の全体の状態（snapshotOf）: HEAD・commit 数・ローカルの全ブランチ・遠隔の全 ref・状態ファイル・worktree の登録
 // 試験の実行中は HOME と Git の設定を一時の場所へ隔離する（fixture と otherPush の Git 操作も同じ環境を継承する）。終了時に元へ戻す。
 // 一時ディレクトリ（brw-fx-*・brw-int-bpr-*）は実行の前後で増えないことを確かめる。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +16,7 @@ import { gitOut, mkRepoWithRemote } from "./support/git-fixture.mjs";
 import { hookInput } from "./support/hook-fixtures.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const BRW = join(here, "../scripts/brw.mjs");
+const BRW = brwEntry();
 const HOOKS = join(here, "../scripts/agent-hooks.mjs");
 const SHIM = join(here, "support/gh-shim.mjs");
 const GH_SSH = "git@github.com:acme/app.git";

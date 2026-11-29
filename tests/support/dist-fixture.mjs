@@ -66,8 +66,10 @@ export function createFixture({ branch = "main" } = {}) {
 
 // ---- 試験用の配布 clone（brw の実行物一式を置いた一時の配布元と clone）----
 
-// 配布 clone に置く実行物一式（このリポジトリの作業ツリーから、未コミットの変更も含めてコピーする）
-export const BRW_PAYLOAD = ["scripts", "SKILL.md", "references", ".claude-plugin"];
+// 配布 clone に置く実行物一式（このリポジトリの作業ツリーから、未コミットの変更も含めてコピーする）。
+// scripts/ が読むもの: assets/（PR の雛形・設定の雛形。pr-template.mjs）、hooks/（同梱の hooks/hooks.json。hook-install.mjs）。
+// 他は、Claude プラグインの導入に必要なもの（SKILL.md・references/・.claude-plugin/）。
+export const BRW_PAYLOAD = ["scripts", "SKILL.md", "references", "assets", "hooks", ".claude-plugin"];
 // コピーしないもの（.git・node_modules・.worktree）
 const PAYLOAD_EXCLUDE = /(^|\/)(node_modules|\.git|\.worktree)(\/|$)/;
 const DEFAULT_SOURCE = join(dirname(fileURLToPath(import.meta.url)), "..", "..");

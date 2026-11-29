@@ -6,6 +6,7 @@
 //     tests/support/fake-github.mjs の応答層の上に作った状態つきの通信層で再現する。
 // 通信も実際の認証も行わない。書き込みの件数はメソッド別に数え、事前検査の失敗時は 0 件であることを eq で比べる。
 // 利用者の ~/.codex・~/.claude・~/.gitconfig には触れない（子プロセスの HOME・CODEX_HOME・Git の設定は一時の場所へ向ける）。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,7 +21,7 @@ import { gitOut, mkRepoWithRemote } from "./support/git-fixture.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(here, "..");
-const BRW = join(ROOT, "scripts/brw.mjs");
+const BRW = brwEntry();
 const SHIM = join(here, "support/gh-shim.mjs");
 
 // 偽の資格情報（値は応答の判定にだけ使い、出力に現れないことを確かめる）

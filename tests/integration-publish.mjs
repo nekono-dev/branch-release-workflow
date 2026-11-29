@@ -4,6 +4,7 @@
 //   - 偽の gh（tests/support/gh-shim.mjs を PATH の先頭に置く）。GitHub へは通信しない
 //   - 書き込み件数: 偽 gh の要求ログ（GET・HEAD 以外）と、ssh の受け取り（git-receive-pack）の呼び出し回数
 // 利用者の ~/.claude・~/.codex・~/.gitconfig には触れない（子プロセスの HOME と Git の設定を一時の場所へ向ける）。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +15,7 @@ import { gitOut, mkRepoWithRemote } from "./support/git-fixture.mjs";
 import { hookInput } from "./support/hook-fixtures.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const BRW = join(here, "../scripts/brw.mjs");
+const BRW = brwEntry();
 const HOOKS = join(here, "../scripts/agent-hooks.mjs");
 const SHIM = join(here, "support/gh-shim.mjs");
 const GH_SSH = "git@github.com:acme/app.git";

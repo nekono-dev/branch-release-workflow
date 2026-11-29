@@ -1,4 +1,5 @@
 // 未コミットの変更を移す処理（brw-branch-gate の carryChanges）の試験。selftest.mjs から呼ばれる。実際の一時リポジトリで確かめる。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { carryChanges, carryRefOf } from "../scripts/carry.mjs";
 
-const BRW = join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "brw.mjs");
+const BRW = brwEntry();
 const brw = (cwd, ...a) => spawnSync("node", [BRW, ...a], { cwd, encoding: "utf8" });
 
 const git = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-C", cwd, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
