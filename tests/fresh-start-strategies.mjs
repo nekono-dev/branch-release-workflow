@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeGitStrategy } from "../scripts/fresh-start/strategy-git.mjs";
+import { makeClaudePluginStrategy } from "../scripts/fresh-start/strategy-claude-plugin.mjs";
 import { runBounded } from "../scripts/fresh-start/proc.mjs";
 import { commitFile, createFixture, git } from "./support/dist-fixture.mjs";
 
@@ -63,6 +64,24 @@ function submoduleFixture() {
   git(subSeed, ["push", "-q", subOrigin, "main"]);
   return { superDir, subClone: join(superDir, "sub"), subTip, subFirst, cleanup: () => rmSync(top, { recursive: true, force: true }) };
 }
+
+/** 偽の Claude 設定の一時ディレクトリ（導入の記録・取得先の一覧を書く）。キャッシュの形の導入先を作る。通信なし。利用者の ~/.claude は読まない。 */
+function pluginSetup() {
+  const base = mkdtempSync(join(tmpdir(), "brw-fs-plugin-"));
+  const pdir = join(base, "claude", "plugins");
+  const installPath = join(pdir, "cache", "nekono-dev", "brw-test", "1.0.0");
+  mkdirSync(installPath, { recursive: true });
+  writeFileSync(join(installPath, "marker.txt"), "x\n");
+  const recordPath = join(pdir, "installed_plugins.json");
+  return {
+    base, installPath, recordPath,
+    record: (v) => writeFileSync(recordPath, typeof v === "string" ? v : JSON.stringify(v)),
+    markets: (v) => writeFileSync(join(pdir, "known_marketplaces.json"), JSON.stringify(v)),
+    cleanup: () => rmSync(base, { recursive: true, force: true }),
+  };
+}
+const PLUGIN_KEY = "brw-test@nekono-dev";
+const recordOf = (entries) => ({ version: 2, plugins: { [PLUGIN_KEY]: entries } });
 
 export const runFreshStartStrategiesChecks = async (eq) => {
   const s = makeGitStrategy();
@@ -715,6 +734,202 @@ export const runFreshStartStrategiesChecks = async (eq) => {
       rmSync(wrapDir, { recursive: true, force: true });
     }
     eq("git 更新の最中に応答しない: 一時のラッパーを後片付けする", existsSync(wrapDir), false);
+  }
+
+  // ---- 5.1 Claude プラグインの戦略（導入の記録・実行元の導入の決定・最新の判定）----
+  {
+    const p = pluginSetup();
+    try {
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      p.record(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: "a".repeat(40) }]));
+      eq("claude-plugin matches: 導入の記録があるキャッシュの形なら true（id は claude-plugin）", [cp.id, cp.matches(p.installPath)], ["claude-plugin", true]);
+      eq("claude-plugin matches: キャッシュの形でなければ false", cp.matches(p.base), false);
+      rmSync(p.recordPath);
+      eq("claude-plugin matches: 導入の記録が無ければ false", cp.matches(p.installPath), false);
+    } finally {
+      p.cleanup();
+    }
+  }
+  {
+    const f = createFixture();
+    const p = pluginSetup();
+    try {
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      p.markets({ "nekono-dev": { source: { source: "git", url: f.origin } } });
+      p.record(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: f.firstCommit }]));
+      const latest = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      eq("claude-plugin 最新: 記録の gitCommitSha と取得先の先端が一致すれば fresh", [latest.ok, latest.value?.fresh, latest.value?.current, latest.value?.latest], [true, true, f.firstCommit, f.firstCommit]);
+      const newSha = f.advanceOrigin("b.txt");
+      const old = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      eq("claude-plugin 古い: 取得先の先端が進んでいれば fresh でなく、先端を latest にする", [old.ok, old.value?.fresh, old.value?.current, old.value?.latest], [true, false, f.firstCommit, newSha]);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+  {
+    const p = pluginSetup();
+    try {
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      p.markets({});
+      const sha = "a".repeat(40);
+      const cases = [
+        ["version が 2 でない", JSON.stringify({ version: 1, plugins: {} })],
+        ["JSON が壊れている", "{"],
+        ["gitCommitSha が無い", JSON.stringify(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0" }]))],
+        ["gitCommitSha の形式が違う", JSON.stringify(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: "xyz" }]))],
+      ];
+      for (const [name, text] of cases) {
+        p.record(text);
+        const r = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+        eq(`claude-plugin 形式違い（${name}）: invalid`, [r.ok, r.code], [false, "invalid"]);
+      }
+      p.record(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: sha }]));
+    } finally {
+      p.cleanup();
+    }
+  }
+  {
+    const f = createFixture();
+    const p = pluginSetup();
+    try {
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      p.markets({ "nekono-dev": { source: { source: "git", url: f.origin } } });
+      p.record(recordOf([{ scope: "user", installPath: "/elsewhere/brw-test/1.0.0", version: "1.0.0", gitCommitSha: f.firstCommit }]));
+      const none = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      eq("claude-plugin 候補 0 件（導入先が記録に無い）: invalid", [none.ok, none.code], [false, "invalid"]);
+      const twoUser = [0, 1].map(() => ({ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: f.firstCommit }));
+      p.record(recordOf(twoUser));
+      const two = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      eq("claude-plugin 候補が決まらない（ユーザー単位が 2 件）: invalid で、候補の scope を示す", [two.ok, two.code, (two.detail ?? "").includes("scope=user")], [false, "invalid", true]);
+      const twoProject = [0, 1].map(() => ({ scope: "project", projectPath: f.clone, installPath: p.installPath, version: "1.0.0", gitCommitSha: f.firstCommit }));
+      p.record(recordOf(twoProject));
+      const amb = await makeClaudePluginStrategy(runBounded, { cwd: f.clone }).check({ root: p.installPath, deadline: deadlineIn() });
+      eq("claude-plugin 候補が決まらない（同じ導入先の単位が 2 件）: invalid", [amb.ok, amb.code], [false, "invalid"]);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+  {
+    const f = createFixture();
+    const p = pluginSetup();
+    try {
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      const sha = f.firstCommit;
+      const rec = [{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: sha }];
+      const cases = [
+        ["scope が local", recordOf([{ scope: "local", installPath: p.installPath, version: "1.0.0", gitCommitSha: sha }]), { "nekono-dev": { source: { source: "git", url: f.origin } } }],
+        ["取得先に ref がある（git）", recordOf(rec), { "nekono-dev": { source: { source: "git", url: f.origin, ref: "main" } } }],
+        ["取得先に ref がある（github）", recordOf(rec), { "nekono-dev": { source: { source: "github", repo: "nekono-dev/x", ref: "v1" } } }],
+        ["取得先の種類が対象外", recordOf(rec), { "nekono-dev": { source: { source: "directory", path: "/x" } } }],
+      ];
+      for (const [name, record, markets] of cases) {
+        p.record(record);
+        p.markets(markets);
+        const r = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+        eq(`claude-plugin 対象外（${name}）: unsupported`, [r.ok, r.code], [false, "unsupported"]);
+      }
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+  {
+    const p = pluginSetup();
+    try {
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      p.record(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: "a".repeat(40) }]));
+      p.markets({ "nekono-dev": { source: { source: "git", url: join(p.base, "missing.git") } } });
+      const off = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      eq("claude-plugin オフライン（取得先に届かない）: unreachable", [off.ok, off.code], [false, "unreachable"]);
+      const late = await cp.check({ root: p.installPath, deadline: Date.now() - 1 });
+      eq("claude-plugin 期限切れ: timeout", [late.ok, late.code], [false, "timeout"]);
+    } finally {
+      p.cleanup();
+    }
+  }
+  {
+    const f = createFixture();
+    const p = pluginSetup();
+    try {
+      p.markets({ "nekono-dev": { source: { source: "git", url: f.origin } } });
+      p.record(recordOf([
+        { scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: f.firstCommit },
+        { scope: "project", projectPath: f.clone, installPath: p.installPath, version: "1.0.0", gitCommitSha: f.firstCommit },
+      ]));
+      const inRepo = await makeClaudePluginStrategy(runBounded, { cwd: f.clone }).check({ root: p.installPath, deadline: deadlineIn() });
+      eq("claude-plugin 実行元の作業ツリーの導入を選ぶ（プロジェクト単位）", [inRepo.ok, inRepo.value?.plan?.scope, inRepo.value?.plan?.projectPath], [true, "project", f.clone]);
+      const outside = await makeClaudePluginStrategy(runBounded, { cwd: p.base }).check({ root: p.installPath, deadline: deadlineIn() });
+      eq("claude-plugin 実行元が導入先と一致しなければユーザー単位を選ぶ", [outside.ok, outside.value?.plan?.scope], [true, "user"]);
+      const wt = join(f.root, "wt");
+      git(f.clone, ["worktree", "add", "-q", wt, "-b", "wt-x"]);
+      const linked = await makeClaudePluginStrategy(runBounded, { cwd: wt }).check({ root: p.installPath, deadline: deadlineIn() });
+      eq("claude-plugin 本体の作業ツリーの導入を選ぶ（実行元が linked worktree のとき）", [linked.ok, linked.value?.plan?.scope, linked.value?.plan?.projectPath], [true, "project", f.clone]);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
+  }
+  {
+    const p = pluginSetup();
+    try {
+      const sha = "b".repeat(40);
+      const calls = [];
+      const fake = async (opts) => {
+        if (opts.args.includes("ls-remote")) {
+          calls.push(opts.args[opts.args.indexOf("ls-remote") + 1]);
+          return { status: 0, stdout: `${sha}\tHEAD\n`, stderr: "", timedOut: false, signal: null, error: null, exited: true };
+        }
+        return { status: 1, stdout: "", stderr: "", timedOut: false, signal: null, error: null, exited: true };
+      };
+      p.record(recordOf([{ scope: "user", installPath: p.installPath, version: "1.0.0", gitCommitSha: sha }]));
+      p.markets({ "nekono-dev": { source: { source: "github", repo: "nekono-dev/branch-release-workflow" } } });
+      const r = await makeClaudePluginStrategy(fake, { cwd: p.base }).check({ root: p.installPath, deadline: deadlineIn() });
+      eq("claude-plugin 取得先（github 形式）: https://github.com/<repo>.git の先端を比べる（偽の実行・通信なし）", [r.ok, r.value?.fresh, calls], [true, true, ["https://github.com/nekono-dev/branch-release-workflow.git"]]);
+    } finally {
+      p.cleanup();
+    }
+  }
+
+  {
+    // 5.1 指摘: 決まった導入の必須項目（version・scope）の欠落・不明な値は invalid
+    const f = createFixture();
+    const p = pluginSetup();
+    try {
+      const cp = makeClaudePluginStrategy(runBounded, { cwd: p.base });
+      p.markets({ "nekono-dev": { source: { source: "git", url: f.origin } } });
+      const sha = f.firstCommit;
+      const cases = [
+        ["version が無い", [{ scope: "user", installPath: p.installPath, gitCommitSha: sha }]],
+        ["version が空", [{ scope: "user", installPath: p.installPath, version: "", gitCommitSha: sha }]],
+        ["scope が無い（単一の候補）", [{ installPath: p.installPath, version: "1.0.0", gitCommitSha: sha }]],
+        ["scope が不明な値（単一の候補）", [{ scope: "weird", installPath: p.installPath, version: "1.0.0", gitCommitSha: sha }]],
+      ];
+      for (const [name, entries] of cases) {
+        p.record(recordOf(entries));
+        const r = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+        eq(`claude-plugin 必須項目（${name}）: invalid`, [r.ok, r.code], [false, "invalid"]);
+      }
+      p.record(recordOf([{ scope: "managed", installPath: p.installPath, version: "1.0.0", gitCommitSha: sha }]));
+      const mg = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      eq("claude-plugin 単一の managed: unsupported（対象外）", [mg.ok, mg.code], [false, "unsupported"]);
+      p.record(recordOf([
+        { scope: "local", installPath: p.installPath, version: "1.0.0", gitCommitSha: sha },
+        { scope: "managed", installPath: p.installPath, version: "1.0.0", gitCommitSha: sha },
+      ]));
+      const mixed = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      eq("claude-plugin 候補が決まらない（local と managed が混在）: invalid で候補の scope を示す", [mixed.ok, mixed.code, (mixed.detail ?? "").includes("scope=local") && (mixed.detail ?? "").includes("scope=managed")], [false, "invalid", true]);
+      p.record(recordOf([
+        { scope: "local", installPath: p.installPath, version: "1.0.0", gitCommitSha: sha },
+        { scope: "project", projectPath: "/elsewhere/proj", installPath: p.installPath, version: "1.0.0", gitCommitSha: sha },
+      ]));
+      const lp = await cp.check({ root: p.installPath, deadline: deadlineIn() });
+      eq("claude-plugin 候補が決まらない（local と別の導入先の project）: invalid で projectPath を示す", [lp.ok, lp.code, (lp.detail ?? "").includes("projectPath=/elsewhere/proj")], [false, "invalid", true]);
+    } finally {
+      p.cleanup();
+      f.cleanup();
+    }
   }
 
   // 共通の期限: 複数の git の呼び出しは、絶対時刻の期限を共有する（合計が上限を超えない）
