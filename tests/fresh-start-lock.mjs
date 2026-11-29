@@ -1,5 +1,5 @@
 // 導入先ごとの排他と要確認の印（scripts/fresh-start/lock.mjs）の試験（brw-fresh-start 2.2）。
-// 単独で実行する: node tests/fresh-start-lock.mjs （selftest.mjs には登録しない。登録は 2.3）。
+// 単独で実行する: node tests/fresh-start-lock.mjs （selftest.mjs からも呼ばれる。登録は 2.3）。
 // 基点ディレクトリは試験が作る一時ディレクトリ（os.tmpdir() 配下の専用の名前）で、試験の終わりに必ず削除する。
 // 競合の試験は、複数の子プロセスを実際に同時に走らせて、排他の取得を競わせる。
 import { spawn, spawnSync } from "node:child_process";

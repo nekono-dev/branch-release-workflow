@@ -1,5 +1,5 @@
 // 期限つき外部コマンド実行（scripts/fresh-start/proc.mjs）の試験（brw-fresh-start 2.1）。
-// 単独で実行する: node tests/fresh-start-proc.mjs （selftest.mjs には登録しない。登録は 2.3）。
+// 単独で実行する: node tests/fresh-start-proc.mjs （selftest.mjs からも呼ばれる。登録は 2.3）。
 // 孫プロセスを起こす応答しないコマンドが期限で打ち切られ、孫が残らないこと（打ち切りの前に生きていた確認つき）を確かめる。
 // 孫の生死の確認に ps を使う。ps が確認できないときは成功にせず、試験を失敗にする（0 や死亡とは扱わない）。
 import { spawnSync } from "node:child_process";
