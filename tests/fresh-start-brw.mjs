@@ -367,6 +367,121 @@ export const runFreshStartBrwChecks = async (eq) => {
     eq("7.1 手順書: 版の上げ方（plugin.json の version）と、確認を省く手段が無いことを書く", [setup.includes(".claude-plugin/plugin.json") && setup.includes("version"), skill.includes("確認を省く手段は無い"), setup.includes("確認を省く手段（環境変数・オプション・設定）は無い")], [true, true, true]);
   }
 
+  // 8.2: 確認を省く経路が無いことの検査（要件 1.7・4.1・4.5）。許可リストと実際の挙動で確かめる（語の拒否リストではない）
+  {
+    // (a) 環境の読み取りの許可リスト: 対象（brw.mjs・brw-fresh.mjs・fresh-start/*.mjs）で環境（process.env・env・.env）を扱う行は、
+    // 下の既知の行（ファイルと文言の一部）だけ。新しい行・分割代入・動的な名前の読み取りは、ここに入っていないので FAIL する。
+    const envFiles = [join(REPO_ROOT, "scripts", "brw.mjs"), join(REPO_ROOT, "scripts", "brw-fresh.mjs"), ...readdirSync(join(REPO_ROOT, "scripts", "fresh-start")).filter((n) => n.endsWith(".mjs")).map((n) => join(REPO_ROOT, "scripts", "fresh-start", n))];
+    // 許可する行（trim 後の完全一致。行に式を 1 つでも足すと一致しないので FAIL する）
+    const ALLOWED_ENV = [
+      ["scripts/brw.mjs", "cur = join(cur, t[1].replace(/^~$/, process.env.HOME ?? \"~\"));"],
+      ["scripts/fresh-start/core.mjs", "function defaultRunChild({ entry, args, env }) {"],
+      ["scripts/fresh-start/core.mjs", "const r = spawnSync(process.execPath, [entry, ...args], { stdio: \"inherit\", env });"],
+      ["scripts/fresh-start/core.mjs", "const d = { now: Date.now, env: process.env, base: join(tmpdir(), \"fresh-start-state\"), runChild: defaultRunChild, notify: () => {}, ...deps };"],
+      ["scripts/fresh-start/core.mjs", "if (d.env[RESTART_ENV] === \"1\") {"],
+      ["scripts/fresh-start/core.mjs", "const exitCode = await d.runChild({ entry, args: argv, env: { ...d.env, [RESTART_ENV]: \"1\" } });"],
+      ["scripts/fresh-start/proc.mjs", "export function runBounded({ cmd, args = [], cwd, env = process.env, deadline }) {"],
+      ["scripts/fresh-start/proc.mjs", "env: { ...env, GIT_TERMINAL_PROMPT: \"0\" },"],
+      ["scripts/fresh-start/strategy-claude-plugin.mjs", "const cli = (args) => run({ cmd: claudeCmd, args, cwd: cwdDir, env: { ...process.env, CLAUDE_CONFIG_DIR: cfg }, deadline });"],
+      ["scripts/fresh-start/strategy-claude-plugin.mjs", "const defaultCfg = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), \".claude\");"],
+      ["scripts/fresh-start/strategy-git.mjs", "const r = spawnSync(\"git\", [\"-C\", root, \"rev-parse\", \"--show-toplevel\"], { encoding: \"utf8\", timeout: 5000, env: { ...process.env, GIT_TERMINAL_PROMPT: \"0\" } });"],
+    ];
+    const envLines = [];
+    for (const f of envFiles) {
+      readFileSync(f, "utf8").split("\n").forEach((line, i) => {
+        const t = line.trim();
+        if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*") || t.startsWith("#!")) return;
+        if (/\benv\b|\.env\b|process\.env|env\[/.test(t)) envLines.push({ file: f.slice(REPO_ROOT.length + 1), line: i + 1, text: t });
+      });
+    }
+    // 完全一致（trim 後の行全体）。部分文字列の包含では判定しない
+    const matchesOf = (l) => ALLOWED_ENV.filter(([f, text]) => l.file === f && l.text === text).length;
+    const unknownEnvLines = envLines.filter((l) => matchesOf(l) !== 1).map((l) => `${l.file}:${l.line}: ${l.text.slice(0, 90)}`);
+    eq("8.2 (a) 環境を扱う行は、許可リストの既知の行だけ（新しい行・分割代入・動的な読み取りは FAIL）", unknownEnvLines, []);
+    const staleAllowed = ALLOWED_ENV.filter(([f, text]) => envLines.filter((l) => l.file === f && l.text === text).length !== 1).map(([f, text]) => `${f}: ${text}`);
+    eq("8.2 (a) 許可リストの各行は、ちょうど 1 行に対応する（古い・重複の許可は無い）", staleAllowed, []);
+    const readNames = envLines.flatMap((l) => [...l.text.matchAll(/\benv\.([A-Za-z_]\w*)/g)].map((m) => m[1]));
+    eq("8.2 (a) 読み取る環境変数の名前は HOME・CLAUDE_CONFIG_DIR だけ", [...new Set(readNames)].sort(), ["CLAUDE_CONFIG_DIR", "HOME"].filter((n) => readNames.includes(n)).sort());
+
+    // (b) create・resume が受け付ける `--...` の集合（解析の行から抜き出す）を、固定の集合と完全一致させる
+    const bodyOf = (text, header) => {
+      const i = text.indexOf(header);
+      if (i < 0) return null;
+      const open = text.indexOf("{", i);
+      let depth = 0;
+      for (let k = open; k < text.length; k++) {
+        if (text[k] === "{") depth++;
+        else if (text[k] === "}") { depth--; if (depth === 0) return text.slice(open, k + 1); }
+      }
+      return null;
+    };
+    const brwText = readFileSync(join(REPO_ROOT, "scripts", "brw.mjs"), "utf8");
+    const acceptedOf = (header) => {
+      const body = bodyOf(brwText, header) ?? "";
+      // 本体の中の "--xxx" を含む文字列のすべて（' " ` のどの引用符でも。比較式の形には依存しない）
+      const toks = [...body.matchAll(/--[a-z][a-z0-9-]*/g)].map((m) => m[0]);
+      return [...new Set(toks)].sort();
+    };
+    // 固定集合: 本体にある "--xxx" の文字列の全て（brw のオプションと、本体が呼ぶ git の引数）。新しい文字列が入ると一致しなくなり FAIL する（確認の省略を足していないかを見る）
+    eq("8.2 (b) create の本体の \"--xxx\" 文字列は、固定の集合と完全一致する（オプション 3 つと、本体が呼ぶ git の引数）", acceptedOf("async function create(args) {"), ["--base", "--branch-only", "--carry", "--no-track", "--quiet", "--verify"]);
+    eq("8.2 (b) resume の本体の \"--xxx\" 文字列は、固定の集合と完全一致する（オプションは --all だけ。ほかは本体が呼ぶ git の引数）", acceptedOf("async function resume(args) {"), ["--all", "--ff-only", "--is-ancestor", "--porcelain", "--quiet", "--track", "--verify"]);
+
+    // (c) 挙動: 未知のオプションは create が使い方エラーで拒否し、何も書かない。resume は未知のオプションで確認を省かない（停止した配布元で中止）
+    const probe = createBrwDistClone();
+    const pj = mkdtempSync(join(tmpdir(), "brw-fs-brw-opt-"));
+    const ptmp = mkdtempSync(join(tmpdir(), "brw-fs-brw-optenv-"));
+    try {
+      git(pj, ["init", "-q", "-b", "main"]);
+      writeFileSync(join(pj, ".branch-release-workflow.json"), readFileSync(join(REPO_ROOT, ".branch-release-workflow.json"), "utf8"));
+      git(pj, ["add", "-A"]);
+      git(pj, ["commit", "-q", "-m", "宣言"]);
+      const runB = (args) => spawnSync(process.execPath, [join(probe.clone, "scripts", "brw.mjs"), ...args], { cwd: pj, encoding: "utf8", env: brwEnv(ptmp), timeout: 120000 });
+      const snap0 = snapshotOf(pj);
+      const cf = runB(["create", "x", "--force"]);
+      eq("8.2 (c) 未知のオプション（--force）を付けた create は使い方エラー（終了コード 2）で、何も書かない", [cf.status, `${cf.stdout}${cf.stderr}`.includes("引数が不正です"), snapshotOf(pj) === snap0], [2, true, true]);
+      probe.stopOrigin();
+      const rf = runB(["resume", "dev/y", "--force"]);
+      eq("8.2 (c) 未知のオプション（--force）を付けた resume でも、確認は省かれず中止する（何も書かない）", [rf.status, `${rf.stdout}${rf.stderr}`.includes("[fresh-start] 中止: unknown-latest"), snapshotOf(pj) === snap0], [1, true, true]);
+    } finally {
+      probe.cleanup();
+      rmSync(pj, { recursive: true, force: true });
+      rmSync(ptmp, { recursive: true, force: true });
+    }
+
+    // (d) 許可された create のオプションは、どれも付けても確認を省かない（古い配布元は更新される）。各オプションごとに古い配布元を作る
+    for (const opts of [["--base", "main"], ["--branch-only"], ["--carry"]]) {
+      const stale = createBrwDistClone();
+      const sj = mkdtempSync(join(tmpdir(), "brw-fs-brw-allow-"));
+      const stmp = mkdtempSync(join(tmpdir(), "brw-fs-brw-allowenv-"));
+      try {
+        git(sj, ["init", "-q", "-b", "main"]);
+        writeFileSync(join(sj, ".branch-release-workflow.json"), readFileSync(join(REPO_ROOT, ".branch-release-workflow.json"), "utf8"));
+        git(sj, ["add", "-A"]);
+        git(sj, ["commit", "-q", "-m", "宣言"]);
+        stale.advanceOrigin("allow-next.txt");
+        const want = stale.originHead();
+        const r = spawnSync(process.execPath, [join(stale.clone, "scripts", "brw.mjs"), "create", "y1", ...opts], { cwd: sj, encoding: "utf8", env: brwEnv(stmp), timeout: 120000 });
+        const text = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+        eq(`8.2 (d) 許可されたオプション（${opts.join(" ")}）でも、古い配布元は更新されてから続く（確認は省かれない）`, [r.status, text.includes("を更新しました"), git(stale.clone, ["rev-parse", "HEAD"]).out === want], [0, true, true]);
+      } finally {
+        stale.cleanup();
+        rmSync(sj, { recursive: true, force: true });
+        rmSync(stmp, { recursive: true, force: true });
+      }
+    }
+  }
+
+  // 8.2: 手順書の記述（補助の検査）: 省く手段を指示する文が無いこと（語による補助。環境と挙動の検査が主）
+  {
+    const filesIn = (dir, exts) => readdirSync(dir).filter((n) => exts.some((e) => n.endsWith(e))).map((n) => join(dir, n));
+    const docFiles = [join(REPO_ROOT, "SKILL.md"), join(REPO_ROOT, "README.md"), join(REPO_ROOT, "scripts", "fresh-start", "README.md"), ...filesIn(join(REPO_ROOT, "references"), [".md"])];
+    const pluginFiles = [...filesIn(join(REPO_ROOT, ".claude-plugin"), [".json"]), ...filesIn(join(REPO_ROOT, "hooks"), [".json"])];
+    // 最新化の文脈（最新化・更新・古い・起動し直し）と同じ文で省略を指示するもの。push・PR の確認省略（autoApprove）は別の機能のため対象にしない
+    const SKIP_DOC = /--(no-update|no-fresh|no-check|skip[a-z-]*|offline)\b|BRW_SKIP|FRESH_START_SKIP|SKIP_(FRESH|UPDATE)|(最新化|更新|古い|起動し直し)[^。\n]{0,10}(省略|省く|スキップ|無効|オフ)[^。\n]{0,4}(でき|可能|する)/;
+    const hits = [...docFiles, ...pluginFiles].flatMap((f) => readFileSync(f, "utf8").split("\n").filter((l) => SKIP_DOC.test(l)).map((l) => `${f.slice(REPO_ROOT.length)}: ${l.trim().slice(0, 80)}`));
+    eq("8.2 手順書・プラグインの定義に、最新化の確認を省く手段を指示する記述が無い", hits, []);
+  }
+
   // 製品名の境界: BRW の差は scripts/brw-fresh.mjs にだけ置き、他の製品の存在を前提にした記述を持たない
   {
     const src = readFileSync(join(REPO_ROOT, "scripts", "brw-fresh.mjs"), "utf8");
