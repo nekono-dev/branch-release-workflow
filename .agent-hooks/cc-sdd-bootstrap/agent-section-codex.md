@@ -10,29 +10,16 @@ Skills that are not in the skill list: read `.agents/skills/<name>/SKILL.md` dir
 
 Request type to skill: new feature ideas and splitting: `$kiro-discovery`; progress check: `$kiro-spec-status`; gap with existing code: `$kiro-validate-gap`; design review: `$kiro-validate-design`; final check after implementation: `$kiro-validate-impl`; steering upkeep: `$kiro-steering`; before claiming completion: `$kiro-verify-completion`.
 
-Delegation to subagents (other models that the orchestrator hands work to). The tier in parentheses is model strength; a larger number is higher. Tier 4 is never used for subagents, and each role is capped at `subagents.maxModel.<provider>` (default tier 3).
+Subagents exist to save orchestrator tokens. Always launch them through a cc-sdd definition; never launch one without naming it.
 
-| Orchestrator | Implement / fix | Review / debug | Investigate |
-|---|---|---|---|
-| Haiku (1) | orchestrator itself | Luna | Luna |
-| Sonnet (2) | Haiku | Terra | Luna |
-| Opus (3) | Sonnet | Sol | Luna |
-| Fable (4) | Opus | Sol | Terra |
-| Luna (1) | orchestrator itself | Haiku | Haiku |
-| Terra (2) | Luna | Sonnet | Haiku |
-| Sol (3) | Terra | Opus | Haiku |
-| Astra (4) | Sol | Opus | Sonnet |
+- Launch (Codex): use `cc_sdd_implement` as `agent_type` for implementation and fixes and set `fork_turns` to `none`; if the other provider is unavailable, do investigation, review, and debugging yourself.
 
-Implementation uses the same provider one tier below the orchestrator (the orchestrator itself at the lowest tier). Review and debug root-cause work use the other provider, at or below the orchestrator's tier. Investigation uses the other provider, two tiers below the orchestrator (lowest tier 1).
+Investigation, review, and debugging: use the other provider first when it is available: `node .agent-hooks/cc-sdd-bootstrap/delegate.mjs --from codex --role <investigate|review|debug> --instructions <file>`.
 
-Before each launch, get the name with the current model. Set `--role` to the work's role (`implement`, `review`, `debug`, or `investigate`); the example uses `implement`: `node .agent-hooks/cc-sdd-bootstrap/delegate.mjs --resolve-model --from codex --role implement --orchestrator-model <your model>`. The output is one line: `<name> <effort>`.
+Put instruction files in `~/.cache/cc-sdd-bootstrap-scratch/` (not in the repository or `/tmp`).
 
-- Launch (Codex): use `cc_sdd_implement` as `agent_type`, pass the resolved name as `model` and the effort as `reasoning_effort`, and set `fork_turns` to `none`.
+Run write-capable subagents one at a time.
 
-For the other provider, use `--role review`, `--role debug`, or `--role investigate` with `--instructions <file>`, for example: `node .agent-hooks/cc-sdd-bootstrap/delegate.mjs --from codex --role review --orchestrator-model <your model> --instructions <file>`.
-
-Put instruction files in `~/.cache/cc-sdd-bootstrap-scratch/` (not in the repository or `/tmp`). Each file states the scope, required rules, forbidden operations, and output format. Do not rely on the subagent reading CLAUDE.md or AGENTS.md.
-
-Run write-capable subagents one at a time, and do not run read-only subagents while one is writing.
+Subagents do not reliably read CLAUDE.md or AGENTS.md: state the scope, the rules, the forbidden operations, and the output format in the instruction file.
 
 <!-- cc-sdd-bootstrap:end -->
