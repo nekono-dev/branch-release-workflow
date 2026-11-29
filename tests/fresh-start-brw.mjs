@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { BRW_ENTRY, BRW_PLUGIN, brwManualUpdate, brwProfile, brwRoot, freshStartFor } from "../scripts/brw-fresh.mjs";
 import { checkProfile, selectStrategy } from "../scripts/fresh-start/core.mjs";
 import { commitFile, createBrwDistClone, createFixture, git } from "./support/dist-fixture.mjs";
@@ -44,6 +45,20 @@ function snapshotOf(dir) {
   walk(dir, "");
   return JSON.stringify({ files, refs: git(dir, ["for-each-ref", "--format=%(refname)"]).out, worktrees: git(dir, ["worktree", "list", "--porcelain"]).out });
 }
+
+/** 子プロセス（brw）の環境: 利用者の設定・環境変数に左右されないよう最小限にする（HOME・TMPDIR は一時の場所）。 */
+const brwEnv = (tmp) => ({
+  PATH: `${dirname(process.execPath)}:${process.env.PATH}`,
+  HOME: tmp,
+  TMPDIR: tmp,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_AUTHOR_NAME: "fixture",
+  GIT_AUTHOR_EMAIL: "fixture@invalid.example",
+  GIT_COMMITTER_NAME: "fixture",
+  GIT_COMMITTER_EMAIL: "fixture@invalid.example",
+});
 
 export const runFreshStartBrwChecks = async (eq) => {
   // 導入先は、実行中のスクリプト（scripts/brw-fresh.mjs）の実体から求める（scripts の親）
@@ -170,7 +185,7 @@ export const runFreshStartBrwChecks = async (eq) => {
       git(project, ["add", "-A"]);
       git(project, ["commit", "-q", "-m", "init"]);
       d.stopOrigin();
-      const run = (args) => spawnSync(process.execPath, [join(d.clone, "scripts", "brw.mjs"), ...args], { cwd: project, encoding: "utf8", env: { ...process.env, TMPDIR: tmpEnv }, timeout: 60000 });
+      const run = (args) => spawnSync(process.execPath, [join(d.clone, "scripts", "brw.mjs"), ...args], { cwd: project, encoding: "utf8", env: brwEnv(tmpEnv), timeout: 60000 });
       const text = (r) => `${r.stdout ?? ""}${r.stderr ?? ""}`;
 
       const before = snapshotOf(project);
@@ -194,6 +209,153 @@ export const runFreshStartBrwChecks = async (eq) => {
       rmSync(tmpEnv, { recursive: true, force: true });
     }
   }
+  // 6.5: create・resume の前段の試験。通信なし・一時の状態。子プロセスの環境は最小限（brwEnv）
+  {
+    const cfgText = readFileSync(join(REPO_ROOT, ".branch-release-workflow.json"), "utf8");
+    // 作業リポジトリ（origin つき・宣言つき）。失敗したら作りかけを消す
+    const projectRepo = () => {
+      const f = createFixture();
+      try {
+        writeFileSync(join(f.clone, ".branch-release-workflow.json"), cfgText);
+        git(f.clone, ["add", "-A"]);
+        git(f.clone, ["commit", "-q", "-m", "宣言"]);
+        git(f.clone, ["push", "-q", "origin", "main"]);
+        return f;
+      } catch (e) {
+        f.cleanup();
+        throw e;
+      }
+    };
+    // 配布 clone と作業リポジトリと一時の状態を、try の内側で作り、必ず片付ける
+    const withFixtures = async (fn) => {
+      let d = null;
+      let f = null;
+      const tmp = mkdtempSync(join(tmpdir(), "brw-fs-brw-env-"));
+      try {
+        d = createBrwDistClone();
+        f = projectRepo();
+        return await fn({ d, f, tmp });
+      } finally {
+        if (f) f.cleanup();
+        if (d) d.cleanup();
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    };
+    const runAt = (entry, args, cwd, tmp) => spawnSync(process.execPath, [entry, ...args], { cwd, encoding: "utf8", env: brwEnv(tmp), timeout: 120000 });
+    const runMerged = (entry, args, cwd, tmp) => spawnSync("sh", ["-c", `node '${entry}' ${args.map((a) => `'${a}'`).join(" ")} 2>&1`], { cwd, encoding: "utf8", env: brwEnv(tmp), timeout: 120000 });
+    const runShell = (cmd, cwd, tmp) => spawnSync("sh", ["-c", cmd], { cwd, encoding: "utf8", env: brwEnv(tmp), timeout: 120000 });
+    const out = (r) => `${r.stdout ?? ""}${r.stderr ?? ""}`;
+    const worktreePaths = (dir) => git(dir, ["worktree", "list", "--porcelain"]).out.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
+    const hasBranch = (dir, b) => git(dir, ["branch", "--list", b]).out.length > 0;
+    const refsOf = (dir) => git(dir, ["for-each-ref", "--format=%(refname) %(objectname)"]).out;
+    const fileHash = (path) => (existsSync(path) ? createHash("sha256").update(readFileSync(path)).digest("hex") : null);
+    // 遅れた配布元: 目印（更新後の版でだけ出す行）を含む commit を配布元に足す
+    const advanceWithMarker = (d) => {
+      const src = readFileSync(join(d.seed, "scripts", "brw.mjs"), "utf8");
+      commitFile(d.seed, "scripts/brw.mjs", `${src}\nconsole.log("BRW-UPDATED-VERSION");\n`);
+      git(d.seed, ["push", "-q", "origin", d.branch]);
+    };
+    // フックが生成する置き換えのコマンドを、配布 clone の agent-hooks（その配布 clone の brw を指す）から取り出す
+    const replacementOf = async (d, f, command) => {
+      const hooks = await import(pathToFileURL(join(d.clone, "scripts", "agent-hooks.mjs")).href);
+      const decision = hooks.decideHook("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command }, cwd: f.clone });
+      const resp = hooks.responseOf("claude", "PreToolUse", decision);
+      return resp?.hookSpecificOutput?.updatedInput?.command ?? null;
+    };
+
+    // 最新のとき: 従来どおり成功する（create・--branch-only・--carry・名前つきの resume）
+    await withFixtures(async ({ d, f, tmp }) => {
+      const r = runAt(join(d.clone, "scripts", "brw.mjs"), ["create", "x"], f.clone, tmp);
+      eq("6.5 最新: create x は従来どおり成功し、ブランチと worktree を作る", [r.status, hasBranch(f.clone, "dev/x"), worktreePaths(f.clone).length], [0, true, 2]);
+    });
+    await withFixtures(async ({ d, f, tmp }) => {
+      const r = runAt(join(d.clone, "scripts", "brw.mjs"), ["create", "y", "--branch-only"], f.clone, tmp);
+      eq("6.5 最新: create --branch-only は従来どおり、ブランチだけを作り worktree は作らない", [r.status, hasBranch(f.clone, "dev/y"), worktreePaths(f.clone).length], [0, true, 1]);
+    });
+    await withFixtures(async ({ d, f, tmp }) => {
+      writeFileSync(join(f.clone, "a.txt"), "変更\n");
+      const r = runAt(join(d.clone, "scripts", "brw.mjs"), ["create", "z", "--carry"], f.clone, tmp);
+      const wts = worktreePaths(f.clone);
+      const newWt = wts.find((w) => w !== f.clone);
+      eq("6.5 最新: create --carry は従来どおり成功し、変更が新しい worktree へ移る（元の作業ツリーは元に戻る）", [r.status, hasBranch(f.clone, "dev/z"), wts.length, newWt ? readFileSync(join(newWt, "a.txt"), "utf8") : null, readFileSync(join(f.clone, "a.txt"), "utf8")], [0, true, 2, "変更\n", "A\n"]);
+    });
+    await withFixtures(async ({ d, f, tmp }) => {
+      git(f.clone, ["branch", "dev/w"]);
+      git(f.clone, ["push", "-q", "origin", "dev/w"]);
+      git(f.clone, ["branch", "-D", "dev/w"]);
+      const r = runAt(join(d.clone, "scripts", "brw.mjs"), ["resume", "dev/w"], f.clone, tmp);
+      eq("6.5 最新: 名前つきの resume（リモートにあるブランチ）は従来どおり成功し、worktree を作る", [r.status, worktreePaths(f.clone).length], [0, 2]);
+    });
+
+    // 遅れた配布元（目印つき）: 更新 → 起動し直し。更新後の版の目印が出る（旧い版では出ない）。元の引数（オプション）は保たれる
+    await withFixtures(async ({ d, f, tmp }) => {
+      advanceWithMarker(d);
+      const r = runMerged(join(d.clone, "scripts", "brw.mjs"), ["create", "x", "--branch-only"], f.clone, tmp);
+      const text = out(r);
+      const noticeAt = text.indexOf("を更新しました");
+      const createdAt = text.indexOf("ブランチを作成しました");
+      eq("6.5 遅れた配布元（目印つき・--branch-only）: 更新後の版で続き（目印）、--branch-only が効く（worktree は作らない）、更新の知らせは作成より前", [r.status, text.includes("BRW-UPDATED-VERSION"), hasBranch(f.clone, "dev/x"), worktreePaths(f.clone).length, noticeAt >= 0 && createdAt > noticeAt, git(d.clone, ["rev-parse", "HEAD"]).out === d.originHead()], [0, true, true, 1, true, true]);
+    });
+    await withFixtures(async ({ d, f, tmp }) => {
+      advanceWithMarker(d);
+      writeFileSync(join(f.clone, "a.txt"), "変更\n");
+      const r = runAt(join(d.clone, "scripts", "brw.mjs"), ["create", "w", "--carry"], f.clone, tmp);
+      const wts = worktreePaths(f.clone);
+      const newWt = wts.find((w) => w !== f.clone);
+      eq("6.5 遅れた配布元（目印つき・--carry）: 更新後の版で続き（目印）、--carry が効いて変更が新しい worktree へ移る", [r.status, out(r).includes("BRW-UPDATED-VERSION"), wts.length, newWt ? readFileSync(join(newWt, "a.txt"), "utf8") : null, readFileSync(join(f.clone, "a.txt"), "utf8")], [0, true, 2, "変更\n", "A\n"]);
+    });
+
+    // 置き換え経由: フックが生成した置き換えのコマンドを、そのままシェルで実行する
+    await withFixtures(async ({ d, f, tmp }) => {
+      const replaced = await replacementOf(d, f, "git switch -c dev/h");
+      eq("6.5 置き換え経由（フックの生成）: 置き換えのコマンドは配布 clone の brw を指す", [typeof replaced === "string" && replaced.includes(join(d.clone, "scripts", "brw.mjs")), typeof replaced === "string" && replaced.includes(" create ")], [true, true]);
+      const r = runShell(replaced, f.clone, tmp);
+      eq("6.5 置き換え経由（最新）: 生成されたコマンドを実行すると、最新化の確認を通って作業場所を作る", [r.status, hasBranch(f.clone, "dev/h"), worktreePaths(f.clone).length], [0, true, 2]);
+    });
+    await withFixtures(async ({ d, f, tmp }) => {
+      d.stopOrigin();
+      const before = snapshotOf(f.clone);
+      const replaced = await replacementOf(d, f, "git switch -c dev/r");
+      const r = runShell(replaced, f.clone, tmp);
+      eq("6.5 置き換え経由（配布元に届かない）: 生成されたコマンドは確認で中止し、何も作らない", [r.status, out(r).includes("[fresh-start] 中止: unknown-latest"), hasBranch(f.clone, "dev/r"), snapshotOf(f.clone) === before], [1, true, false, true]);
+    });
+
+    // resume: 最新化の確認は、作業リポジトリの origin からの取得（fetch）より前に行われ、取得の副作用が起きない
+    await withFixtures(async ({ d, f, tmp }) => {
+      git(f.seed, ["pull", "-q", "--ff-only", "origin", "main"]);
+      git(f.seed, ["branch", "dev/r2"]);
+      git(f.seed, ["push", "-q", "origin", "dev/r2"]);
+      f.advanceOrigin("remote-new.txt");
+      d.stopOrigin();
+      const refsBefore = refsOf(f.clone);
+      const fetchHeadBefore = fileHash(join(f.clone, ".git", "FETCH_HEAD"));
+      const originRefsBefore = refsOf(f.origin);
+      const r = runAt(join(d.clone, "scripts", "brw.mjs"), ["resume", "dev/r2"], f.clone, tmp);
+      eq("6.5 resume（配布元に届かない）: 取得より前に中止し、作業リポジトリの参照（SHA）・FETCH_HEAD・配布元の参照が変わらない", [r.status, out(r).includes("[fresh-start] 中止: unknown-latest"), refsOf(f.clone) === refsBefore, fileHash(join(f.clone, ".git", "FETCH_HEAD")) === fetchHeadBefore, refsOf(f.origin) === originRefsBefore, hasBranch(f.clone, "dev/r2")], [1, true, true, true, true, false]);
+    });
+
+    // 開発中の作業ツリー（導入先が開発ブランチ）の 3 つ
+    await withFixtures(async ({ d, f, tmp }) => {
+      git(d.clone, ["checkout", "-q", "-b", "dev/inst"]);
+      const r = runAt(join(d.clone, "scripts", "brw.mjs"), ["create", "p"], f.clone, tmp);
+      eq("6.5 開発中（先端を含む）: 最新と判定され、そのまま作業場所を作る", [r.status, hasBranch(f.clone, "dev/p")], [0, true]);
+    });
+    await withFixtures(async ({ d, f, tmp }) => {
+      git(d.clone, ["checkout", "-q", "-b", "dev/inst", d.firstCommit]);
+      d.advanceOrigin("next.txt");
+      const r = runAt(join(d.clone, "scripts", "brw.mjs"), ["create", "q"], f.clone, tmp);
+      eq("6.5 開発中（独自の commit が無い遅れ）: fast-forward で更新して起動し直し、作業場所を作る", [r.status, hasBranch(f.clone, "dev/q"), git(d.clone, ["rev-parse", "HEAD"]).out === d.originHead()], [0, true, true]);
+    });
+    await withFixtures(async ({ d, f, tmp }) => {
+      git(d.clone, ["checkout", "-q", "-b", "dev/inst", d.firstCommit]);
+      commitFile(d.clone, "own.txt", "own\n");
+      d.advanceOrigin("next.txt");
+      const before = snapshotOf(f.clone);
+      const r = runAt(join(d.clone, "scripts", "brw.mjs"), ["create", "s"], f.clone, tmp);
+      eq("6.5 開発中（分岐）: 中止し、git merge origin/main の取り込みの手順を示す。何も作らない", [r.status, out(r).includes("[fresh-start] 中止:"), out(r).includes(`git -C ${d.clone} merge origin/main`), snapshotOf(f.clone) === before], [1, true, true, true]);
+    });
+  }
+
   // 製品名の境界: BRW の差は scripts/brw-fresh.mjs にだけ置き、他の製品の存在を前提にした記述を持たない
   {
     const src = readFileSync(join(REPO_ROOT, "scripts", "brw-fresh.mjs"), "utf8");
