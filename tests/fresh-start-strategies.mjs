@@ -1,0 +1,341 @@
+// 戦略の試験（scripts/fresh-start/strategy-git.mjs）。4.1 の範囲は matches と check（最新の判定）。
+// selftest.mjs から呼ばれる（runFreshStartStrategiesChecks）。単独でも実行できる: node tests/fresh-start-strategies.mjs
+// 通信なし（ローカルの一時の配布元）で確かめる。期限切れは、応答しない loopback の TCP 相手（外へは出ない）で確かめる。
+import { createServer } from "node:net";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { makeGitStrategy } from "../scripts/fresh-start/strategy-git.mjs";
+import { runBounded } from "../scripts/fresh-start/proc.mjs";
+import { commitFile, createFixture, git } from "./support/dist-fixture.mjs";
+
+const SLACK_MS = 3000;
+const deadlineIn = (ms = 20000) => Date.now() + ms;
+
+/** 応答しない TCP 相手（接続は受けるが何も返さない）。loopback のみ。 */
+function startSilentServer() {
+  const sockets = new Set();
+  const server = createServer((sock) => { sockets.add(sock); sock.on("close", () => sockets.delete(sock)); });
+  return new Promise((resolveStart) => {
+    server.listen(0, "127.0.0.1", () => resolveStart({
+      port: server.address().port,
+      close: () => new Promise((r) => { for (const s of sockets) s.destroy(); server.close(() => r()); }),
+    }));
+  });
+}
+
+/** 副作用の確認用の状態（参照の一覧・HEAD・index・作業ツリーの状態）を読む。 */
+function snapshotState(dir) {
+  const refs = git(dir, ["for-each-ref", "--format=%(refname) %(objectname)"]).out.split("\n").filter((l) => l.length > 0);
+  return {
+    refs,
+    head: git(dir, ["rev-parse", "HEAD"]).out,
+    index: git(dir, ["ls-files", "-s"]).out,
+    status: git(dir, ["status", "--porcelain=v1", "-z"]).out,
+  };
+}
+
+/** サブモジュールを持つ配布の形（superDir）と、そのサブモジュールの clone（subClone）を作る。サブモジュールの配布元は後から進める。 */
+function submoduleFixture() {
+  const top = mkdtempSync(join(tmpdir(), "brw-fs-sub-"));
+  const subOrigin = join(top, "sub-origin.git");
+  const subSeed = join(top, "sub-seed");
+  const superOrigin = join(top, "super-origin.git");
+  const superSeed = join(top, "super-seed");
+  const superDir = join(top, "super");
+  git(top, ["init", "-q", "--bare", "-b", "main", subOrigin]);
+  git(top, ["init", "-q", "-b", "main", subSeed]);
+  const subFirst = commitFile(subSeed, "s.txt", "S1\n");
+  git(subSeed, ["push", "-q", subOrigin, "main"]);
+  git(top, ["init", "-q", "--bare", "-b", "main", superOrigin]);
+  git(top, ["init", "-q", "-b", "main", superSeed]);
+  commitFile(superSeed, "a.txt", "A\n");
+  git(superSeed, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", subOrigin, "sub"]);
+  git(superSeed, ["commit", "-q", "-m", "add sub"]);
+  git(superSeed, ["remote", "add", "origin", superOrigin]);
+  git(superSeed, ["push", "-q", "origin", "main"]);
+  git(top, ["-c", "protocol.file.allow=always", "clone", "-q", "--recurse-submodules", superOrigin, superDir]);
+  git(superDir, ["config", "fetch.recurseSubmodules", "true"]);
+  // 配布元のサブモジュールを進める（取得されていないこと・参照が変わらないことを確かめる）
+  const subTip = commitFile(subSeed, "s2.txt", "S2\n");
+  git(subSeed, ["push", "-q", subOrigin, "main"]);
+  return { superDir, subClone: join(superDir, "sub"), subTip, subFirst, cleanup: () => rmSync(top, { recursive: true, force: true }) };
+}
+
+export const runFreshStartStrategiesChecks = async (eq) => {
+  const s = makeGitStrategy();
+
+  // matches: 配布の形（作業ツリーの最上位がその root）で判定する
+  {
+    const f = createFixture();
+    try {
+      const sub = join(f.clone, "sub");
+      mkdirSync(sub);
+      eq("git matches: clone の最上位は git の形に合う", s.matches(f.clone), true);
+      eq("git matches: clone の中の下位のディレクトリは合わない（最上位ではない）", s.matches(sub), false);
+      eq("git matches: git でないディレクトリは合わない", s.matches(f.root), false);
+      eq("git strategy.id は git", s.id, "git");
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  // 最新: 手元の位置が配布元の先端と同じ（祖先関係が成り立つ）
+  {
+    const f = createFixture();
+    try {
+      const r = await s.check({ root: f.clone, deadline: deadlineIn() });
+      eq("git 最新: 先端と同じ位置は fresh", [r.ok, r.value?.fresh], [true, true]);
+      eq("git 最新: 確認結果の plan に既定ブランチ名と確かめた SHA を入れる", r.value?.plan, { branch: "main", sha: f.firstCommit });
+      eq("git 最新: current と latest は同じ SHA", [r.value?.current, r.value?.latest], [f.firstCommit, f.firstCommit]);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  // 遅れ: 配布元が進んだ（手元は古い位置）。先端は手元に無いので取得して、祖先でないと判定する
+  {
+    const f = createFixture();
+    try {
+      const b = f.advanceOrigin();
+      const r = await s.check({ root: f.clone, deadline: deadlineIn() });
+      eq("git 遅れ: 手元の位置は古い（fresh でない）", [r.ok, r.value?.fresh], [true, false]);
+      eq("git 遅れ: latest は取得した先端（配布元の進んだ SHA）、current は手元の古い SHA", [r.value?.latest, r.value?.current], [b, f.firstCommit]);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  // 固定（detached HEAD）: 古い commit に固定されていれば古い。先端と同じに固定されていれば最新
+  {
+    const f = createFixture();
+    try {
+      f.advanceOrigin();
+      git(f.clone, ["checkout", "-q", "--detach", f.firstCommit]);
+      const old = await s.check({ root: f.clone, deadline: deadlineIn() });
+      eq("git 固定（古い）: 古い commit に固定されていれば fresh でない", [old.ok, old.value?.fresh], [true, false]);
+      const tip = git(f.origin, ["rev-parse", "main"]).out;
+      git(f.clone, ["checkout", "-q", "--detach", tip]);
+      const now = await s.check({ root: f.clone, deadline: deadlineIn() });
+      eq("git 固定（先端）: 先端と同じ commit に固定されていれば fresh", [now.ok, now.value?.fresh], [true, true]);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  // 開発ブランチ: 先端を含む（独自の commit があっても、先端が祖先なら最新）
+  {
+    const f = createFixture();
+    try {
+      const b = f.advanceOrigin();
+      git(f.clone, ["fetch", "-q", "origin"]);
+      git(f.clone, ["switch", "-q", "-c", "dev/includes", b]);
+      git(f.clone, ["commit", "-q", "--allow-empty", "-m", "own"]);
+      const r = await s.check({ root: f.clone, deadline: deadlineIn() });
+      eq("git 開発ブランチ（先端を含む）: 先端が祖先なら fresh", [r.ok, r.value?.fresh], [true, true]);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  // 開発ブランチ: 先端を含まない（古い位置から独自の commit を積んだ分岐）
+  {
+    const f = createFixture();
+    try {
+      f.advanceOrigin();
+      git(f.clone, ["switch", "-q", "-c", "dev/diverged", f.firstCommit]);
+      git(f.clone, ["commit", "-q", "--allow-empty", "-m", "own"]);
+      const r = await s.check({ root: f.clone, deadline: deadlineIn() });
+      eq("git 開発ブランチ（先端を含まない）: 先端が祖先でなければ fresh でない（判定は失敗ではない）", [r.ok, r.value?.fresh], [true, false]);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  // 配布元に届かない（オフライン）: 配布元の場所が無い → unreachable
+  {
+    const f = createFixture();
+    try {
+      rmSync(f.origin, { recursive: true, force: true });
+      const r = await s.check({ root: f.clone, deadline: deadlineIn() });
+      eq("git オフライン: 配布元に届かないと unreachable（timeout ではない）", [r.ok, r.code], [false, "unreachable"]);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  // origin が無い: unsupported
+  {
+    const f = createFixture();
+    try {
+      git(f.clone, ["remote", "remove", "origin"]);
+      const r = await s.check({ root: f.clone, deadline: deadlineIn() });
+      eq("git origin なし: unsupported", [r.ok, r.code], [false, "unsupported"]);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  // 期限切れ（応答しない配布元）: 期限で打ち切られ、timeout として返る（応答を待ち続けない）
+  {
+    const f = createFixture();
+    const silent = await startSilentServer();
+    try {
+      git(f.clone, ["remote", "set-url", "origin", `http://127.0.0.1:${silent.port}/x.git`]);
+      const start = Date.now();
+      const r = await s.check({ root: f.clone, deadline: Date.now() + 800 });
+      const elapsed = Date.now() - start;
+      eq("git 期限切れ: 応答しない配布元は timeout で返る", [r.ok, r.code], [false, "timeout"]);
+      eq("git 期限切れ: 期限の時間どおりに戻る", elapsed >= 700 && elapsed < 800 + SLACK_MS, true);
+    } finally {
+      await silent.close();
+      f.cleanup();
+    }
+  }
+
+  // 取得した先端が手元に無いとき、ls-remote からやり直すのは 1 回だけ（取り直して見つかれば続行）
+  {
+    const f = createFixture();
+    try {
+      const b = f.advanceOrigin();
+      let lsCalls = 0;
+      let mutated = null;
+      const run = async (opts) => {
+        const r = await runBounded(opts);
+        if (opts.args[0] === "ls-remote") {
+          lsCalls++;
+          if (lsCalls === 1) {
+            // 1 回目の確認の後、配布元の既定ブランチを先端の無い別の commit に進める（強制的に書き換える）
+            git(f.seed, ["reset", "-q", "--hard", f.firstCommit]);
+            writeFileSync(join(f.seed, "d.txt"), "D\n");
+            git(f.seed, ["add", "-A"]);
+            git(f.seed, ["commit", "-q", "-m", "d"]);
+            mutated = git(f.seed, ["rev-parse", "HEAD"]).out;
+            git(f.seed, ["push", "-q", "--force", "origin", "main"]);
+          }
+        }
+        return r;
+      };
+      const retry = makeGitStrategy(run);
+      const r = await retry.check({ root: f.clone, deadline: deadlineIn() });
+      eq("git 取り直し: 先端が手元に無ければ ls-remote を 1 回だけやり直し、見つかれば続行する", [r.ok, lsCalls, r.value?.latest === mutated, r.value?.latest !== b], [true, 2, true, true]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    const f = createFixture();
+    try {
+      f.advanceOrigin();
+      let lsCalls = 0;
+      // 取得（fetch）を行わせない: 先端は手元に来ないので、2 回目の確認の後で unreachable にする（3 回目の確認はしない）
+      const run = async (opts) => {
+        if (opts.args[0] === "ls-remote") lsCalls++;
+        if (opts.args.includes("fetch")) return { status: 0, stdout: "", stderr: "", timedOut: false, signal: null, error: null, exited: true };
+        return runBounded(opts);
+      };
+      const r = await makeGitStrategy(run).check({ root: f.clone, deadline: deadlineIn() });
+      eq("git 取り直しの上限: 2 回の確認でも先端が手元に無ければ unreachable（3 回目はしない）", [r.ok, r.code, lsCalls], [false, "unreachable", 2]);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  // 副作用の制限: 利用者の git 設定（prune・tagOpt・サブモジュール・自動整理）があっても、check が変えてよいのは
+  // refs/remotes/origin/<既定ブランチ> だけ。他の参照・HEAD・index・作業ツリー・FETCH_HEAD は変えない
+  {
+    const f = createFixture();
+    try {
+      git(f.clone, ["config", "fetch.prune", "true"]);
+      git(f.clone, ["config", "fetch.pruneTags", "true"]);
+      git(f.clone, ["config", "remote.origin.tagOpt", "--tags"]);
+      git(f.clone, ["config", "remote.origin.prune", "true"]);
+      git(f.clone, ["config", "remote.origin.pruneTags", "true"]);
+      git(f.clone, ["config", "fetch.recurseSubmodules", "true"]);
+      git(f.clone, ["config", "submodule.recurse", "true"]);
+      git(f.clone, ["config", "gc.auto", "1"]);
+      git(f.clone, ["tag", "localtag"]);
+      git(f.clone, ["branch", "other", f.firstCommit]);
+      git(f.clone, ["update-ref", "refs/remotes/origin/stale", f.firstCommit]);
+      git(f.clone, ["update-ref", "refs/remotes/origin/other", f.firstCommit]);
+      const tip = f.advanceOrigin();
+      const before = snapshotState(f.clone);
+      const r = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const after = snapshotState(f.clone);
+      // refs/remotes/origin/HEAD は既定ブランチを指す記号参照（先端と一緒に進むのは許される）。比較からは外し、向きを別に確かめる
+      const others = (snap) => snap.refs.filter((x) => !x.startsWith("refs/remotes/origin/main ") && !x.startsWith("refs/remotes/origin/HEAD "));
+      eq("git 副作用: check は refs/remotes/origin/<既定ブランチ> 以外の参照（タグ・他の追跡参照・ローカルブランチ）を変えない", [r.ok, others(after)], [true, others(before)]);
+      eq("git 副作用: 既定ブランチの追跡参照だけは先端へ進む（許される副作用）", after.refs.find((x) => x.startsWith("refs/remotes/origin/main ")), `refs/remotes/origin/main ${tip}`);
+      eq("git 副作用: refs/remotes/origin/HEAD の向き（既定ブランチ）は変わらない", git(f.clone, ["symbolic-ref", "refs/remotes/origin/HEAD"]).out, "refs/remotes/origin/main");
+      eq("git 副作用: HEAD・index・作業ツリーの状態を変えない", [after.head, after.index, after.status], [before.head, before.index, before.status]);
+      eq("git 副作用: FETCH_HEAD を書かない（作られていない）", existsSync(join(f.clone, ".git", "FETCH_HEAD")), false);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  // 副作用の制限（サブモジュール）: fetch.recurseSubmodules の設定があっても、サブモジュールの参照を変えない
+  {
+    const { superDir, subClone, subTip, subFirst, cleanup } = submoduleFixture();
+    const prev = { count: process.env.GIT_CONFIG_COUNT, k: process.env.GIT_CONFIG_KEY_0, v: process.env.GIT_CONFIG_VALUE_0 };
+    try {
+      process.env.GIT_CONFIG_COUNT = "1";
+      process.env.GIT_CONFIG_KEY_0 = "protocol.file.allow";
+      process.env.GIT_CONFIG_VALUE_0 = "always";
+      const r = await s.check({ root: superDir, deadline: deadlineIn() });
+      const subMain = git(subClone, ["rev-parse", "refs/remotes/origin/main"]).out;
+      eq("git 副作用（サブモジュール）: 設定で再帰的に取得しても、サブモジュールの追跡参照は変わらない", [r.ok, subMain], [true, subFirst]);
+      eq("git 副作用（サブモジュール）: サブモジュールの配布元の先端は、ここでは取得されていない", subTip !== subFirst, true);
+    } finally {
+      for (const [key, val] of [["GIT_CONFIG_COUNT", prev.count], ["GIT_CONFIG_KEY_0", prev.k], ["GIT_CONFIG_VALUE_0", prev.v]]) {
+        if (val === undefined) delete process.env[key]; else process.env[key] = val;
+      }
+      cleanup();
+    }
+  }
+
+  // 副作用の制限（refmap）: 利用者の remote.origin.fetch が同じリモートブランチを別のローカル参照へ対応付けていても、
+  // check が変えてよいのは refs/remotes/origin/<既定ブランチ> だけ（別の参照 refs/remotes/mirror/<既定> は変えない）
+  {
+    const f = createFixture();
+    try {
+      git(f.clone, ["config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/remotes/mirror/main"]);
+      const mirrorBefore = git(f.clone, ["rev-parse", "--verify", "-q", "refs/remotes/mirror/main"], { ok: false }).out;
+      const tip = f.advanceOrigin();
+      const r = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const mirrorAfter = git(f.clone, ["rev-parse", "--verify", "-q", "refs/remotes/mirror/main"], { ok: false }).out;
+      eq("git 副作用（refmap）: 設定の対応付けで別の参照（refs/remotes/mirror/<既定>）を変えない", [r.ok, mirrorAfter], [true, mirrorBefore]);
+      eq("git 副作用（refmap）: 許可された refs/remotes/origin/<既定ブランチ> は先端へ進む", git(f.clone, ["rev-parse", "refs/remotes/origin/main"]).out, tip);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  // 共通の期限: 複数の git の呼び出しは、絶対時刻の期限を共有する（合計が上限を超えない）
+  {
+    const f = createFixture();
+    try {
+      const deadline = Date.now() + 15000;
+      const seen = [];
+      const run = async (opts) => { seen.push(opts.deadline); return runBounded(opts); };
+      await makeGitStrategy(run).check({ root: f.clone, deadline });
+      eq("git 期限: 全ての git の呼び出しが同じ絶対時刻の期限を使う", seen.length > 0 && seen.every((d) => d === deadline), true);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+};
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  let failed = 0;
+  const eq = (name, got, want) => {
+    const ok = JSON.stringify(got) === JSON.stringify(want);
+    if (!ok) failed++;
+    console.log(`${ok ? "ok  " : "FAIL"} ${name}${ok ? "" : `\n     got : ${JSON.stringify(got)}\n     want: ${JSON.stringify(want)}`}`);
+  };
+  await runFreshStartStrategiesChecks(eq);
+  console.log(failed ? `${failed} 件失敗` : "すべて成功");
+  process.exitCode = failed ? 1 : 0;
+}
