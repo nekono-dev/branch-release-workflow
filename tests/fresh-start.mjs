@@ -4,9 +4,12 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { mkdirSync, mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import {
-  ABORT_CODES, ABORT_EXIT_CODE, buildAbort, checkProfile, formatAbort, profileAbort, selectStrategy,
+  ABORT_CODES, ABORT_EXIT_CODE, buildAbort, checkProfile, ensureFresh, formatAbort, profileAbort, runFreshStart, selectStrategy,
 } from "../scripts/fresh-start/core.mjs";
+import { leaveMark, lockPath, markPath, readMark } from "../scripts/fresh-start/lock.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FRESH_START_DIR = resolve(here, "../scripts/fresh-start");
@@ -133,6 +136,266 @@ export const runFreshStartChecks = async (eq) => {
   let unknownThrew = false;
   try { buildAbort("no-such-code", {}); } catch { unknownThrew = true; }
   eq("fresh-start 中止の語: 7 種にない語は例外（案内を作らない）", unknownThrew, true);
+
+  // ---- 3.2 の流れ（判定・更新・起動し直し・要確認の印）----
+  // 場面ごとに、導入先・起動スクリプトの場所・排他と印の場所を一意にする（場面どうしで状態を共有しないため）
+  let flowSeq = 0;
+  const flowSetup = (base, opts = {}) => {
+    const id = ++flowSeq;
+    const st = { version: opts.current ?? "v1", latest: opts.latest ?? "v2", checks: 0, updates: 0, children: [], notes: [], events: [], clock: 1_000_000, checkDeadlines: [], updateDeadlines: [] };
+    const restartRoot = join(base, `restart-${id}`);
+    mkdirSync(join(restartRoot, "scripts"), { recursive: true });
+    if (opts.withEntry !== false) writeFileSync(join(restartRoot, "scripts", "launch.mjs"), "");
+    const strategy = {
+      id: opts.id ?? "git",
+      matches: () => true,
+      check: async (ctx) => {
+        st.checks++;
+        st.checkDeadlines.push(ctx.deadline - st.clock);
+        if (opts.onCheck) opts.onCheck(st);
+        if (opts.checkProbe) return opts.checkProbe;
+        return { ok: true, value: { fresh: st.version === st.latest, current: st.version, latest: st.latest, plan: {} } };
+      },
+      update: async (ctx) => {
+        st.updates++;
+        st.updateDeadlines.push(ctx.deadline - st.clock);
+        st.events.push("update");
+        if (opts.update) return opts.update(st, ctx);
+        st.version = st.latest;
+        return { ok: true, restartRoot };
+      },
+    };
+    const profile = { name: "試験製品", root: join(base, `root-${id}`), entry: "scripts/launch.mjs", manualUpdate: (id) => [`手動（${id}）`], strategies: [strategy], checkMs: 2000, updateMs: 5000, lockWaitMs: 300 };
+    const deps = {
+      base: join(base, `state-${id}`),
+      now: () => st.clock,
+      env: opts.env ?? {},
+      runChild: async (x) => { st.events.push("child"); st.children.push(x); return opts.childExit ?? 0; },
+      notify: (line) => { st.events.push("notify"); st.notes.push(line); },
+      stderr: (s) => { st.stderr = (st.stderr ?? "") + s; },
+    };
+    return { st, profile, deps, restartRoot };
+  };
+
+  {
+    const base = mkdtempSync(join(tmpdir(), "brw-fs-flow-"));
+    try {
+      // 最新: 何も出さず続行。確認は 1 回、更新と起動はしない
+      {
+        const { st, profile, deps } = flowSetup(base, { current: "v2" });
+        const out = await ensureFresh(profile, ["x"], deps);
+        eq("fresh-start 流れ 最新: 続行（fresh）、何も出さず、確認は 1 回・更新と起動は 0 回", [out.kind, st.checks, st.updates, st.children.length, st.notes.length], ["fresh", 1, 0, 0, 0]);
+        const r = await runFreshStart(profile, ["x"], deps);
+        eq("fresh-start 流れ 最新: runFreshStart は終了コード 0 で、標準エラーに何も出さない", [r, st.stderr ?? ""], [0, ""]);
+      }
+
+      // 古い→更新成功→起動し直し: 知らせ（旧→新）を子の起動の前に出し、子の終了コードを返す。引数はそのまま
+      {
+        const { st, profile, deps, restartRoot } = flowSetup(base, {});
+        const argv = ["--a", "b c", "x"];
+        const r = await runFreshStart(profile, argv, deps);
+        eq("fresh-start 流れ 更新後の起動し直し: 子の終了コードを返す", r, 0);
+        eq("fresh-start 流れ 更新後の起動し直し: 知らせは子の起動より前に 1 行（旧→新）", [st.events, st.notes], [["check", "update", "notify", "child"].filter((e) => e !== "check"), ["試験製品 を更新しました（v1 → v2）。更新後の版で続けます。"]]);
+        eq("fresh-start 流れ 更新後の起動し直し: 更新後の起動スクリプトを元の引数・起動し直しの印つきで起動する",
+          st.children.map((c) => [c.entry === join(restartRoot, "scripts", "launch.mjs"), c.args, c.env.FRESH_START_RESTARTED]),
+          [[true, argv, "1"]]);
+        eq("fresh-start 流れ 期限: 確認は checkMs、更新は updateMs の期限で呼ぶ（別々に守る）", [st.checkDeadlines[0], st.updateDeadlines[0]], [2000, 5000]);
+      }
+
+      // Claude プラグインの形では、フック・スキルの反映に再起動が要る旨の 1 行も出す
+      {
+        const { st, profile, deps } = flowSetup(base, { id: "claude-plugin" });
+        await runFreshStart(profile, [], deps);
+        eq("fresh-start 流れ プラグインの形: 再起動の 1 行も出す", st.notes, [
+          "試験製品 を更新しました（v1 → v2）。更新後の版で続けます。",
+          "フック・スキルの定義の反映には Claude の再起動が必要です。",
+        ]);
+      }
+
+      // 起動し直した子がまだ古い: 再更新せず update-not-effective で中止（確認は省かない）
+      {
+        const { st, profile, deps } = flowSetup(base, { env: { FRESH_START_RESTARTED: "1" } });
+        const r = await runFreshStart(profile, [], deps);
+        eq("fresh-start 起動し直し後も古い: 更新せず update-not-effective で中止（確認は 1 回行われる）", [r, st.checks, st.updates, st.children.length], [1, 1, 0, 0]);
+        eq("fresh-start 起動し直し後も古い: 固定の形の出力", st.stderr, "[fresh-start] 中止: update-not-effective\n理由: 更新しましたが、今回の実行にはまだ反映されていません: 起動し直した後も、まだ古い版です\n次の手順:\n  - もう一度実行してください\n");
+      }
+
+      // 起動し直しの印を外から付けても確認は省かれない（最新なら続行、古ければ中止のまま）
+      {
+        const { st, profile, deps } = flowSetup(base, { current: "v2", env: { FRESH_START_RESTARTED: "1" } });
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 印の付与: 起動し直しの印があっても、最新なら確認した上で続行", [out.kind, st.checks], ["fresh", 1]);
+      }
+
+      // 起動スクリプトが無い: 中止（restart-unavailable）。子は起動しない。再実行の案内つき
+      {
+        const { st, profile, deps } = flowSetup(base, { withEntry: false });
+        const r = await runFreshStart(profile, [], deps);
+        eq("fresh-start 起動スクリプトなし: restart-unavailable で中止、子は起動しない、終了コード 1", [r, st.children.length], [1, 0]);
+        eq("fresh-start 起動スクリプトなし: 固定の形の出力", st.stderr, "[fresh-start] 中止: restart-unavailable\n理由: 更新後の起動スクリプトが見つかりません（scripts/launch.mjs）\n次の手順:\n  - 手動（git）\n  - もう一度実行してください\n");
+      }
+
+      // 更新失敗: 戦略が返した状態（更新前のまま）を案内に含める
+      {
+        const { profile, deps, st } = flowSetup(base, { update: () => ({ ok: false, code: "failed", detail: "ネットワーク", next: [], state: "unchanged" }) });
+        const r = await runFreshStart(profile, [], deps);
+        eq("fresh-start 更新失敗（更新前のまま）: 固定の形の出力・終了コード 1・子は起動しない",
+          [r, st.children.length, st.stderr], [1, 0, "[fresh-start] 中止: update-failed\n理由: 更新に失敗しました: ネットワーク。確認した範囲では、更新前のまま変わっていません\n次の手順:\n  - 手動（git）\n"]);
+      }
+      {
+        const { profile, deps, st } = flowSetup(base, { update: () => ({ ok: false, code: "failed", detail: "失敗", next: ["復旧: 再インストール"], state: "unusable" }) });
+        await runFreshStart(profile, [], deps);
+        eq("fresh-start 更新失敗（失われた）: 復旧のコマンドを案内に含める",
+          st.stderr, "[fresh-start] 中止: update-failed\n理由: 更新に失敗しました: 失敗。導入が失われています\n次の手順:\n  - 復旧: 再インストール\n  - 手動（git）\n");
+      }
+      {
+        const { profile, deps, st } = flowSetup(base, { update: () => ({ ok: false, code: "not-effective", detail: "反映されない", next: [], state: "unchanged" }) });
+        await runFreshStart(profile, [], deps);
+        eq("fresh-start 更新が反映されない: update-not-effective で中止", st.stderr.split("\n")[0], "[fresh-start] 中止: update-not-effective");
+      }
+
+      // 期限切れの更新: 状態は確定せず（unknown）、要確認の印を残し、排他は解放しない
+      {
+        const { st, profile, deps } = flowSetup(base, { update: (s) => { s.clock += 5001; return { ok: false, code: "failed", detail: "期限切れ", next: [], state: "unchanged" }; } });
+        const r = await runFreshStart(profile, [], deps);
+        const mark = readMark({ base: deps.base, target: profile.root });
+        eq("fresh-start 期限切れの更新: 状態は確定せず（状態を確認できません）、終了コード 1", [r, st.stderr.includes("状態を確認できません")], [1, true]);
+        eq("fresh-start 期限切れの更新: 要確認の印を残す（失敗が返った時刻つき）", mark, { state: "ok", timedOutAt: st.clock });
+        eq("fresh-start 期限切れの更新: 排他は解放せず残す", existsSync(lockPath(deps.base, profile.root)), true);
+        rmSync(lockPath(deps.base, profile.root), { recursive: true, force: true });
+        rmSync(markPath(deps.base, profile.root), { force: true });
+      }
+
+      // 確認の失敗は、その種類に応じた中止（timeout→unknown-latest・invalid→unknown-current・unsupported→unknown-form）
+      {
+        const { profile, deps, st } = flowSetup(base, { checkProbe: { ok: false, code: "timeout", detail: "応答なし" } });
+        const r = await runFreshStart(profile, [], deps);
+        eq("fresh-start 確認の期限切れ: unknown-latest の固定の形で中止（更新しない）", [r, st.updates, st.stderr], [1, 0, "[fresh-start] 中止: unknown-latest\n理由: 最新の版を取得できません（オフラインなど）。\n次の手順:\n  - 通信を確かめてから、もう一度実行してください\n"]);
+      }
+      {
+        const { profile, deps } = flowSetup(base, { checkProbe: { ok: false, code: "invalid", detail: "記録が読めない" } });
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 確認の失敗（invalid）: unknown-current で中止", out.code, "unknown-current");
+      }
+      {
+        const { profile, deps } = flowSetup(base, { checkProbe: { ok: false, code: "unsupported", detail: "未対応" } });
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 確認の失敗（unsupported）: unknown-form で中止", out.code, "unknown-form");
+      }
+
+      // 要確認の印: 上限時間内は、確認より前に中止（確認を呼ばない）
+      {
+        const { st, profile, deps } = flowSetup(base, { current: "v2" });
+        leaveMark({ base: deps.base, target: profile.root, timedOutAt: st.clock });
+        st.clock += 1000;
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 印（上限時間内）: 確認より前に中止する（確認 0 回）", [out.kind, out.code, st.checks], ["abort", "update-failed", 0]);
+        eq("fresh-start 印（上限時間内）: 上限時間を過ぎてから再実行する旨を案内する", out.reason.includes("上限時間が過ぎてから再実行してください"), true);
+      }
+
+      // 要確認の印（上限時間を過ぎた・古いまま）: 自動の更新はせず手動の復旧を案内、印は残す
+      {
+        const { st, profile, deps } = flowSetup(base, {});
+        leaveMark({ base: deps.base, target: profile.root, timedOutAt: st.clock });
+        st.clock += 5000;
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 印（上限後・古い）: 自動の更新はせず update-failed で中止、印は残す", [out.code, st.updates, readMark({ base: deps.base, target: profile.root }).state], ["update-failed", 0, "ok"]);
+      }
+
+      // 要確認の印（上限時間を過ぎた・最新）: 排他の中で再チェックし、印を消して続行
+      {
+        const { st, profile, deps } = flowSetup(base, { current: "v2" });
+        leaveMark({ base: deps.base, target: profile.root, timedOutAt: st.clock });
+        st.clock += 5000;
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 印（上限後・最新）: 印を消して続行（fresh）、確認は 2 回（最初と再チェック）", [out.kind, st.checks, readMark({ base: deps.base, target: profile.root }).state], ["fresh", 2, "none"]);
+      }
+
+      // 要確認の印の競合: 印を消す前に別の実行が新しい印を残した → 上限時間内なら中止（再チェックを呼ばない）
+      {
+        let wrote = false;
+        const { st, profile, deps } = flowSetup(base, {
+          current: "v2",
+          onCheck: (s) => { if (!wrote) { wrote = true; leaveMark({ base: deps.base, target: profile.root, timedOutAt: s.clock }); } },
+        });
+        leaveMark({ base: deps.base, target: profile.root, timedOutAt: st.clock - 6000 });
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 印の競合: 読み直しで新しい印が上限時間内なら中止（再チェックを呼ばない）", [out.kind, out.code, st.checks], ["abort", "update-failed", 1]);
+      }
+
+      // 排他が取れない（別の更新が実行中）: 待ち時間の上限で中止し、更新しない
+      {
+        const { st, profile, deps } = flowSetup(base, {});
+        mkdirSync(join(deps.base), { recursive: true });
+        mkdirSync(lockPath(deps.base, profile.root));
+        writeFileSync(join(lockPath(deps.base, profile.root), "owner.json"), JSON.stringify({ pid: process.pid, startedAt: Date.now(), token: "held" }));
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 排他が取れない: 待ち時間の上限で update-failed（更新しない）", [out.code, out.reason.includes("排他を取れませんでした"), st.updates], ["update-failed", true, 0]);
+        rmSync(lockPath(deps.base, profile.root), { recursive: true, force: true });
+      }
+
+      // (レビュー 1) 排他を取る間に印が現れた（最初の確認の後、排他の前に別の実行が期限切れで印を残した）: 上限時間内なら更新せず中止
+      {
+        const { st, profile, deps } = flowSetup(base, {
+          onCheck: (s) => { if (s.checks === 1) leaveMark({ base: deps.base, target: profile.root, timedOutAt: s.clock }); },
+        });
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 印の読み直し（排他の後）: 上限時間内の印が現れたら更新せず中止（確認 1 回・更新 0 回）", [out.kind, out.code, st.checks, st.updates], ["abort", "update-failed", 1, 0]);
+        eq("fresh-start 印の読み直し（排他の後）: 印は残り、上限時間が過ぎてから再実行する旨を案内する", [readMark({ base: deps.base, target: profile.root }).state, (out.reason ?? "").includes("上限時間が過ぎてから再実行してください")], ["ok", true]);
+      }
+
+      // (レビュー 1) 排他の後に現れた印が上限時間を過ぎていて、再チェックが古い: 自動の更新はせず、印の場所を案内する
+      {
+        const { st, profile, deps } = flowSetup(base, {
+          onCheck: (s) => { if (s.checks === 1) leaveMark({ base: deps.base, target: profile.root, timedOutAt: s.clock - 6000 }); },
+        });
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 印の読み直し（排他の後・期限後）: 再チェックが古ければ更新せず update-failed（確認 2 回・更新 0 回）", [out.code, st.checks, st.updates], ["update-failed", 2, 0]);
+        eq("fresh-start 印の読み直し（排他の後・期限後）: 印は残る", readMark({ base: deps.base, target: profile.root }).state, "ok");
+      }
+
+      // (レビュー 2) 戦略が返した復旧の手順（unchanged でも）を保持し、手動の手順と重複させずに並べる
+      {
+        const { profile, deps } = flowSetup(base, {
+          update: () => ({ ok: false, code: "failed", detail: "分岐", next: ["git merge origin/dev/x", "手動（git）"], state: "unchanged" }),
+        });
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 復旧の手順（unchanged）: 戦略の手順を保持し、手動の手順と重複させない", out.next, ["git merge origin/dev/x", "手動（git）"]);
+      }
+
+      // (レビュー 3) 期限より前の強制終了（interrupted）は、時刻に関係なく unknown とし、印を残して排他を解放しない
+      {
+        const { st, profile, deps } = flowSetup(base, {
+          update: () => ({ ok: false, code: "failed", detail: "強制終了", next: [], state: "changed-usable", interrupted: true }),
+        });
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 強制終了（期限前）: 状態を確認できません（unknown）として中止する", [out.code, (out.reason ?? "").includes("状態を確認できません")], ["update-failed", true]);
+        eq("fresh-start 強制終了（期限前）: 要確認の印を残し、排他は解放しない", [readMark({ base: deps.base, target: profile.root }), existsSync(lockPath(deps.base, profile.root))], [{ state: "ok", timedOutAt: st.clock }, true]);
+        rmSync(lockPath(deps.base, profile.root), { recursive: true, force: true });
+        rmSync(markPath(deps.base, profile.root), { force: true });
+      }
+
+      // (レビュー 4) 上限時間後に印が残っていて古い: next に印の場所（ファイルのパス）を示す
+      {
+        const { st, profile, deps } = flowSetup(base, {});
+        leaveMark({ base: deps.base, target: profile.root, timedOutAt: st.clock });
+        st.clock += 5000;
+        const out = await ensureFresh(profile, [], deps);
+        const file = markPath(deps.base, profile.root);
+        eq("fresh-start 印の場所: 古い印の案内の next に印のファイルの場所を含める", [out.code, out.next.some((n) => n.includes(file))], ["update-failed", true]);
+      }
+
+      // 配布の形に合う戦略が無い: 確認なしで unknown-form
+      {
+        const { profile, deps, st } = flowSetup(base, {});
+        profile.strategies = [];
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 戦略なし: unknown-form で中止（確認 0 回）", [out.code, st.checks], ["unknown-form", 0]);
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }
 
   // 製品名を持たない: scripts/fresh-start/ の全ファイルに brw を含まない
   eq("fresh-start 閉鎖: scripts/fresh-start/ の全ファイルに brw を含まない（0 件）", filesContaining(FRESH_START_DIR, /brw/i).length, 0);

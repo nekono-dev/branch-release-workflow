@@ -1,6 +1,7 @@
 // 最新化の流れの中核（汎用部品）。Node 標準モジュールのみ。製品名・固有のパス・固有の文言を持たない。
-// このファイルは 3.1 の範囲（プロファイルの検査・戦略の選択・中止の案内の組み立て）を持つ。
-// 流れ本体（ensureFresh・runFreshStart: 判定→更新→起動し直し）は 3.2 で、同じファイルに足す。
+// 流れ（ensureFresh: 判定→更新→起動し直し、runFreshStart: 結果を標準エラーに出して終了コードを返す）を持つ。
+// 戦略の確認・更新は注入された戦略（check・update）に任せ、外部コマンドの実行は戦略の中で proc.mjs を使う。
+// 排他と要確認の印は lock.mjs を使う。子プロセス（更新後の起動スクリプト）の起動は、注入された runChild で行う。
 //
 // 中止の出力（標準エラー・終了コード 1）は次の固定の形:
 //   [fresh-start] 中止: <AbortCode>
@@ -8,6 +9,8 @@
 //   次の手順:
 //     - <next の各行>
 // 案内の固有部分（手動の更新の手順・起動スクリプトの場所・製品の名前）はプロファイルから受け取る。
+// 更新（UpdateResult の失敗）の契約: interrupted: true は、期限切れ・強制終了・子の終了未確認（proc.mjs の timedOut・exited: false・signal による終了）を表す。
+// core は、このとき時刻に関係なく state を unknown とし、要確認の印を残し、排他を解放しない（子孫が更新を続けている可能性があるため）。
 // 確認（戦略の check・update）を行う前に、プロファイルの必須項目を検査し、欠けていれば中止する。
 
 /** 中止の理由の語（7 種）。 */
@@ -18,6 +21,12 @@ export const ABORT_CODES = [
 
 /** 中止のときの終了コード（すべて 1）。 */
 export const ABORT_EXIT_CODE = 1;
+
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { acquireLock, clearMarkUnderLock, decideMark, decideReread, leaveMark, markPath, readMark, removeMark } from "./lock.mjs";
 
 const isNonEmptyString = (v) => typeof v === "string" && v.length > 0;
 const isFunction = (v) => typeof v === "function";
@@ -109,4 +118,175 @@ export function profileAbort(profile) {
 export function formatAbort(outcome) {
   const steps = outcome.next.map((n) => `  - ${n}`).join("\n");
   return `[fresh-start] 中止: ${outcome.code}\n理由: ${outcome.reason}\n次の手順:\n${steps}\n`;
+}
+
+// ---- 流れ（3.2）----
+
+const DEFAULTS = { checkMs: 10000, updateMs: 180000, lockWaitMs: 30000 };
+// 起動し直した子に付ける印（確認を省く効果はない。古ければ更新せず中止する制限にだけ使う）
+const RESTART_ENV = "FRESH_START_RESTARTED";
+
+/** 既定の子の起動: 更新後の起動スクリプトを、同じ引数で子として起動し、終了コードを返す（入出力は親と同じ）。 */
+function defaultRunChild({ entry, args, env }) {
+  const r = spawnSync(process.execPath, [entry, ...args], { stdio: "inherit", env });
+  return r.status ?? 1;
+}
+
+const STATE_TEXT = {
+  unchanged: "確認した範囲では、更新前のまま変わっていません",
+  "changed-usable": "更新前から変わっています。導入は残っていますが、起動できることは確認していません",
+  unusable: "導入が失われています",
+  unknown: "状態を確認できません",
+};
+
+/** 確認（check）の失敗を、その種類の中止にする。 */
+function probeAbort(p, ctx) {
+  const code = { timeout: "unknown-latest", unreachable: "unknown-latest", invalid: "unknown-current", unsupported: "unknown-form" }[p.code] ?? "unknown-form";
+  return buildAbort(code, { ...ctx, detail: p.detail });
+}
+
+/** 理由と次の手順を直接指定した中止（固定の語 7 種のうちのひとつ）。 */
+function abortWith(code, reason, next) {
+  return { kind: "abort", code, reason, next };
+}
+
+/** 更新の失敗を中止にする。状態（戦略が返した state。期限切れなら unknown）と、復旧のコマンドを案内に含める。 */
+function updateFailure(r, ctx, interrupted) {
+  const state = interrupted ? "unknown" : r.state;
+  const code = r.code === "not-effective" ? "update-not-effective" : "update-failed";
+  const head = code === "update-not-effective" ? "更新しましたが、今回の実行にはまだ反映されていません" : "更新に失敗しました";
+  const reason = `${head}: ${r.detail}。${STATE_TEXT[state] ?? STATE_TEXT.unknown}`;
+  // 戦略が返した復旧の手順（分岐の解消・共有キャッシュの一覧など）を保持し、手動の手順と重複させずに並べる
+  const manual = manualSteps(ctx.profile, ctx.strategyId);
+  const fileLine = ctx.markFile ? [`要確認の印の場所: ${ctx.markFile}`] : [];
+  const next = [...new Set([...(r.next ?? []), ...manual, ...fileLine])];
+  return abortWith(code, reason, next);
+}
+
+/** 上限時間を過ぎた印が残っていて、確認が古いときの中止（自動の更新はしない。手動の手順と印の場所を示す）。 */
+function staleMarkAbort(profile, strategyId, file, reason = "直前の更新が期限切れで終わり、要確認の印が残っています。自動の更新はしません") {
+  return abortWith("update-failed", reason, [...manualSteps(profile, strategyId), `要確認の印の場所: ${file}`]);
+}
+
+/**
+ * 判定・更新・起動し直しの流れ。結果（Outcome）を返す。標準エラーへの出力と終了は runFreshStart が行う。
+ * @param profile 3.1 の Profile（checkMs・updateMs・lockWaitMs は省略可）
+ * @param argv 元の引数（起動し直すときに、そのまま渡す）
+ * @param deps 試験・注入用: base（排他と印の場所）・now・env・runChild・notify（更新の知らせ 1 行）
+ * @returns {Promise<{kind: "fresh"} | {kind: "restarted", exitCode: number} | {kind: "abort", code, reason, next}>}
+ */
+export async function ensureFresh(profile, argv, deps = {}) {
+  const pa = profileAbort(profile);
+  if (pa) return pa;
+  const d = { now: Date.now, env: process.env, base: join(tmpdir(), "fresh-start-state"), runChild: defaultRunChild, notify: () => {}, ...deps };
+  const checkMs = profile.checkMs ?? DEFAULTS.checkMs;
+  const updateMs = profile.updateMs ?? DEFAULTS.updateMs;
+  const lockWaitMs = profile.lockWaitMs ?? DEFAULTS.lockWaitMs;
+  const strategy = selectStrategy(profile.strategies, profile.root);
+  if (!strategy) return buildAbort("unknown-form", { profile });
+  const ctx = { profile, strategyId: strategy.id };
+  const target = profile.root;
+  mkdirSync(d.base, { recursive: true });
+  // 確認（check）は、その都度の期限（checkMs）の中で行う
+  const check = () => strategy.check({ root: target, deadline: d.now() + checkMs });
+
+  // 要確認の印は、確認より前に調べる（上限時間内なら中止。上限時間を過ぎていれば再チェックに進む）
+  const mark = readMark({ base: d.base, target });
+  const markState = decideMark(mark, d.now(), updateMs);
+  if (markState === "abort") {
+    return mark.state === "unreadable"
+      ? abortWith("update-failed", "要確認の印が読めません。自動の更新はしません", manualSteps(profile, strategy.id))
+      : abortWith("update-failed", "直前の更新が期限切れで終わりました。上限時間が過ぎてから再実行してください", ["上限時間が過ぎてから、もう一度実行してください"]);
+  }
+
+  const first = await check();
+  if (!first.ok) return probeAbort(first, ctx);
+  if (first.value.fresh) {
+    if (markState === "none") return { kind: "fresh" };
+    // 上限時間を過ぎた印: 排他の中で読み直し、再チェックが最新のときだけ印を消して続行する
+    const cleared = await clearMarkUnderLock({
+      base: d.base, target, firstRead: mark, now: d.now(), updateMs, waitMs: lockWaitMs, staleMs: updateMs,
+      recheck: async () => { const c = await check(); return { latest: c.ok && c.value.fresh === true }; },
+    });
+    if (cleared.result === "none" || cleared.result === "continue") return { kind: "fresh" };
+    if (cleared.result === "lock-failed") return abortWith("update-failed", "別の更新が実行中のため、排他を取れませんでした", manualSteps(profile, strategy.id));
+    if (cleared.result === "abort") return abortWith("update-failed", "直前の更新の印が別の実行で書き直されました。上限時間が過ぎてから再実行してください", ["上限時間が過ぎてから、もう一度実行してください"]);
+    return abortWith("update-failed", "要確認の印が残っています。自動の更新はしません", manualSteps(profile, strategy.id));
+  }
+
+  // 古い: 上限時間を過ぎた印が残っていれば、自動の更新はせず手動の復旧を案内する
+  if (markState !== "none") {
+    return staleMarkAbort(profile, strategy.id, markPath(d.base, target));
+  }
+  // 起動し直した子がまだ古い: 更新を繰り返さず中止（確認は省いていない）
+  if (d.env[RESTART_ENV] === "1") {
+    return buildAbort("update-not-effective", { ...ctx, detail: "起動し直した後も、まだ古い版です" });
+  }
+
+  // 排他を取り、排他の中で確認をやり直す（他の実行がすでに更新していれば、更新せずに続ける）
+  const lock = await acquireLock({ base: d.base, target, waitMs: lockWaitMs, staleMs: updateMs });
+  if (!lock.ok) return abortWith("update-failed", "別の更新が実行中のため、排他を取れませんでした", manualSteps(profile, strategy.id));
+  let keepLock = false;
+  let updated;
+  try {
+    // 排他を取った直後に印を読み直す（取る間に、別の実行が期限切れで印を残したかもしれない）。
+    // 印があれば判定規則を適用する: 上限時間内は中止、過ぎていれば再チェックし、最新なら印を消して続行、古ければ更新しない
+    const underLock = readMark({ base: d.base, target });
+    const rd = decideReread(mark, underLock, d.now(), updateMs);
+    if (rd === "abort") {
+      return underLock.state === "unreadable"
+        ? staleMarkAbort(profile, strategy.id, markPath(d.base, target), "要確認の印が読めません。自動の更新はしません")
+        : abortWith("update-failed", "直前の更新の印が別の実行で残されています。上限時間が過ぎてから再実行してください", ["上限時間が過ぎてから、もう一度実行してください"]);
+    }
+    if (rd === "recheck") {
+      const c = await check();
+      if (!c.ok) return probeAbort(c, ctx);
+      if (!c.value.fresh) return staleMarkAbort(profile, strategy.id, markPath(d.base, target));
+      removeMark({ base: d.base, target });
+      return { kind: "fresh" };
+    }
+    const again = await check();
+    if (!again.ok) return probeAbort(again, ctx);
+    if (again.value.fresh) return { kind: "fresh" };
+    const updateDeadline = d.now() + updateMs;
+    const r = await strategy.update({ root: target, latest: again.value.latest, plan: again.value.plan, deadline: updateDeadline });
+    if (!r.ok) {
+      // 期限切れ・強制終了（interrupted）で終わった更新は、状態を確定せず、排他を解放せず要確認の印に変える
+      const interrupted = r.interrupted === true || d.now() >= updateDeadline;
+      if (interrupted) {
+        leaveMark({ base: d.base, target, timedOutAt: d.now() });
+        keepLock = true;
+      }
+      return updateFailure(r, { ...ctx, markFile: interrupted ? markPath(d.base, target) : null }, interrupted);
+    }
+    updated = { restartRoot: r.restartRoot, from: again.value.current, to: again.value.latest };
+  } finally {
+    if (!keepLock) lock.release();
+  }
+
+  // 更新後の起動スクリプトがあるか
+  const entry = join(updated.restartRoot, profile.entry);
+  if (!existsSync(entry)) return buildAbort("restart-unavailable", ctx);
+  d.notify(`${profile.name} を更新しました（${updated.from} → ${updated.to}）。更新後の版で続けます。`);
+  if (strategy.id === "claude-plugin") d.notify("フック・スキルの定義の反映には Claude の再起動が必要です。");
+  // 更新後の起動スクリプトを、元の引数のまま子として起動する（起動し直しの印つき）
+  const exitCode = await d.runChild({ entry, args: argv, env: { ...d.env, [RESTART_ENV]: "1" } });
+  return { kind: "restarted", exitCode };
+}
+
+/**
+ * 流れを実行し、結果を標準エラーに出す。中止のときは固定の形の案内を出し、終了コード 1 を返す。
+ * 子を起動した場合は子の終了コードを返し、それ以外（最新・続行）は 0 を返す。process.exit は呼ばない。
+ * @param deps ensureFresh の deps に加え、stderr（書き出し先。既定は標準エラー）
+ */
+export async function runFreshStart(profile, argv, deps = {}) {
+  const stderr = deps.stderr ?? ((s) => process.stderr.write(s));
+  const notify = deps.notify ?? ((line) => stderr(`${line}\n`));
+  const out = await ensureFresh(profile, argv, { ...deps, notify });
+  if (out.kind === "abort") {
+    stderr(formatAbort(out));
+    return ABORT_EXIT_CODE;
+  }
+  if (out.kind === "restarted") return out.exitCode;
+  return 0;
 }
