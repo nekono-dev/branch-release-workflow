@@ -5,6 +5,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { mkdirSync, mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { findImportViolations } from "./support/import-scan.mjs";
 import { tmpdir } from "node:os";
 import {
   ABORT_CODES, ABORT_EXIT_CODE, buildAbort, checkProfile, ensureFresh, formatAbort, profileAbort, runFreshStart, selectStrategy,
@@ -397,9 +398,153 @@ export const runFreshStartChecks = async (eq) => {
     }
   }
 
+  // ---- 3.3 で補う不足分（既存の試験が覆わない項目）----
+  {
+    // 3 つの結果の形が戦略によらず同じ（git 風・claude-plugin 風の偽戦略）
+    const bb = mkdtempSync(join(tmpdir(), "brw-fs-shape-"));
+    try {
+      const shapes = {};
+      for (const id of ["git", "claude-plugin"]) {
+        const f = flowSetup(bb, { current: "v2", id });
+        const u = flowSetup(bb, { id });
+        const n = flowSetup(bb, { id, withEntry: false });
+        const a = await ensureFresh(f.profile, [], f.deps);
+        const b = await ensureFresh(u.profile, ["x"], u.deps);
+        const c = await ensureFresh(n.profile, [], n.deps);
+        shapes[id] = { fresh: Object.keys(a).sort(), restarted: Object.keys(b).sort(), abort: Object.keys(c).sort(), kinds: [a.kind, b.kind, c.kind] };
+      }
+      eq("fresh-start 3 つの結果の形: git 風と claude-plugin 風で、fresh・restarted・abort の形と種類が同じ", shapes["git"], shapes["claude-plugin"]);
+      eq("fresh-start 3 つの結果の形: fresh は kind だけ、restarted は kind と exitCode、abort は kind・code・reason・next", shapes["git"], { fresh: ["kind"], restarted: ["exitCode", "kind"], abort: ["code", "kind", "next", "reason"], kinds: ["fresh", "restarted", "abort"] });
+    } finally {
+      rmSync(bb, { recursive: true, force: true });
+    }
+  }
+  {
+    // 4 状態のうち changed-usable の案内（更新前から変わり、導入は残るが起動は未確認）
+    const base2 = mkdtempSync(join(tmpdir(), "brw-fs-cu-"));
+    try {
+      const { profile, deps, st } = flowSetup(base2, { update: () => ({ ok: false, code: "failed", detail: "途中で失敗", next: ["確認: git status"], state: "changed-usable" }) });
+      const r = await runFreshStart(profile, [], deps);
+      eq("fresh-start 4 状態（changed-usable）: 変わったが残る・起動は未確認の案内と、戦略の確認手順・手動の手順",
+        [r, st.stderr], [1, "[fresh-start] 中止: update-failed\n理由: 更新に失敗しました: 途中で失敗。更新前から変わっています。導入は残っていますが、起動できることは確認していません\n次の手順:\n  - 確認: git status\n  - 手動（git）\n"]);
+    } finally {
+      rmSync(base2, { recursive: true, force: true });
+    }
+  }
+  {
+    // 期限切れは、戦略が changed-usable と言っても常に unknown（時刻で期限切れを判定する）
+    const base3 = mkdtempSync(join(tmpdir(), "brw-fs-exp-"));
+    try {
+      const { profile, deps, st } = flowSetup(base3, { update: (s) => { s.clock += 5001; return { ok: false, code: "failed", detail: "遅い", next: [], state: "changed-usable" }; } });
+      await runFreshStart(profile, [], deps);
+      eq("fresh-start 期限切れは常に不明: 戦略が changed-usable と返しても、期限切れなら状態を確認できません（不明）",
+        [st.stderr.includes("状態を確認できません"), st.stderr.includes("更新前から変わっています")], [true, false]);
+    } finally {
+      rmSync(base3, { recursive: true, force: true });
+    }
+  }
+  {
+    // 3 つの期限は別々に効く: lockWaitMs だけが排他の待ちを決め、checkMs・updateMs は待ちを変えない
+    const base4 = mkdtempSync(join(tmpdir(), "brw-fs-dl-"));
+    try {
+      const measure = async (lockWaitMs, checkMs, updateMs) => {
+        const { profile, deps } = flowSetup(base4, {});
+        profile.lockWaitMs = lockWaitMs;
+        profile.checkMs = checkMs;
+        profile.updateMs = updateMs;
+        mkdirSync(lockPath(deps.base, profile.root), { recursive: true });
+        writeFileSync(join(lockPath(deps.base, profile.root), "owner.json"), JSON.stringify({ pid: process.pid, startedAt: Date.now(), token: "held" }));
+        const t0 = Date.now();
+        const out = await ensureFresh(profile, [], deps);
+        const el = Date.now() - t0;
+        rmSync(lockPath(deps.base, profile.root), { recursive: true, force: true });
+        return [out.code, el];
+      };
+      const [c1, e1] = await measure(250, 60000, 60000);
+      const [c2, e2] = await measure(700, 1, 1);
+      eq("fresh-start 期限（排他待ち）: lockWaitMs だけが排他の待ちを決める（checkMs・updateMs が大きくても、250 ms で中止）", [c1, e1 >= 230 && e1 < 2000], ["update-failed", true]);
+      eq("fresh-start 期限（排他待ち）: lockWaitMs を大きくすると待ちも長くなる（checkMs・updateMs を小さくしても）", [c2, e2 >= 680 && e2 > e1], ["update-failed", true]);
+    } finally {
+      rmSync(base4, { recursive: true, force: true });
+    }
+  }
+  {
+    // 印（上限時間後・最新）: 印を消す前の再チェックは排他の中で行われる（排他が保持されている）
+    const base5 = mkdtempSync(join(tmpdir(), "brw-fs-mk-"));
+    try {
+      const { st, profile, deps } = flowSetup(base5, {
+        current: "v2",
+        onCheck: (s) => { if (s.checks === 2) s.lockHeldAtRecheck = existsSync(lockPath(deps.base, profile.root)); },
+      });
+      leaveMark({ base: deps.base, target: profile.root, timedOutAt: st.clock });
+      st.clock += 5000;
+      const out = await ensureFresh(profile, [], deps);
+      eq("fresh-start 印の再チェック: 印を消す前の再チェックは排他の中で行われる", [out.kind, st.lockHeldAtRecheck, readMark({ base: deps.base, target: profile.root }).state], ["fresh", true, "none"]);
+    } finally {
+      rmSync(base5, { recursive: true, force: true });
+    }
+  }
+  {
+    // 印（上限後・古い）: 更新は一切起きず、手動の手順と印の場所を案内する
+    const base6 = mkdtempSync(join(tmpdir(), "brw-fs-mo-"));
+    try {
+      const { st, profile, deps } = flowSetup(base6, {});
+      leaveMark({ base: deps.base, target: profile.root, timedOutAt: st.clock });
+      st.clock += 5000;
+      const out = await ensureFresh(profile, [], deps);
+      eq("fresh-start 印（上限後・古い）: 更新は起きず、手動の手順を案内する", [st.updates, out.next.includes("手動（git）")], [0, true]);
+    } finally {
+      rmSync(base6, { recursive: true, force: true });
+    }
+  }
   // 製品名を持たない: scripts/fresh-start/ の全ファイルに brw を含まない
   eq("fresh-start 閉鎖: scripts/fresh-start/ の全ファイルに brw を含まない（0 件）", filesContaining(FRESH_START_DIR, /brw/i).length, 0);
-  eq("fresh-start 閉鎖: scripts/fresh-start/ の import は node: と同じディレクトリに限る", filesContaining(FRESH_START_DIR, /from "\.\.\//).length, 0);
+  // 閉鎖（import）: 走査（コメント・文字列を読み分け、静的・副作用・動的 import・require を抽出）で検査する
+  {
+    const file = join(FRESH_START_DIR, "core.mjs");
+    const viol = (src) => findImportViolations(src, file, FRESH_START_DIR).length;
+    const okCases = {
+      "./lock.mjs の静的 import": 'import { x } from "./lock.mjs";',
+      "node: の import": 'import { readFileSync } from "node:fs";',
+      "副作用の import（同じディレクトリ）": 'import "./proc.mjs";',
+      "export from（同じディレクトリ）": 'export { x } from "./lock.mjs";',
+      "動的 import（文字列リテラル・同じディレクトリ）": 'const m = await import("./lock.mjs");',
+      "コメントの中の import は指定ではない": '// import x from "../evil.mjs"\nconst a = 1;',
+      "ブロックコメントの中も指定ではない": '/* import("../evil.mjs") */ const a = 1;',
+      "文字列の中の import 文は指定ではない": "const s = \"import x from '../evil.mjs'\";",
+      "正規表現の中の引用符に惑わされない": 'const r = /"x"/; import y from "./lock.mjs";',
+      "テンプレートの式の中の同じディレクトリの import は違反にならない": 'const x = `v ${await import("./lock.mjs")}`;',
+      "テンプレートの式の中の波括弧（オブジェクト）に惑わされない": 'const x = `v ${ {a:1}.a }`;',
+      "テンプレートの式の中の文字列の } に惑わされない": 'const x = `v ${"}"}`;',
+    };
+    const badCases = {
+      "./ で始まるが .. で外へ出る（既存のファイルを指す）": 'import x from "./../../tests/fresh-start.mjs";',
+      "./ なしで外へ出る": 'import x from "../evil.mjs";',
+      "絶対パス": 'import x from "/etc/passwd";',
+      "node: 以外の裸の指定": 'import x from "fs";',
+      "import と指定の間にコメント（外へ出る）": 'import /* 注釈 */ "../evil.mjs";',
+      "from の前にコメント（外へ出る）": 'import x /* 注釈 */ from "../evil.mjs";',
+      "動的 import（テンプレートの式）": "const m = await import(`../${name}.mjs`);",
+      "動的 import（変数）": "const m = await import(spec);",
+      "動的 import（文字列の連結）": 'const m = await import("../" + name);',
+      "require（テンプレートの式）": "const m = require(`../${name}`);",
+      "require（外のファイル）": 'const m = require("../evil.cjs");',
+      "export * from（外へ出る）": 'export * from "../evil.mjs";',
+      "同じディレクトリにない指定": 'import x from "./nope.mjs";',
+      "テンプレートの式の中の裸の import（fs）": 'const x = `v ${await import("fs")}`;',
+      "テンプレートの式の中の require（外のファイル）": 'const x = `v ${require("../x.js")}`;',
+      "テンプレートの式の中の動的 import（変数）": 'const x = `v ${await import(spec)}`;',
+      "二重のテンプレートの内側の外への import": 'const x = `a ${`b ${await import("../evil.mjs")}`}`;',
+    };
+    for (const [label, src] of Object.entries(okCases)) eq(`閉鎖（import・正常）: ${label}は違反にならない`, viol(src), 0);
+    for (const [label, src] of Object.entries(badCases)) eq(`閉鎖（import・回避の検出）: ${label}は違反として検出される`, viol(src) >= 1, true);
+    const all = [];
+    const walkAll = (d) => { for (const n of readdirSync(d)) { const p = join(d, n); if (statSync(p).isDirectory()) walkAll(p); else all.push(p); } };
+    walkAll(FRESH_START_DIR);
+    eq("閉鎖（import）: scripts/fresh-start/ の全ての .mjs に違反が無い（0 件）", all.filter((p) => p.endsWith(".mjs")).flatMap((p) => findImportViolations(readFileSync(p, "utf8"), p, FRESH_START_DIR)), []);
+  }
+  // 閉鎖（製品名）: 全ファイル（README を含む）に製品名（brw・BRW・branch-release-workflow・cc-sdd）を含まない
+  eq("fresh-start 閉鎖（製品名）: scripts/fresh-start/ の全ファイルに brw・branch-release-workflow・cc-sdd を含まない（0 件）", filesContaining(FRESH_START_DIR, /brw|branch-release-workflow|cc-sdd/i).length, 0);
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
