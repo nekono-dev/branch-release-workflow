@@ -1,13 +1,13 @@
 // BRW 固有の差（scripts/brw-fresh.mjs）の試験。selftest.mjs から呼ばれる（runFreshStartBrwChecks）。単独でも実行できる: node tests/fresh-start-brw.mjs
 // 通信なし（一時の配布元・偽の導入の記録）で確かめる。利用者の本物の ~/.claude と、状態の場所（既定の tmpdir）には触れない。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { BRW_ENTRY, BRW_PLUGIN, brwManualUpdate, brwProfile, brwRoot, freshStartFor } from "../scripts/brw-fresh.mjs";
 import { checkProfile, selectStrategy } from "../scripts/fresh-start/core.mjs";
-import { commitFile, createFixture, git } from "./support/dist-fixture.mjs";
+import { commitFile, createBrwDistClone, createFixture, git } from "./support/dist-fixture.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(here, "..");
@@ -27,6 +27,22 @@ function pluginCacheSetup() {
     "nekono-dev": { source: { source: "git", url: join(base, "missing.git") } },
   }));
   return { base, installPath, cleanup: () => rmSync(base, { recursive: true, force: true }) };
+}
+
+/** ディレクトリの中身（.git を含む全ての項目）・参照・worktree の一覧を、比べられる文字列にする。何も作られていないことの確認に使う。 */
+function snapshotOf(dir) {
+  const files = [];
+  const walk = (d, rel) => {
+    for (const n of readdirSync(d).sort()) {
+      const p = join(d, n);
+      const r = rel ? `${rel}/${n}` : n;
+      const isDir = lstatSync(p).isDirectory();
+      files.push(isDir ? `${r}/` : r);
+      if (isDir) walk(p, r);
+    }
+  };
+  walk(dir, "");
+  return JSON.stringify({ files, refs: git(dir, ["for-each-ref", "--format=%(refname)"]).out, worktrees: git(dir, ["worktree", "list", "--porcelain"]).out });
 }
 
 export const runFreshStartBrwChecks = async (eq) => {
@@ -141,6 +157,41 @@ export const runFreshStartBrwChecks = async (eq) => {
       eq("BRW 手動更新の引用: 単一引用符は '\\'' に置換して引用する", line.includes(`git -C '${dir.replace(/'/g, "'\\''")}' pull --ff-only`), true);
     } finally {
       rmSync(base, { recursive: true, force: true });
+    }
+  }
+  // 6.3: 名前つきの create・resume の前段に最新化の確認。配布元を止めた配布 clone の brw を、通信なし・一時の状態で起動する
+  {
+    const d = createBrwDistClone();
+    const project = mkdtempSync(join(tmpdir(), "brw-fs-brw-proj-"));
+    const tmpEnv = mkdtempSync(join(tmpdir(), "brw-fs-brw-tmp-"));
+    try {
+      git(project, ["init", "-q", "-b", "main"]);
+      writeFileSync(join(project, ".branch-release-workflow.json"), readFileSync(join(REPO_ROOT, ".branch-release-workflow.json"), "utf8"));
+      git(project, ["add", "-A"]);
+      git(project, ["commit", "-q", "-m", "init"]);
+      d.stopOrigin();
+      const run = (args) => spawnSync(process.execPath, [join(d.clone, "scripts", "brw.mjs"), ...args], { cwd: project, encoding: "utf8", env: { ...process.env, TMPDIR: tmpEnv }, timeout: 60000 });
+      const text = (r) => `${r.stdout ?? ""}${r.stderr ?? ""}`;
+
+      const before = snapshotOf(project);
+      const c = run(["create", "x"]);
+      eq("6.3 create（配布元に届かない）: 中止して終了コード 1、ブランチ・worktree・記録を作らない", [c.status, text(c).includes("[fresh-start] 中止: unknown-latest"), snapshotOf(project) === before], [1, true, true]);
+
+      const r1 = run(["resume", "dev/x"]);
+      eq("6.3 resume <ブランチ>（配布元に届かない）: 中止して終了コード 1、ブランチ・worktree・記録を作らない", [r1.status, text(r1).includes("[fresh-start] 中止: unknown-latest"), snapshotOf(project) === before], [1, true, true]);
+
+      const list = run(["resume"]);
+      eq("6.3 resume（引数なし・一覧）: 最新化の確認は行わず、一覧を表示できる（配布元に届かなくても終了コード 0）", [list.status, text(list).includes("[fresh-start]")], [0, false]);
+
+      const all = run(["resume", "--all"]);
+      eq("6.3 resume --all（一覧）: 最新化の確認は行わない", [all.status, text(all).includes("[fresh-start]")], [0, false]);
+
+      const usage = run(["create", "x", "--carry", "--branch-only"]);
+      eq("6.3 使い方の検査（--carry と --branch-only）: 最新化の確認より前に返り、配布元を止めていても使い方のエラーが出る", [usage.status, text(usage).includes("--carry と --branch-only は同時に使えません"), text(usage).includes("[fresh-start]"), snapshotOf(project) === before], [2, true, false, true]);
+    } finally {
+      d.cleanup();
+      rmSync(project, { recursive: true, force: true });
+      rmSync(tmpEnv, { recursive: true, force: true });
     }
   }
   // 製品名の境界: BRW の差は scripts/brw-fresh.mjs にだけ置き、他の製品の存在を前提にした記述を持たない
