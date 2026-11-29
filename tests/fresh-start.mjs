@@ -507,6 +507,21 @@ export const runFreshStartChecks = async (eq) => {
   }
   // 製品名を持たない: scripts/fresh-start/ の全ファイルに brw を含まない
   eq("fresh-start 閉鎖: scripts/fresh-start/ の全ファイルに brw を含まない（0 件）", filesContaining(FRESH_START_DIR, /brw/i).length, 0);
+  // 7.2 手引き（scripts/fresh-start/README.md）: 実装のプロファイル項目名・中止の語 7 種・結果の 3 つ・戦略と起動し直しの契約を書き、製品名を含まない
+  {
+    const readme = readFileSync(join(FRESH_START_DIR, "README.md"), "utf8");
+    const profileItems = ["name", "root", "entry", "manualUpdate", "strategies", "checkMs", "updateMs", "lockWaitMs"];
+    eq("fresh-start 手引き: プロファイルの項目名（必須と任意）を書く", profileItems.filter((k) => !readme.includes(`\`${k}\``)), []);
+    eq("fresh-start 手引き: 中止の理由の語 7 種を書く（実装の ABORT_CODES と同じ）", ABORT_CODES.filter((c) => !readme.includes(`\`${c}\``)), []);
+    eq("fresh-start 手引き: 結果の 3 つ（最新で続行・更新して起動し直す・中止）を書く", ["最新で続行", "更新して起動し直す", "中止"].filter((w) => !readme.includes(w)), []);
+    eq("fresh-start 手引き: 戦略の契約（matches・check・update）と、起動し直しの印（FRESH_START_RESTARTED）を書く", ["matches", "check", "update", "FRESH_START_RESTARTED"].filter((w) => !readme.includes(w)), []);
+    eq("fresh-start 手引き: 複製の方法（node: と同じディレクトリの import のみ）を書く", ["node:", "./"].filter((w) => !readme.includes(w)), []);
+    eq("fresh-start 手引き: 続行の判断は ensureFresh の kind で行い、3 つの kind（fresh・restarted・abort）を書く", ["`ensureFresh`", 'kind: "fresh"', 'kind: "restarted"', 'kind: "abort"'].filter((w) => !readme.includes(w)), []);
+    eq("fresh-start 手引き: 起動し直した後に親が元の処理を重複して実行しないことを書く", ["重複して実行しない"].filter((w) => !readme.includes(w)), []);
+    eq("fresh-start 手引き: runFreshStart は続行の可否を表さないことを書く", readme.includes("続けてよいか") && readme.includes("kind"), true);
+    eq("fresh-start 手引き: matches だけは spawnSync（同期）を使う例外を書く", readme.includes("spawnSync"), true);
+    eq("fresh-start 手引き: 製品名（brw・branch-release-workflow・cc-sdd）を含まない", /brw|branch-release-workflow|cc-sdd/i.test(readme), false);
+  }
   // 閉鎖（import）: 走査（コメント・文字列を読み分け、静的・副作用・動的 import・require を抽出）で検査する
   {
     const file = join(FRESH_START_DIR, "core.mjs");
