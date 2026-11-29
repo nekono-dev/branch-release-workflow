@@ -268,7 +268,7 @@ function runFreshStart(profile: Profile, argv: string[]): Promise<number>; // �
 
 `core.mjs` は `state` をそのまま案内の理由に含め、`changed-usable`・`unusable`・`unknown` のときの `next` に、確認と復旧に使う実行コマンド（`scope`・実行場所つき）を含める。要件 3.3 のとおり、更新前の版が使えるかどうかを、`unchanged` だけが「更新前のまま」と言える。
 
-**成功時の出力**: 更新して起動し直すときだけ 1 行（`<name> を更新しました（<旧> → <新>）。更新後の版で続けます。`）を標準エラーに出す。Claude プラグインの形では、さらに「フック・スキルの定義の反映には Claude の再起動が必要」の 1 行を出す。
+**成功時の出力**: 更新して起動し直すときだけ 1 行（`<name> を更新しました（<旧> → <新>）。更新後の版で続けます。`）を標準エラーに出す。戦略が `afterUpdateNotice` を持つ場合（Claude プラグインの戦略は「フック・スキルの定義の反映には Claude の再起動が必要」を持つ）は、さらにその 1 行を出す。汎用部品は戦略の id で判定しない。
 
 #### `proc.mjs`
 | Field | Detail |
@@ -383,7 +383,7 @@ function runFreshStart(profile: Profile, argv: string[]): Promise<number>; // �
 
 ## 実装後の補足（brw-fresh-start 実装で確定した設計との差）
 - `proc.mjs` の結果は `{status, stdout, stderr, timedOut, signal, error, exited}`。`exited: false` は子の終了を確認できなかったことを表し、呼び出し側は状態を確定させない。
-- `unknown-latest`（配布元に届かない）の案内は「通信を確かめて再実行」のみで、手動更新の手順を含めない。`unknown-form` は両方の形（Claude プラグイン・git の clone）の手動更新の手順を示す。
+- `unknown-latest`（配布元に届かない）の案内は「通信を確かめて再実行」のみで、手動更新の手順を含めない。`unknown-form` の手動更新の手順は、プロファイルの `manualUpdate`（形が分からないときは空の id で求め、BRW は両方の形の手順を返す）。対応している導入の形は、注入された戦略の id だけを示す（汎用部品は固定の導入形態の列挙を持たない）。
 - Claude プラグイン戦略の最新判定（`git ls-remote`）は利用者の git 設定を使う（認証・URL の書き換えを Claude と一致させるため）。git 戦略は利用者の設定による副作用を抑止する。
 - 並行更新: 最初の確認が古く、排他待ちの間に別の実行が更新を終えて排他内の再確認が最新になった場合は、読み込み済みの古いコードで続行せず、更新後の導入先（確認の結果の `installRoot`）で起動し直す（更新はしない）。
 - `strategies` は必須（空でない配列）。省略・空は `invalid-profile` で項目名を示して中止する。

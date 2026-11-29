@@ -351,7 +351,7 @@ export function makeClaudePluginStrategy(run = runBounded, options = {}) {
     return finish("not-effective", "入れ直しても、導入の版が最新になりませんでした");
   }
 
-  return { id: "claude-plugin", matches: (root) => matches(root), check, update };
+  return { id: "claude-plugin", matches: (root) => matches(root), check, update, afterUpdateNotice: "フック・スキルの定義の反映には Claude の再起動が必要です。" };
 }
 
 /** 既定の戦略（実際の runBounded・実行元は process.cwd()）。 */

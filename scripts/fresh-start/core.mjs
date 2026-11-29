@@ -67,6 +67,14 @@ function manualSteps(profile, strategyId) {
   return Array.isArray(steps) ? steps.filter(isNonEmptyString) : [];
 }
 
+// 対応している導入の形の案内。注入された戦略（profile.strategies）の id だけを示す（製品・導入形態の固定の列挙は持たない）
+const formsText = (profile) => {
+  const ids = (Array.isArray(profile?.strategies) ? profile.strategies : []).map((s) => s?.id).filter((id) => typeof id === "string" && id !== "");
+  return ids.length > 0
+    ? `対応している導入の形（${ids.join("・")}）かを確かめ、手動で更新してください`
+    : "対応している導入の形かを確かめ、手動で更新してください";
+};
+
 // 中止の語ごとの理由と次の手順（製品名は持たない。固有の部分は ctx（プロファイルなど）から組み立てる）
 const ABORT_TEXT = {
   "invalid-profile": (c) => ({
@@ -76,7 +84,7 @@ const ABORT_TEXT = {
   // 導入の形を判定できないので、戦略の id を渡さず（空の id）、プロファイルの手順は両方の形の内容になる。戦略の id が分かっていても同じ
   "unknown-form": (c) => ({
     reason: "この導入の形を判定できません（どの戦略にも合わないか、複数に合います）",
-    next: [...manualSteps(c.profile, ""), "対応している導入の形（Claude プラグイン・git の clone）かを確かめ、手動で更新してください"],
+    next: [...manualSteps(c.profile, ""), formsText(c.profile)],
   }),
   "unknown-current": (c) => ({
     reason: "現在の版を判定できません（導入の記録が読めない・形式が違う・コミットが無い）",
@@ -284,7 +292,8 @@ export async function ensureFresh(profile, argv, deps = {}) {
   const entry = join(updated.restartRoot, profile.entry);
   if (!existsSync(entry)) return buildAbort("restart-unavailable", ctx);
   d.notify(`${profile.name} を更新しました（${updated.from} → ${updated.to}）。更新後の版で続けます。`);
-  if (strategy.id === "claude-plugin") d.notify("フック・スキルの定義の反映には Claude の再起動が必要です。");
+  // 戦略が持つ案内（導入の形に固有の注意）は、戦略の側で書く。ここでは出すだけ
+  if (typeof strategy.afterUpdateNotice === "string" && strategy.afterUpdateNotice !== "") d.notify(strategy.afterUpdateNotice);
   // 更新後の起動スクリプトを、元の引数のまま子として起動する（起動し直しの印つき）
   const exitCode = await d.runChild({ entry, args: argv, env: { ...d.env, [RESTART_ENV]: "1" } });
   return { kind: "restarted", exitCode };

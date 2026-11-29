@@ -133,7 +133,7 @@ export const runFreshStartChecks = async (eq) => {
       const chosen = selectStrategy(strategies, root);
       return chosen ? null : formatAbort(buildAbort("unknown-form", { profile: p }));
     };
-    const expected = "[fresh-start] 中止: unknown-form\n理由: この導入の形を判定できません（どの戦略にも合わないか、複数に合います）\n次の手順:\n  - 手動の更新を行ってください\n  - 対応している導入の形（Claude プラグイン・git の clone）かを確かめ、手動で更新してください\n";
+    const expected = "[fresh-start] 中止: unknown-form\n理由: この導入の形を判定できません（どの戦略にも合わないか、複数に合います）\n次の手順:\n  - 手動の更新を行ってください\n  - 対応している導入の形（試験）かを確かめ、手動で更新してください\n";
     eq("fresh-start 一続き（合う戦略が無い）: 選択から固定の形の unknown-form の出力まで", chain([none], "/Z"), expected);
     eq("fresh-start 一続き（2 つ以上が合う）: 選択から固定の形の unknown-form の出力まで", chain([x, y], "/A"), expected);
     eq("fresh-start 一続き: 選ぶ過程と案内の組み立てで戦略の確認・更新を呼ばない", [x.calls, y.calls, none.calls], [0, 0, 0]);
@@ -161,6 +161,7 @@ export const runFreshStartChecks = async (eq) => {
     if (opts.withEntry !== false) writeFileSync(join(restartRoot, "scripts", "launch.mjs"), "");
     const strategy = {
       id: opts.id ?? "git",
+      ...(opts.afterUpdateNotice ? { afterUpdateNotice: opts.afterUpdateNotice } : {}),
       matches: () => true,
       check: async (ctx) => {
         st.checks++;
@@ -215,14 +216,19 @@ export const runFreshStartChecks = async (eq) => {
         eq("fresh-start 流れ 期限: 確認は checkMs、更新は updateMs の期限で呼ぶ（別々に守る）", [st.checkDeadlines[0], st.updateDeadlines[0]], [2000, 5000]);
       }
 
-      // Claude プラグインの形では、フック・スキルの反映に再起動が要る旨の 1 行も出す
+      // 戦略が持つ案内（導入の形に固有の注意）は、戦略が持つときだけ 1 行出す。core は導入の形の id で判定しない
+      {
+        const { st, profile, deps } = flowSetup(base, { id: "形", afterUpdateNotice: "フック・スキルの反映には再起動が要ります。" });
+        await runFreshStart(profile, [], deps);
+        eq("fresh-start 流れ 戦略の案内: 戦略が持つ案内の 1 行を、更新の知らせの後に出す", st.notes, [
+          "試験製品 を更新しました（v1 → v2）。更新後の版で続けます。",
+          "フック・スキルの反映には再起動が要ります。",
+        ]);
+      }
       {
         const { st, profile, deps } = flowSetup(base, { id: "claude-plugin" });
         await runFreshStart(profile, [], deps);
-        eq("fresh-start 流れ プラグインの形: 再起動の 1 行も出す", st.notes, [
-          "試験製品 を更新しました（v1 → v2）。更新後の版で続けます。",
-          "フック・スキルの定義の反映には Claude の再起動が必要です。",
-        ]);
+        eq("fresh-start 流れ 戦略の案内なし: 戦略の id が何でも、案内は出さない（core は id で判定しない）", st.notes, ["試験製品 を更新しました（v1 → v2）。更新後の版で続けます。"]);
       }
 
       // 起動し直した子がまだ古い: 再更新せず update-not-effective で中止（確認は省かない）
@@ -664,6 +670,27 @@ l.release();`;
       ["restarted", 0, 1, true, "1"]);
     rmSync(base9, { recursive: true, force: true });
     f.cleanup();
+  }
+
+  // 導入の形の案内（汎用部品）: 注入された戦略の id だけを示し、固定の導入形態の列挙（Claude プラグイン・git の clone）は出さない
+  {
+    const base11 = mkdtempSync(join(tmpdir(), "fresh-start-form-"));
+    try {
+      const fake = { id: "偽の形", matches: () => false, check: async () => ({ ok: false, code: "invalid", detail: "" }), update: async () => ({ ok: false, code: "failed", detail: "", next: [], state: "unknown" }) };
+      const out = await ensureFresh(good({ strategies: [fake] }), [], { base: base11, now: Date.now, env: {}, notify: () => {}, runChild: async () => 0 });
+      const all = out.next.join("\n");
+      eq("fresh-start 導入の形: 注入された戦略の id（偽の形）だけを案内に示し、固定の導入形態の語（Claude・git の clone）を出さない",
+        [out.code, all.includes("（偽の形）"), /Claude|git の clone/.test(all)], ["unknown-form", true, false]);
+    } finally {
+      rmSync(base11, { recursive: true, force: true });
+    }
+  }
+  // 汎用部品（戦略の定義ファイルを除く）に、固定の導入形態の語が無い
+  {
+    const names = readdirSync(FRESH_START_DIR).filter((n) => n.endsWith(".mjs") && !n.startsWith("strategy-"));
+    const hits = names.flatMap((n) => readFileSync(join(FRESH_START_DIR, n), "utf8").split("\n").map((l, i) => [n, i + 1, l])
+      .filter(([, , l]) => /Claude|claude-plugin|プラグイン|git の clone/.test(l)).map(([n, i, l]) => `${n}:${i}: ${l.trim().slice(0, 80)}`));
+    eq("fresh-start 導入形態: 汎用部品（戦略の定義を除く .mjs）に、固定の導入形態の語（Claude・claude-plugin・プラグイン・git の clone）が無い", hits, []);
   }
 
   // 製品名を持たない: scripts/fresh-start/ の全ファイルに brw を含まない

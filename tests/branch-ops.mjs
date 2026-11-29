@@ -43,7 +43,8 @@ const fakeGh = () => {
   const log = join(dir, "calls.log");
   writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$@" >> '${log}'\nexit 0\n`);
   chmodSync(join(dir, "gh"), 0o755);
-  return { dir, log, env: { PATH: `${dir}:${process.env.PATH}` } };
+  // 状態の場所（freshStart の既定）も、この試験の一時ディレクトリの中に置く（後片付けで消える）
+  return { dir, log, env: { PATH: `${dir}:${process.env.PATH}`, TMPDIR: dir } };
 };
 // 切り出し元へ取り込んだ状態を作る（ローカルのマージと push）
 const landed = (t, branch) => {

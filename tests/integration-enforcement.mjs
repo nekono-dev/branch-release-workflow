@@ -70,7 +70,8 @@ export const runIntegrationEnforcementChecks = async (eq) => {
   const sshPath = join(sandbox, "fake-ssh.sh");
   writeFileSync(sshPath, FAKE_SSH, { mode: 0o755 });
   // 隔離した環境: 利用者の Git 設定・HOME・XDG の影響を受けない（fixture の初期化も含む）
-  const ISO = { PATH: process.env.PATH, LANG: "C.UTF-8", HOME: home, XDG_CONFIG_HOME: xdg, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+  // TMPDIR も試験の一時の場所に置く（brw の状態の場所が /tmp に残らないように）
+  const ISO = { PATH: process.env.PATH, LANG: "C.UTF-8", HOME: home, TMPDIR: home, XDG_CONFIG_HOME: xdg, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
   let seq = 0;
 
   /** 偽 gh の設定ファイルを作り、そのパスを返す。既定はリポジトリの確認と PR なし。 */

@@ -62,7 +62,7 @@ if (out.kind === "fresh") {
 | 語 | 意味 | 次の手順（既定） |
 |---|---|---|
 | `invalid-profile` | 必須項目が欠けている、または型が違う | プロファイルの項目を設定する |
-| `unknown-form` | どの戦略にも合わない（複数に合う場合も含む） | 手動の手順（両方の形）を行う |
+| `unknown-form` | どの戦略にも合わない（複数に合う場合も含む） | 手動の手順（`manualUpdate` が返すもの）を行う。対応している導入の形は、注入された戦略の id（`strategies` の `id`）だけを示す |
 | `unknown-current` | 現在の版を判定できない（記録が読めない・形式が違う・コミットが無い） | 手動の手順を行う |
 | `unknown-latest` | 最新を取得できない（配布元に届かない・期限切れ） | 通信を確かめて、もう一度実行する（手動の手順は含めない） |
 | `update-failed` | 更新が失敗した（コマンドの失敗・期限切れ・git の拒否） | 理由を見て原因を直し、手動の手順を行う |
@@ -83,6 +83,8 @@ if (out.kind === "fresh") {
 - `update({ root, latest, plan, deadline, entry })`: 更新。結果は次のどちらか。
   - `{ ok: true, restartRoot }`: 起動し直す場所（更新後の導入先のパス）。
   - `{ ok: false, code, detail, next, state, interrupted? }`: `code` は `failed` または `not-effective`。`state` は `unchanged`・`changed-usable`・`unusable`・`unknown` のいずれか。`interrupted: true` は期限切れ・強制終了を表す。このとき状態は必ず `unknown` になり、要確認の印を残す。
+
+任意の項目（戦略が持つ場合）: `afterUpdateNotice`（文字列）。更新の後に、導入の形に固有の注意を 1 行出す。部品は戦略の `id` で判定せず、この文字列を出すだけ。
 
 同梱の戦略（そのまま使える。製品が書き換える必要は無い）:
 
