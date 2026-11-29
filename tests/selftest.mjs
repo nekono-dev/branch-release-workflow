@@ -65,6 +65,7 @@ import { runBasePrObserveChecks } from "./base-pr-observe.mjs";
 import { runRealEnvCleanupChecks } from "./real-env-cleanup.mjs";
 import { runRealEnvPluginLabChecks } from "./real-env-plugin-lab.mjs";
 import { runPluginUpdateObserveChecks } from "./real-env-plugin-update-observe.mjs";
+import { runDeadlineRelaunchObserveChecks } from "./real-env-deadline-relaunch-observe.mjs";
 import { runResumeRecordChecks, runResumeRecordStrictChecks } from "./resume-record.mjs";
 import { runResumeListChecks } from "./resume-list.mjs";
 import { runUserPromptSubmitChecks } from "./user-prompt-submit.mjs";
@@ -741,6 +742,7 @@ await runBasePrObserveChecks(eq);
 await runRealEnvCleanupChecks(eq);
 await runRealEnvPluginLabChecks(eq);
 await runPluginUpdateObserveChecks(eq);
+await runDeadlineRelaunchObserveChecks(eq);
 
 // ---- 再開の記録の書き読み・再開の判定・セッションの関連付け（brw-pr-handoff 9.2） ----
 await runResumeRecordChecks(eq);

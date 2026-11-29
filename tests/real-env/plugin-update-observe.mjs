@@ -94,7 +94,7 @@ export function exitCodeFor(report) {
 const GIT_ENV = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
 
 /** 配布元（一時の bare 複製）にコミットを 1 つ進める。bumpTo があれば plugin.json の版を上げる。戻り値は進んだ後の HEAD。 */
-function advanceOrigin(lab, label, { bumpTo = null } = {}) {
+export function advanceOrigin(lab, label, { bumpTo = null } = {}) {
   const work = join(lab.base, `work-${label}`);
   const git = (args, cwd) => {
     const r = spawnSync("git", ["-c", "user.name=brw-observe", "-c", "user.email=observe@invalid.example", "-c", "commit.gpgsign=false", ...args], { cwd, env: GIT_ENV, encoding: "utf8" });
@@ -125,7 +125,7 @@ async function closeServer(lab) {
 }
 
 /** 配布元（bare 複製）の HEAD の plugin.json から、現在の版を読む。 */
-function originVersion(lab) {
+export function originVersion(lab) {
   const r = spawnSync("git", ["--git-dir", lab.origin, "show", "HEAD:.claude-plugin/plugin.json"], { env: GIT_ENV, encoding: "utf8" });
   if (r.status !== 0) throw new Error(`配布元の plugin.json を読めません: ${r.stderr.trim().split("\n")[0]}`);
   const version = JSON.parse(r.stdout).version;
@@ -133,7 +133,7 @@ function originVersion(lab) {
   return version;
 }
 
-const entryOf = (lab, scope, projectPath) =>
+export const entryOf = (lab, scope, projectPath) =>
   recordEntries(lab.cfg).find((e) => e.plugin === PLUGIN_ID && e.scope === scope && (scope !== "project" || e.projectPath === projectPath)) ?? null;
 
 /** 5 つの観察を順に行い、設計と照合して結果を表示する。 */
