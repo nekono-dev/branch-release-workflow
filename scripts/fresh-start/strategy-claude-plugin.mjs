@@ -125,7 +125,7 @@ export function makeClaudePluginStrategy(run = runBounded, options = {}) {
     return { top: topPath, main: mainPath };
   }
 
-  async function check({ root, deadline }) {
+  async function check({ root, deadline, identity }) {
     const cfg = configDirOf(root);
     if (cfg === null) return fail("unsupported", "導入先が Claude プラグインの形ではありません");
 
@@ -134,39 +134,51 @@ export function makeClaudePluginStrategy(run = runBounded, options = {}) {
     const r = rec.value;
     if (!isObj(r) || r.version !== 2 || !isObj(r.plugins)) return fail("invalid", "導入の記録の形式が違います（version: 2 ではありません）");
 
-    // 1. 候補: installPath の実体が導入先に一致する導入
+    // 1. 候補: installPath の実体が導入先に一致する導入。識別情報（キー・scope・projectPath）が渡されたら、それに一致する導入の記録を優先して使う
+    //    （排他を待つ間に別の実行が新しい版へ更新すると、installPath が変わり、root だけでは見つからないため）
     const me = real(root);
     const cands = [];
+    const all = [];
     for (const [key, list] of Object.entries(r.plugins)) {
       if (!Array.isArray(list)) return fail("invalid", "導入の記録の形式が違います（導入の一覧ではありません）");
       const at = key.lastIndexOf("@");
       for (const e of list) {
-        if (!isObj(e) || typeof e.installPath !== "string" || real(e.installPath) !== me) continue;
+        if (!isObj(e)) continue;
+        const c = { ...e, key, plugin: at > 0 ? key.slice(0, at) : key, marketplace: at > 0 ? key.slice(at + 1) : "" };
+        all.push(c);
+        if (typeof e.installPath !== "string" || real(e.installPath) !== me) continue;
         if (at <= 0) return fail("invalid", `導入の記録の名前の形式が違います（${key}）`);
-        cands.push({ ...e, key, plugin: key.slice(0, at), marketplace: key.slice(at + 1) });
+        cands.push(c);
       }
     }
-    if (cands.length === 0) return fail("invalid", "導入の記録に、この導入先の候補がありません（導入先を一意に決められません）");
-
-    // 2. 実行元の導入を 1 件に決める
-    const loc = await locate(deadline);
-    if (loc.expired) return fail("timeout", "実行元の確認が期限を過ぎました");
-    const stages = [];
-    if (loc.top) stages.push({ label: "実行元の作業ツリーの最上位", list: cands.filter((c) => c.scope === "project" && typeof c.projectPath === "string" && real(c.projectPath) === real(loc.top)) });
-    if (loc.main && loc.main !== loc.top) stages.push({ label: "本体の作業ツリー", list: cands.filter((c) => c.scope === "project" && typeof c.projectPath === "string" && real(c.projectPath) === real(loc.main)) });
-    stages.push({ label: "ユーザー単位", list: cands.filter((c) => c.scope === "user") });
+    const byId = isObj(identity) && typeof identity.key === "string"
+      ? all.filter((e) => e.key === identity.key && e.scope === identity.scope && (identity.scope !== "project" || e.projectPath === identity.projectPath))
+      : [];
     let chosen = null;
-    for (const st of stages) {
-      if (st.list.length === 1) {
-        chosen = st.list[0];
-        break;
+    if (byId.length === 1 && typeof byId[0].installPath === "string") {
+      chosen = byId[0];
+    } else {
+      if (cands.length === 0) return fail("invalid", "導入の記録に、この導入先の候補がありません（導入先を一意に決められません）");
+
+      // 2. 実行元の導入を 1 件に決める
+      const loc = await locate(deadline);
+      if (loc.expired) return fail("timeout", "実行元の確認が期限を過ぎました");
+      const stages = [];
+      if (loc.top) stages.push({ label: "実行元の作業ツリーの最上位", list: cands.filter((c) => c.scope === "project" && typeof c.projectPath === "string" && real(c.projectPath) === real(loc.top)) });
+      if (loc.main && loc.main !== loc.top) stages.push({ label: "本体の作業ツリー", list: cands.filter((c) => c.scope === "project" && typeof c.projectPath === "string" && real(c.projectPath) === real(loc.main)) });
+      stages.push({ label: "ユーザー単位", list: cands.filter((c) => c.scope === "user") });
+      for (const st of stages) {
+        if (st.list.length === 1) {
+          chosen = st.list[0];
+          break;
+        }
+        if (st.list.length > 1) return fail("invalid", `導入先を一意に決められません（${st.label} に候補が ${st.list.length} 件: ${st.list.map(describe).join("、")}）`);
       }
-      if (st.list.length > 1) return fail("invalid", `導入先を一意に決められません（${st.label} に候補が ${st.list.length} 件: ${st.list.map(describe).join("、")}）`);
-    }
-    if (chosen === null) {
-      // 候補が 1 件だけで、その scope が local・managed なら対象外（決まった導入が対象外）。それ以外は決まらない（候補の一覧を示す）
-      if (cands.length === 1 && (cands[0].scope === "local" || cands[0].scope === "managed")) return fail("unsupported", `自動更新の対象外の導入です（scope が ${cands[0].scope}）`);
-      return fail("invalid", `導入先を一意に決められません（候補: ${cands.map(describe).join("、")}）`);
+      if (chosen === null) {
+        // 候補が 1 件だけで、その scope が local・managed なら対象外（決まった導入が対象外）。それ以外は決まらない（候補の一覧を示す）
+        if (cands.length === 1 && (cands[0].scope === "local" || cands[0].scope === "managed")) return fail("unsupported", `自動更新の対象外の導入です（scope が ${cands[0].scope}）`);
+        return fail("invalid", `導入先を一意に決められません（候補: ${cands.map(describe).join("、")}）`);
+      }
     }
     if (typeof chosen.version !== "string" || chosen.version === "") return fail("invalid", "導入の記録の version が無い、または形式が違います");
     if (chosen.scope === "project" && typeof chosen.projectPath !== "string") return fail("invalid", "導入の記録に projectPath がありません");
@@ -211,6 +223,7 @@ export function makeClaudePluginStrategy(run = runBounded, options = {}) {
         current: chosen.gitCommitSha,
         latest,
         installRoot: chosen.installPath,
+        identity: { key: chosen.key, scope: chosen.scope, ...(chosen.scope === "project" ? { projectPath: chosen.projectPath } : {}) },
         plan: {
           scope: chosen.scope,
           projectPath: typeof chosen.projectPath === "string" ? chosen.projectPath : undefined,

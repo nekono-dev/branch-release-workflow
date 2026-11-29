@@ -11,6 +11,9 @@ import {
   ABORT_CODES, ABORT_EXIT_CODE, buildAbort, checkProfile, ensureFresh, formatAbort, profileAbort, runFreshStart, selectStrategy,
 } from "../scripts/fresh-start/core.mjs";
 import { acquireLock, leaveMark, lockPath, markPath, readMark } from "../scripts/fresh-start/lock.mjs";
+import { makeClaudePluginStrategy } from "../scripts/fresh-start/strategy-claude-plugin.mjs";
+import { runBounded } from "../scripts/fresh-start/proc.mjs";
+import { createFixture, git } from "./support/dist-fixture.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FRESH_START_DIR = resolve(here, "../scripts/fresh-start");
@@ -280,7 +283,7 @@ export const runFreshStartChecks = async (eq) => {
       {
         const { profile, deps, st } = flowSetup(base, { checkProbe: { ok: false, code: "timeout", detail: "応答なし" } });
         const r = await runFreshStart(profile, [], deps);
-        eq("fresh-start 確認の期限切れ: unknown-latest の固定の形で中止（更新しない）", [r, st.updates, st.stderr], [1, 0, "[fresh-start] 中止: unknown-latest\n理由: 最新の版を取得できません（オフラインなど）。\n次の手順:\n  - 通信を確かめてから、もう一度実行してください\n"]);
+        eq("fresh-start 確認の期限切れ: unknown-latest の固定の形で中止（更新しない）", [r, st.updates, st.stderr], [1, 0, "[fresh-start] 中止: unknown-latest\n理由: 最新の版を取得できません（オフラインなど）。（応答なし）\n次の手順:\n  - 通信を確かめてから、もう一度実行してください\n"]);
       }
       {
         const { profile, deps } = flowSetup(base, { checkProbe: { ok: false, code: "invalid", detail: "記録が読めない" } });
@@ -611,6 +614,56 @@ l.release();`;
     eq("fresh-start 並行更新（印の期限切れ）: 再確認で印を消し、排他は解放されている（起動し直しの前に）",
       [existsSync(markPath(base8, target)), existsSync(lockPath(base8, target))], [false, false]);
     rmSync(base8, { recursive: true, force: true });
+  }
+
+  // 結合（修正 1）: 実際のプラグイン戦略で、排他を待つ間に別の実行が新しい版へ更新し（導入の installPath が変わる）、解放する。
+  // 識別情報で現在の導入を見つけ、新しい導入先で起動し直す（古い導入先では見つからず中止しない）。更新（claude）は呼ばない。
+  {
+    const { spawn } = await import("node:child_process");
+    const f = createFixture();
+    const base9 = mkdtempSync(join(tmpdir(), "fresh-start-plugin-conc-"));
+    const pdir = join(base9, "claude", "plugins");
+    const oldPath = join(pdir, "cache", "nekono-dev", "brw-test", "1.0.0");
+    const newPath = join(pdir, "cache", "nekono-dev", "brw-test", "1.0.1");
+    mkdirSync(oldPath, { recursive: true });
+    mkdirSync(join(newPath, "scripts"), { recursive: true });
+    writeFileSync(join(newPath, "scripts", "launch.mjs"), "");
+    writeFileSync(join(pdir, "known_marketplaces.json"), JSON.stringify({ "nekono-dev": { source: { source: "git", url: f.origin } } }));
+    const recordFile = join(pdir, "installed_plugins.json");
+    const record = (installPath, version, sha) => JSON.stringify({ version: 2, plugins: { "brw-test@nekono-dev": [{ scope: "user", installPath, version, gitCommitSha: sha }] } });
+    writeFileSync(recordFile, record(oldPath, "1.0.0", f.firstCommit));
+    const latest = f.advanceOrigin("plugin-next.txt"); // 配布元は新しい（導入は古いまま）
+    const signal = join(base9, "locked");
+    const holderCode = `const { acquireLock } = await import(${JSON.stringify(pathToFileURL(join(FRESH_START_DIR, "lock.mjs")).href)});
+const { writeFileSync } = await import("node:fs");
+const l = await acquireLock({ base: ${JSON.stringify(base9)}, target: ${JSON.stringify(oldPath)}, waitMs: 5000, staleMs: 60000 });
+if (!l.ok) process.exit(3);
+writeFileSync(${JSON.stringify(signal)}, "1");
+await new Promise((r) => setTimeout(r, 400));
+writeFileSync(${JSON.stringify(recordFile)}, ${JSON.stringify(record(newPath, "1.0.1", latest))});
+l.release();`;
+    const holder = spawn(process.execPath, ["--input-type=module", "-e", holderCode], { stdio: "ignore" });
+    const holderExited = new Promise((r) => holder.on("exit", (c) => r(c)));
+    for (let i = 0; i < 200 && !existsSync(signal); i++) await new Promise((r) => setTimeout(r, 25));
+    const real = makeClaudePluginStrategy(runBounded, { cwd: base9 });
+    const conc = { updates: 0, children: [] };
+    const strategy = {
+      id: real.id,
+      matches: real.matches,
+      check: (o) => real.check(o),
+      update: async () => { conc.updates++; return { ok: false, code: "failed", detail: "", next: [], state: "unknown" }; },
+    };
+    const profile = { name: "試験製品", root: oldPath, entry: "scripts/launch.mjs", manualUpdate: () => ["手動"], strategies: [strategy], checkMs: 8000, updateMs: 8000, lockWaitMs: 8000 };
+    const out = await ensureFresh(profile, ["create", "z"], {
+      base: base9, now: Date.now, env: {}, notify: () => {},
+      runChild: async (o) => { conc.children.push(o); return 0; },
+    });
+    await holderExited;
+    eq("fresh-start 結合（プラグイン・版の変更でパスが変わる並行更新）: 古い導入先で中止せず、識別情報で見つけた新しい導入先で起動し直す（更新は呼ばない）",
+      [out.kind, conc.updates, conc.children.length, conc.children[0]?.entry === join(newPath, "scripts", "launch.mjs"), conc.children[0]?.env?.FRESH_START_RESTARTED],
+      ["restarted", 0, 1, true, "1"]);
+    rmSync(base9, { recursive: true, force: true });
+    f.cleanup();
   }
 
   // 製品名を持たない: scripts/fresh-start/ の全ファイルに brw を含まない

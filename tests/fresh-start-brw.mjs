@@ -416,6 +416,31 @@ export const runFreshStartBrwChecks = async (eq) => {
     }
   }
 
+  // 導入候補が決まらないとき（修正 2）: 候補の scope・projectPath が、中止の表示（brw の確認の入口と同じ freshStartFor）まで届く
+  {
+    const base10 = mkdtempSync(join(tmpdir(), "brw-fs-brw-cand-"));
+    const pdir = join(base10, "claude", "plugins");
+    const root10 = join(pdir, "cache", "nekono-dev", "branch-release-workflow", "1.0.0");
+    mkdirSync(root10, { recursive: true });
+    writeFileSync(join(root10, "marker.txt"), "x\n");
+    writeFileSync(join(pdir, "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { [BRW_PLUGIN]: [
+      { scope: "project", projectPath: "/elsewhere/a", installPath: root10, version: "1.0.0", gitCommitSha: "a".repeat(40) },
+      { scope: "project", projectPath: "/elsewhere/b", installPath: root10, version: "1.0.0", gitCommitSha: "a".repeat(40) },
+    ] } }));
+    const state = mkdtempSync(join(tmpdir(), "brw-fs-brw-cand-st-"));
+    try {
+      const out = [];
+      const r = await freshStartFor(brwProfile(root10), ["create"], { base: state, stderr: (x) => out.push(x) });
+      const text = out.join("");
+      eq("候補の理由（修正 2）: 候補が決まらないときの中止の表示に、候補の scope と projectPath（両方）が出る",
+        [r.proceed, r.exitCode, text.includes("中止: unknown-current"), text.includes("scope=project projectPath=/elsewhere/a"), text.includes("scope=project projectPath=/elsewhere/b")],
+        [false, 1, true, true, true]);
+    } finally {
+      rmSync(base10, { recursive: true, force: true });
+      rmSync(state, { recursive: true, force: true });
+    }
+  }
+
   // 8.2: 確認を省く経路が無いことの検査（要件 1.7・4.1・4.5）。許可リストと実際の挙動で確かめる（語の拒否リストではない）
   {
     // (a) 環境の読み取りの許可リスト: 対象（brw.mjs・brw-fresh.mjs・fresh-start/*.mjs）で環境（process.env・env・.env）を扱う行は、

@@ -146,7 +146,9 @@ const STATE_TEXT = {
 /** 確認（check）の失敗を、その種類の中止にする。 */
 function probeAbort(p, ctx) {
   const code = { timeout: "unknown-latest", unreachable: "unknown-latest", invalid: "unknown-current", unsupported: "unknown-form" }[p.code] ?? "unknown-form";
-  return buildAbort(code, { ...ctx, detail: p.detail });
+  const a = buildAbort(code, { ...ctx, detail: p.detail });
+  // 戦略が返した理由（候補の scope・projectPath など）を、中止の理由に含める
+  return p.detail ? { ...a, reason: `${a.reason}（${p.detail}）` } : a;
 }
 
 /** 理由と次の手順を直接指定した中止（固定の語 7 種のうちのひとつ）。 */
@@ -192,7 +194,8 @@ export async function ensureFresh(profile, argv, deps = {}) {
   const target = profile.root;
   mkdirSync(d.base, { recursive: true });
   // 確認（check）は、その都度の期限（checkMs）の中で行う
-  const check = () => strategy.check({ root: target, deadline: d.now() + checkMs });
+  // 確認。識別情報（導入の同一性。installPath ではない）を渡せば、戦略はそれで現在の導入を見つける（排他を待つ間に導入先のパスが変わっても）
+  const check = (identity) => strategy.check({ root: target, deadline: d.now() + checkMs, identity });
 
   // 要確認の印は、確認より前に調べる（上限時間内なら中止。上限時間を過ぎていれば再チェックに進む）
   const mark = readMark({ base: d.base, target });
@@ -204,13 +207,14 @@ export async function ensureFresh(profile, argv, deps = {}) {
   }
 
   const first = await check();
+  const firstIdentity = first.ok ? first.value.identity : undefined;
   if (!first.ok) return probeAbort(first, ctx);
   if (first.value.fresh) {
     if (markState === "none") return { kind: "fresh" };
     // 上限時間を過ぎた印: 排他の中で読み直し、再チェックが最新のときだけ印を消して続行する
     const cleared = await clearMarkUnderLock({
       base: d.base, target, firstRead: mark, now: d.now(), updateMs, waitMs: lockWaitMs, staleMs: updateMs,
-      recheck: async () => { const c = await check(); return { latest: c.ok && c.value.fresh === true }; },
+      recheck: async () => { const c = await check(firstIdentity); return { latest: c.ok && c.value.fresh === true }; },
     });
     if (cleared.result === "none" || cleared.result === "continue") return { kind: "fresh" };
     if (cleared.result === "lock-failed") return abortWith("update-failed", "別の更新が実行中のため、排他を取れませんでした", manualSteps(profile, strategy.id));
@@ -243,7 +247,7 @@ export async function ensureFresh(profile, argv, deps = {}) {
         : abortWith("update-failed", "直前の更新の印が別の実行で残されています。上限時間が過ぎてから再実行してください", ["上限時間が過ぎてから、もう一度実行してください"]);
     }
     if (rd === "recheck") {
-      const c = await check();
+      const c = await check(firstIdentity);
       if (!c.ok) return probeAbort(c, ctx);
       if (!c.value.fresh) return staleMarkAbort(profile, strategy.id, markPath(d.base, target));
       removeMark({ base: d.base, target });
@@ -251,7 +255,7 @@ export async function ensureFresh(profile, argv, deps = {}) {
       if (first.value.fresh) return { kind: "fresh" };
       updated = { restartRoot: c.value.installRoot ?? target, from: first.value.current, to: c.value.latest };
     } else {
-      const again = await check();
+      const again = await check(firstIdentity);
       if (!again.ok) return probeAbort(again, ctx);
       if (again.value.fresh) {
         // 最初の確認は古かったが、排他を待つ間に別の実行が更新を終えていた。読み込み済みの古い版のまま続けず、更新後の導入先で起動し直す（更新はしない）
