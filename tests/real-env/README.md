@@ -536,3 +536,17 @@ node tests/real-env/plugin-lab.mjs --cleanup  # 途中で止まって残った�
 - 導入の記録（`plugins/installed_plugins.json`）の version 2 の形から、導入先・版・`gitCommitSha` を読み、配布元の HEAD・導入先の `plugin.json` の版と照合する。
 - 後片付けは、この道具が作った一時ディレクトリ（接頭辞 `brw-plugin-lab-`）と、この道具の HTTP サーバーだけを対象にする。
 - 後続の観察（1.2・1.3）は `tests/real-env/plugin-lab.mjs` の `createLab()`・`teardownLab()`・`readInstalled()` を使う。
+
+# Claude プラグインの更新の実機の観察（brw-fresh-start 1.2）
+
+`plugin-lab.mjs` の分離環境（CLAUDE_CONFIG_DIR・一時の配布元）で、更新の 5 つの挙動を実際の Claude Code に対して観察し、設計の前提（`.kiro/specs/brw-fresh-start/poc/design_01.md`）と照合する。`BRW_REAL_ENV=1` のときだけ動き、付けなければ説明を出して終了コード 0 で何もしない。
+
+```sh
+export BRW_REAL_ENV=1
+node tests/real-env/plugin-update-observe.mjs   # 5 つの観察。食い違いがあれば終了コード 1
+```
+
+- 観察: 1 版を変えずにコミットだけ進めた更新は「すでに最新」（poc 3）、2 版を上げると新しい版のキャッシュができ古い版が残る（poc 4）、3 同じ版でも入れ直しで最新のコミットが入る（poc 6）、4 配布元に届かないとき更新は成功と答え導入は変わらない（poc 5）、5 プロジェクト単位の更新・導入・uninstall は実行したディレクトリのプロジェクトだけに作用する（poc 7）。更新後の版は配布元の元の版の patch を 1 上げて導出する。
+- 配布元のコミットを進める操作は、分離環境の中の一時の bare 複製に対してだけ行う。このリポジトリと利用者の `~/.claude` は変えない。
+- 結果は、観察ごとの「設計どおり」「食い違い」と、最後に機械可読の 1 行（`観察結果（機械可読）: {...}`）で出る。
+- 後片付けは `plugin-lab.mjs` と同じく、この実行が作った一時ディレクトリとサーバーだけを対象にする。
