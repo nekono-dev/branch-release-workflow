@@ -1,6 +1,6 @@
 ---
 name: cc-sdd-review-sonnet
-description: "cc-sdd のレビューの役割（Sonnet）。別の提供元が使えないとき（同じ提供元での委任）に Opus の指揮役が使う。"
+description: "cc-sdd のレビューの役割（Sonnet）。読み取り専用。"
 model: "sonnet"
 effort: medium
 tools: Read, Grep, Glob
