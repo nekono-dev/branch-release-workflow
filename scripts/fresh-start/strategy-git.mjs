@@ -124,6 +124,7 @@ export function makeGitStrategy(run = runBounded, options = {}) {
         fresh: anc.status === 0,
         current: cur.stdout.trim(),
         latest: remote.sha,
+        installRoot: root,
         plan: { branch: remote.branch, sha: remote.sha },
       },
     };

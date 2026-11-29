@@ -196,6 +196,7 @@ type Probe<T> = { ok: true; value: T } | { ok: false; code: ProbeCode; detail: s
 
 type CheckResult = {
   fresh: boolean;
+  installRoot?: string;   // 更新後の導入先（最新だが読み込み済みのコードが古い場合に、起動し直す場所。git は導入先、プラグインは記録の installPath）
   current: Revision;
   latest: Revision;
   plan: unknown;   // 戦略が update に引き渡す固有の確認結果（git: 既定ブランチ名と確かめた SHA。プラグイン: 選んだ導入・マーケットプレイス・取得先）。core は中身を読まない
@@ -217,7 +218,7 @@ interface Profile {
   root: string;                               // 実行中の製品の導入先。実体のパス（必須）
   entry: string;                              // root からの起動スクリプトの相対パス（必須）
   manualUpdate: (strategyId: string) => string[]; // 手動で更新する手順（必須）
-  strategies: Strategy[];                     // 必須。既定の戦略は持たない（省略・空は unknown-form で中止。実装どおり）
+  strategies: Strategy[];                     // 必須（空でない配列）。既定の戦略は持たない。省略・空は invalid-profile で項目名を示して中止
   checkMs?: number;                           // 既定 10000
   updateMs?: number;                          // 既定 180000。排他を取った後の更新全体の上限。要確認の印の「上限時間」にも使う
   lockWaitMs?: number;                        // 既定 30000。排他を取るまでの待ち時間の上限（更新の上限とは別）
@@ -325,7 +326,7 @@ function runFreshStart(profile: Profile, argv: string[]): Promise<number>; // �
 ### BRW
 
 #### `brw-fresh.mjs`（BRW 固有の差）
-- 提供: `freshStart(argv: string[]): Promise<{ proceed: boolean; exitCode: number }>`（中止したとき呼び出し側が続行の可否と終了コードを知る必要があるため。実装どおり）。起動し直した場合は子が元の処理を行うため `proceed: false`。`Profile` を組み立てて `runFreshStart` を呼ぶだけ。
+- 提供: `freshStart(argv: string[]): Promise<{ proceed: boolean; exitCode: number }>`（中止したとき呼び出し側が続行の可否と終了コードを知る必要があるため。実装どおり）。起動し直した場合は子が元の処理を行うため `proceed: false`。`Profile` を組み立てて `ensureFresh` を呼び、結果（`fresh` / `restarted` / `abort`）を解釈して `{ proceed, exitCode }` にする。中止の表示は汎用部品の `formatAbort` を使い、BRW 側は呼び出しの順序と終了コードの対応だけを持つ。
 - 与える差: `name: "BRW"`、`root`（`import.meta.url` の実体から `scripts/` の親）、`entry: "scripts/brw.mjs"`、`manualUpdate`（Claude プラグインは `claude plugin update branch-release-workflow@nekono-dev`、git の clone は `git -C <root> pull --ff-only` 相当を示す）。
 - 他の製品の存在を前提にした記述を持たない（要件 4.7）。
 
@@ -384,3 +385,6 @@ function runFreshStart(profile: Profile, argv: string[]): Promise<number>; // �
 - `proc.mjs` の結果は `{status, stdout, stderr, timedOut, signal, error, exited}`。`exited: false` は子の終了を確認できなかったことを表し、呼び出し側は状態を確定させない。
 - `unknown-latest`（配布元に届かない）の案内は「通信を確かめて再実行」のみで、手動更新の手順を含めない。`unknown-form` は両方の形（Claude プラグイン・git の clone）の手動更新の手順を示す。
 - Claude プラグイン戦略の最新判定（`git ls-remote`）は利用者の git 設定を使う（認証・URL の書き換えを Claude と一致させるため）。git 戦略は利用者の設定による副作用を抑止する。
+- 並行更新: 最初の確認が古く、排他待ちの間に別の実行が更新を終えて排他内の再確認が最新になった場合は、読み込み済みの古いコードで続行せず、更新後の導入先（確認の結果の `installRoot`）で起動し直す（更新はしない）。
+- `strategies` は必須（空でない配列）。省略・空は `invalid-profile` で項目名を示して中止する。
+- `create` の最新化の確認は、使い方の検査の直後・ブランチの分類・命名の判定より前に行う（古い版の命名規則で拒否されて更新に届かないのを避ける）。

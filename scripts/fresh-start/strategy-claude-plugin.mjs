@@ -210,6 +210,7 @@ export function makeClaudePluginStrategy(run = runBounded, options = {}) {
         fresh: latest === chosen.gitCommitSha,
         current: chosen.gitCommitSha,
         latest,
+        installRoot: chosen.installPath,
         plan: {
           scope: chosen.scope,
           projectPath: typeof chosen.projectPath === "string" ? chosen.projectPath : undefined,

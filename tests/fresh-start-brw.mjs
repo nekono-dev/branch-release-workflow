@@ -367,6 +367,55 @@ export const runFreshStartBrwChecks = async (eq) => {
     eq("7.1 手順書: 版の上げ方（plugin.json の version）と、確認を省く手段が無いことを書く", [setup.includes(".claude-plugin/plugin.json") && setup.includes("version"), skill.includes("確認を省く手段は無い"), setup.includes("確認を省く手段（環境変数・オプション・設定）は無い")], [true, true, true]);
   }
 
+  // 要件 1.6（順序）: 最新化の確認は、ブランチの分類・命名の判定より前に行う（古い版の命名規則で拒否されて最新化に届かないのを避ける）
+  {
+    const newProject = () => {
+      const p = mkdtempSync(join(tmpdir(), "brw-fs-brw-ord-"));
+      git(p, ["init", "-q", "-b", "main"]);
+      writeFileSync(join(p, ".branch-release-workflow.json"), readFileSync(join(REPO_ROOT, ".branch-release-workflow.json"), "utf8"));
+      git(p, ["add", "-A"]);
+      git(p, ["commit", "-q", "-m", "宣言"]);
+      return p;
+    };
+    // 古い配布元 + 命名規則に合わない名前: まず更新され（知らせが先）、起動し直した版が命名を拒否する。何も作らない
+    {
+      const d = createBrwDistClone();
+      const p = newProject();
+      const tmp = mkdtempSync(join(tmpdir(), "brw-fs-brw-ordenv-"));
+      try {
+        d.advanceOrigin("order-next.txt");
+        const want = d.originHead();
+        const before = snapshotOf(p);
+        const r = spawnSync("sh", ["-c", `node '${join(d.clone, "scripts", "brw.mjs")}' create 'Bad_Name!' 2>&1`], { cwd: p, encoding: "utf8", env: brwEnv(tmp), timeout: 120000 });
+        const text = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+        const noticeAt = text.indexOf("を更新しました");
+        const namingAt = text.indexOf("namePattern");
+        eq("順序（要件 1.6）: 命名に合わない名前でも、古い版ならまず更新される（知らせが先）。その後に命名の拒否になり、何も作らない", [r.status, noticeAt >= 0, namingAt > noticeAt, git(d.clone, ["rev-parse", "HEAD"]).out === want, snapshotOf(p) === before], [1, true, true, true, true]);
+      } finally {
+        d.cleanup();
+        rmSync(p, { recursive: true, force: true });
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+    // 配布元を止めた状態で、命名に合わない名前: 命名の拒否より前に、最新化の確認で中止する。何も作らない
+    {
+      const d = createBrwDistClone();
+      const p = newProject();
+      const tmp = mkdtempSync(join(tmpdir(), "brw-fs-brw-ordenv2-"));
+      try {
+        d.stopOrigin();
+        const before = snapshotOf(p);
+        const r = spawnSync("sh", ["-c", `node '${join(d.clone, "scripts", "brw.mjs")}' create 'Bad_Name!' 2>&1`], { cwd: p, encoding: "utf8", env: brwEnv(tmp), timeout: 120000 });
+        const text = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+        eq("順序（要件 1.6）: 配布元を止めていれば、命名の拒否より前に最新化の確認で中止する（何も作らない）", [r.status, text.includes("[fresh-start] 中止: unknown-latest"), text.includes("namePattern"), snapshotOf(p) === before], [1, true, false, true]);
+      } finally {
+        d.cleanup();
+        rmSync(p, { recursive: true, force: true });
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+  }
+
   // 8.2: 確認を省く経路が無いことの検査（要件 1.7・4.1・4.5）。許可リストと実際の挙動で確かめる（語の拒否リストではない）
   {
     // (a) 環境の読み取りの許可リスト: 対象（brw.mjs・brw-fresh.mjs・fresh-start/*.mjs）で環境（process.env・env・.env）を扱う行は、

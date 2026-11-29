@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import {
   ABORT_CODES, ABORT_EXIT_CODE, buildAbort, checkProfile, ensureFresh, formatAbort, profileAbort, runFreshStart, selectStrategy,
 } from "../scripts/fresh-start/core.mjs";
-import { leaveMark, lockPath, markPath, readMark } from "../scripts/fresh-start/lock.mjs";
+import { acquireLock, leaveMark, lockPath, markPath, readMark } from "../scripts/fresh-start/lock.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FRESH_START_DIR = resolve(here, "../scripts/fresh-start");
@@ -21,6 +21,8 @@ const good = (over = {}) => ({
   root: "/試験/導入先",
   entry: "scripts/launch.mjs",
   manualUpdate: (id) => [id ? `手動の更新（${id}）を行ってください` : "手動の更新を行ってください"],
+  // 戦略は必須（既定の戦略は無い）。既定では、どの導入の形にも合わない戦略を 1 つ置く
+  strategies: [{ id: "試験", matches: () => false, check: async () => ({ ok: false, code: "invalid", detail: "" }), update: async () => ({ ok: false, code: "failed", detail: "", next: [], state: "unknown" }) }],
   ...over,
 });
 
@@ -54,7 +56,8 @@ export const runFreshStartChecks = async (eq) => {
     delete p[field];
     eq(`fresh-start 必須項目: ${field} が欠けたら、その項目名を示す`, checkProfile(p), { ok: false, missing: [field] });
   }
-  eq("fresh-start 必須項目: 全部欠けたら、欠けた項目名を順に全部示す", checkProfile({}), { ok: false, missing: ["name", "root", "entry", "manualUpdate"] });
+  eq("fresh-start 必須項目: 戦略が省略・空なら、項目名 strategies を欠けとして示す（既定の戦略は無い）", [checkProfile({ ...good(), strategies: undefined }).missing, checkProfile({ ...good(), strategies: [] }).missing], [["strategies"], ["strategies"]]);
+  eq("fresh-start 必須項目: 全部欠けたら、欠けた項目名を順に全部示す", checkProfile({}), { ok: false, missing: ["name", "root", "entry", "manualUpdate", "strategies"] });
 
   // 型が違うものも欠けとして示す（文字列でない・空・関数でない）
   eq("fresh-start 必須項目: 表示名が文字列でなければ欠けとして示す", checkProfile(good({ name: 3 })), { ok: false, missing: ["name"] });
@@ -392,12 +395,19 @@ export const runFreshStartChecks = async (eq) => {
         eq("fresh-start 印の場所: 古い印の案内の next に印のファイルの場所を含める", [out.code, out.next.some((n) => n.includes(file))], ["update-failed", true]);
       }
 
-      // 配布の形に合う戦略が無い: 確認なしで unknown-form
+      // 戦略が空（必須項目の欠け）: invalid-profile で、項目名 strategies を示す。確認は 0 回
       {
         const { profile, deps, st } = flowSetup(base, {});
         profile.strategies = [];
         const out = await ensureFresh(profile, [], deps);
-        eq("fresh-start 戦略なし: unknown-form で中止（確認 0 回）", [out.code, st.checks], ["unknown-form", 0]);
+        eq("fresh-start 戦略が空: invalid-profile で中止し、項目名 strategies を示す（確認 0 回）", [out.code, out.reason.includes("strategies"), st.checks], ["invalid-profile", true, 0]);
+      }
+      // 配布の形に合う戦略が無い: 確認なしで unknown-form
+      {
+        const { profile, deps, st } = flowSetup(base, {});
+        profile.strategies = [{ id: "合わない", matches: () => false, check: async () => ({ ok: false, code: "invalid", detail: "" }), update: async () => ({ ok: false, code: "failed", detail: "", next: [], state: "unknown" }) }];
+        const out = await ensureFresh(profile, [], deps);
+        eq("fresh-start 戦略に合わない: unknown-form で中止（確認 0 回）", [out.code, st.checks], ["unknown-form", 0]);
         const manual = profile.manualUpdate("");
         eq("fresh-start 戦略なし: unknown-form の次の手順に手動更新の手順（manualUpdate が返す内容）を含む", manual.length > 0 && manual.every((m) => out.next.includes(m)), true);
       }
@@ -505,6 +515,104 @@ export const runFreshStartChecks = async (eq) => {
       rmSync(base6, { recursive: true, force: true });
     }
   }
+  // 並行更新（要件 2.4）: 最初の確認は古かったが、排他を待つ間に別プロセスが更新を終えた。読み込み済みの古い版のまま続けず、
+  // 更新後の導入先で起動し直す（更新はしない）。別プロセスは排他を取って配布の版を新しくし、解放する。
+  {
+    const { spawn } = await import("node:child_process");
+    const base7 = mkdtempSync(join(tmpdir(), "fresh-start-conc-"));
+    const stateFile = join(base7, "state");
+    const signal = join(base7, "locked");
+    const installed = join(base7, "installed-new");
+    mkdirSync(join(installed, "scripts"), { recursive: true });
+    writeFileSync(join(installed, "scripts", "launch.mjs"), "");
+    writeFileSync(stateFile, "old");
+    const target = "/conc/target";
+    // 別プロセス: 排他を取り、配布の版を新しくしてから解放する（解放の前に、待っている側へ取ったことを知らせる）
+    const code = `const { acquireLock } = await import(${JSON.stringify(pathToFileURL(join(FRESH_START_DIR, "lock.mjs")).href)});
+const { writeFileSync } = await import("node:fs");
+const l = await acquireLock({ base: ${JSON.stringify(base7)}, target: ${JSON.stringify(target)}, waitMs: 5000, staleMs: 60000 });
+if (!l.ok) process.exit(3);
+writeFileSync(${JSON.stringify(signal)}, "1");
+await new Promise((r) => setTimeout(r, 400));
+writeFileSync(${JSON.stringify(stateFile)}, "new");
+l.release();`;
+    const holder = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: "ignore" });
+    const holderExited = new Promise((r) => holder.on("exit", (c) => r(c)));
+    // 別プロセスが排他を取ったことを確かめてから、こちらの確認を始める
+    for (let i = 0; i < 200 && !existsSync(signal); i++) await new Promise((r) => setTimeout(r, 25));
+    const conc = { checks: 0, updates: 0, children: [] };
+    const strategy = {
+      id: "並行",
+      matches: () => true,
+      check: async () => {
+        conc.checks++;
+        const v = readFileSync(stateFile, "utf8");
+        return { ok: true, value: { fresh: v === "new", current: v, latest: "new", plan: {}, installRoot: installed } };
+      },
+      update: async () => { conc.updates++; return { ok: false, code: "failed", detail: "", next: [], state: "unknown" }; },
+    };
+    const profile = { name: "試験製品", root: target, entry: "scripts/launch.mjs", manualUpdate: () => ["手動"], strategies: [strategy], checkMs: 2000, updateMs: 5000, lockWaitMs: 5000 };
+    const out = await ensureFresh(profile, ["create", "x"], {
+      base: base7, now: Date.now, env: {}, notify: () => {},
+      runChild: async (o) => { conc.children.push(o); return 0; },
+    });
+    await holderExited;
+    eq("fresh-start 並行更新: 排他を待つ間に別の実行が更新を終えたら、古い版のまま続けず、更新後の導入先で起動し直す（更新はしない）",
+      [out.kind, conc.updates, conc.children.length, conc.children[0]?.entry === join(installed, "scripts", "launch.mjs"), conc.children[0]?.args, conc.children[0]?.env?.FRESH_START_RESTARTED],
+      ["restarted", 0, 1, true, ["create", "x"], "1"]);
+    rmSync(base7, { recursive: true, force: true });
+  }
+
+  // 並行更新（印の期限切れの経路）: 最初の確認は古い。排他を待つ間に別の実行が更新途中で期限切れの印を残して解放した。
+  // 排他の中で印を読み直し、再確認が最新なら、印を消し、排他を解放して、更新後の導入先で起動し直す（古い版で続けない）
+  {
+    const { spawn } = await import("node:child_process");
+    const base8 = mkdtempSync(join(tmpdir(), "fresh-start-conc-mark-"));
+    const stateFile = join(base8, "state");
+    const signal = join(base8, "locked");
+    const installed = join(base8, "installed-new");
+    mkdirSync(join(installed, "scripts"), { recursive: true });
+    writeFileSync(join(installed, "scripts", "launch.mjs"), "");
+    writeFileSync(stateFile, "old");
+    const target = "/conc/mark-target";
+    // 別プロセス: 排他を取り、配布の版を新しくし、期限切れの印（上限時間を過ぎたもの）を残して解放する
+    const code = `const { acquireLock, leaveMark } = await import(${JSON.stringify(pathToFileURL(join(FRESH_START_DIR, "lock.mjs")).href)});
+const { writeFileSync } = await import("node:fs");
+const l = await acquireLock({ base: ${JSON.stringify(base8)}, target: ${JSON.stringify(target)}, waitMs: 5000, staleMs: 60000 });
+if (!l.ok) process.exit(3);
+writeFileSync(${JSON.stringify(signal)}, "1");
+await new Promise((r) => setTimeout(r, 400));
+writeFileSync(${JSON.stringify(stateFile)}, "new");
+leaveMark({ base: ${JSON.stringify(base8)}, target: ${JSON.stringify(target)}, timedOutAt: Date.now() - 600000 });
+l.release();`;
+    const holder = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: "ignore" });
+    const holderExited = new Promise((r) => holder.on("exit", (c) => r(c)));
+    for (let i = 0; i < 200 && !existsSync(signal); i++) await new Promise((r) => setTimeout(r, 25));
+    const conc = { checks: 0, updates: 0, children: [] };
+    const strategy = {
+      id: "並行印",
+      matches: () => true,
+      check: async () => {
+        conc.checks++;
+        const v = readFileSync(stateFile, "utf8");
+        return { ok: true, value: { fresh: v === "new", current: v, latest: "new", plan: {}, installRoot: installed } };
+      },
+      update: async () => { conc.updates++; return { ok: false, code: "failed", detail: "", next: [], state: "unknown" }; },
+    };
+    const profile = { name: "試験製品", root: target, entry: "scripts/launch.mjs", manualUpdate: () => ["手動"], strategies: [strategy], checkMs: 2000, updateMs: 5000, lockWaitMs: 5000 };
+    const out = await ensureFresh(profile, ["create", "y"], {
+      base: base8, now: Date.now, env: {}, notify: () => {},
+      runChild: async (o) => { conc.children.push(o); return 0; },
+    });
+    await holderExited;
+    eq("fresh-start 並行更新（印の期限切れ）: 再確認が最新なら、古い版のまま続けず、更新後の導入先で起動し直す（更新はしない）",
+      [out.kind, conc.updates, conc.children.length, conc.children[0]?.entry === join(installed, "scripts", "launch.mjs"), conc.children[0]?.env?.FRESH_START_RESTARTED],
+      ["restarted", 0, 1, true, "1"]);
+    eq("fresh-start 並行更新（印の期限切れ）: 再確認で印を消し、排他は解放されている（起動し直しの前に）",
+      [existsSync(markPath(base8, target)), existsSync(lockPath(base8, target))], [false, false]);
+    rmSync(base8, { recursive: true, force: true });
+  }
+
   // 製品名を持たない: scripts/fresh-start/ の全ファイルに brw を含まない
   eq("fresh-start 閉鎖: scripts/fresh-start/ の全ファイルに brw を含まない（0 件）", filesContaining(FRESH_START_DIR, /brw/i).length, 0);
   // 7.2 手引き（scripts/fresh-start/README.md）: 実装のプロファイル項目名・中止の語 7 種・結果の 3 つ・戦略と起動し直しの契約を書き、製品名を含まない

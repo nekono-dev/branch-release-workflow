@@ -444,6 +444,12 @@ async function create(args) {
   }
   if (!name) fail("使い方: create <名前> [--base <ブランチ>] [--branch-only | --carry]", 2);
   if (carry && branchOnly) fail("--carry と --branch-only は同時に使えません（--carry は新しい worktree へ変更を移すため、worktree を作る形だけです）。", 2);
+  // 最新化の確認（6.3・要件 1.6）: 使い方の検査（名前の有無・--carry と --branch-only の同時指定）の直後。ブランチの分類・命名の判定より前に行う（古い版の命名規則で拒否されて最新化に届かないのを避けるため）。止めるときは何も作らない
+  const fresh = await freshStart(["create", ...args]);
+  if (!fresh.proceed) {
+    process.exitCode = fresh.exitCode;
+    return;
+  }
   const prefix = branchPrefix(config);
   const branch = matchesAny(config.workBranches, name) ? name : prefix ? prefix + name : fail(`workBranches（${config.workBranches.join(", ")}）に新規作成できるパターン（xxx/*）がありません。`);
   // 作れるのは共通判定で開発ブランチと分類されるものだけ（保護・分岐元・命名規則違反は拒否）
@@ -453,12 +459,6 @@ async function create(args) {
   if (cls !== "development") {
     const bad = checkName(config, branch) ?? `'${branch}' は workBranches（${config.workBranches.join(", ")}）に一致しません。`;
     fail(`${bad}\n  namePattern: ${config.namePattern ?? "(なし)"} / 最大 ${config.maxNameLength} 文字`);
-  }
-  // 最新化の確認（6.3）: 使い方の検査の後・最初の git 操作と書き込み（ブランチ・worktree・記録）の前。止めるときは何も作らない
-  const fresh = await freshStart(["create", ...args]);
-  if (!fresh.proceed) {
-    process.exitCode = fresh.exitCode;
-    return;
   }
   if (git(root, "show-ref", "--verify", "--quiet", `refs/heads/${branch}`) !== null || git(root, "show-ref", "--verify", "--quiet", `refs/remotes/origin/${branch}`) !== null)
     fail(`ブランチ ${branch} は既に存在します。`);

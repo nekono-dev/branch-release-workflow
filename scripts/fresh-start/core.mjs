@@ -38,6 +38,8 @@ const REQUIRED = [
   ["root", isNonEmptyString],
   ["entry", isNonEmptyString],
   ["manualUpdate", isFunction],
+  // 戦略は必須（設計上、省略時の既定の戦略は無い）。省略・空の配列は invalid-profile で示す（unknown-form にはしない）
+  ["strategies", (v) => Array.isArray(v) && v.length > 0],
 ];
 
 /**
@@ -245,23 +247,31 @@ export async function ensureFresh(profile, argv, deps = {}) {
       if (!c.ok) return probeAbort(c, ctx);
       if (!c.value.fresh) return staleMarkAbort(profile, strategy.id, markPath(d.base, target));
       removeMark({ base: d.base, target });
-      return { kind: "fresh" };
-    }
-    const again = await check();
-    if (!again.ok) return probeAbort(again, ctx);
-    if (again.value.fresh) return { kind: "fresh" };
-    const updateDeadline = d.now() + updateMs;
-    const r = await strategy.update({ root: target, latest: again.value.latest, plan: again.value.plan, deadline: updateDeadline, entry: profile.entry });
-    if (!r.ok) {
-      // 期限切れ・強制終了（interrupted）で終わった更新は、状態を確定せず、排他を解放せず要確認の印に変える
-      const interrupted = r.interrupted === true || d.now() >= updateDeadline;
-      if (interrupted) {
-        leaveMark({ base: d.base, target, timedOutAt: d.now() });
-        keepLock = true;
+      // 印を消した。最初の確認が古かったなら、古い版のまま続けず、更新後の導入先で起動し直す（通常経路と同じ処理）
+      if (first.value.fresh) return { kind: "fresh" };
+      updated = { restartRoot: c.value.installRoot ?? target, from: first.value.current, to: c.value.latest };
+    } else {
+      const again = await check();
+      if (!again.ok) return probeAbort(again, ctx);
+      if (again.value.fresh) {
+        // 最初の確認は古かったが、排他を待つ間に別の実行が更新を終えていた。読み込み済みの古い版のまま続けず、更新後の導入先で起動し直す（更新はしない）
+        if (first.value.fresh) return { kind: "fresh" };
+        updated = { restartRoot: again.value.installRoot ?? target, from: first.value.current, to: again.value.latest };
+      } else {
+        const updateDeadline = d.now() + updateMs;
+        const r = await strategy.update({ root: target, latest: again.value.latest, plan: again.value.plan, deadline: updateDeadline, entry: profile.entry });
+        if (!r.ok) {
+          // 期限切れ・強制終了（interrupted）で終わった更新は、状態を確定せず、排他を解放せず要確認の印に変える
+          const interrupted = r.interrupted === true || d.now() >= updateDeadline;
+          if (interrupted) {
+            leaveMark({ base: d.base, target, timedOutAt: d.now() });
+            keepLock = true;
+          }
+          return updateFailure(r, { ...ctx, markFile: interrupted ? markPath(d.base, target) : null }, interrupted);
+        }
+        updated = { restartRoot: r.restartRoot, from: again.value.current, to: again.value.latest };
       }
-      return updateFailure(r, { ...ctx, markFile: interrupted ? markPath(d.base, target) : null }, interrupted);
     }
-    updated = { restartRoot: r.restartRoot, from: again.value.current, to: again.value.latest };
   } finally {
     if (!keepLock) lock.release();
   }
