@@ -181,6 +181,14 @@ brw setup --migrate --keep-confirm push    # push も確認を求める（既定
 - Ruleset を外す: BRW は既存の Ruleset を削除しない。`brw setup` が表示した Ruleset ID（`brw-pr-squash`）を、GitHub の Rulesets 画面で管理者が削除する。既存のルールの復旧を伴う変更は、その管理主体に委ねる。
 - 導入をやり直す: 対象や分岐元が変わったら `brw setup` で採否を選び直す。保存済みの選択は `<git の共通ディレクトリ>/brw/ruleset-choice.json` にあり、壊れている場合は直すか削除してから選び直す。
 
+## 8. 開始時の最新化（導入と配布の運用）
+
+`brw create`・名前つきの `brw resume` は、開始時に BRW 自身の版を確かめ、古ければ自動で更新してから同じ引数で続ける。この確認を省く手段（環境変数・オプション・設定）は無い。
+
+- この機能を持たない古い版は、最初の一度だけ手で更新する。Claude プラグインは `claude plugin update branch-release-workflow@nekono-dev`、git の clone は `git -C <導入先> pull --ff-only`。
+- 配布の版を上げるのはリリースのとき。Claude プラグインの最新は `.claude-plugin/plugin.json` の `version` で判定されるため、版を上げなくても最新かどうかは判定できるが、更新は入れ直しに頼ることになるため、リリースのたびに上げる。
+- 中止の語 7 種と次の手順は `SKILL.md` の「開始時の最新化」の表にある。
+
 ## Codex
 
 同じリポジトリを外部へ clone し、Codex の探索先からリンクする。Claude の hooks は Codex に自動導入されない。

@@ -58,6 +58,29 @@ brw create <名前> [--base <分岐元>] [--branch-only | --carry]
 
 接頭辞（`dev/` など）は宣言から自動で付く。既定で worktree（`<本体>/.worktree/<alias>`。`<alias>` はブランチ名の `/` を `-` にしたもの）も作るので、以降の編集・commit はその worktree の中で行う。worktree を使えない事情があるときは `--branch-only` でブランチだけ作る。名前が命名規則に合わないと失敗するので、表示された規則に合わせて付け直す。
 
+### 開始時の最新化（`brw create`・名前つきの `brw resume`）
+
+`brw create <名前>` と `brw resume <ブランチ>` は、作業を始める前に BRW 自身が最新かを確かめる。遅れていれば、導入の形に応じて更新してから、元の引数のまま同じコマンドを起動し直して続ける（更新の知らせ「BRW を更新しました（旧 → 新）」が出る）。引数なしの `brw resume` と `brw resume --all`（一覧）では確かめない。
+
+- この確認を省く手段は無い（環境変数・オプション・設定のどれも無い）。古い版で作業場所を作らないための確認である。
+- 最新化できないときは、ブランチも worktree も作らず中止する（終了コード 1）。出力は `[fresh-start] 中止: <語>` の見出しに「理由」と「次の手順」が続く。語ごとの次の手順は次のとおり。
+
+| 語 | 意味 | 次の手順 |
+|---|---|---|
+| `invalid-profile` | BRW の導入の設定が欠けている | 導入の設定を直す（`references/setup.md`） |
+| `unknown-form` | 導入の形（Claude プラグイン・git の clone）を判定できない | 下の手動更新の手順のどちらか一方を行い、もう一度実行する |
+| `unknown-current` | 現在の版を判定できない（導入の記録が読めない・形式が違う・コミットが無い） | 導入の形に応じた手動更新の手順を行い、もう一度実行する |
+| `unknown-latest` | 配布元の最新を取得できない（オフライン・期限切れ） | 通信を確かめて、もう一度実行する（手動更新はできないので行わない） |
+| `update-failed` | 更新が失敗した（未コミットの変更との衝突・分岐・期限切れ） | 理由を見て原因を直す（未コミットの変更は commit か退避、分岐は取り込み）。手動更新の手順を行い、もう一度実行する |
+| `update-not-effective` | 更新したが、今回の実行にはまだ反映されていない | もう一度実行する |
+| `restart-unavailable` | 更新後の起動スクリプト（`scripts/brw.mjs`）が見つからない | 手動更新の手順を行い、もう一度実行する |
+
+手動更新の手順（導入の形ごと）:
+- Claude プラグイン: `claude plugin update branch-release-workflow@nekono-dev`
+- git の clone: `git -C <導入先> pull --ff-only`（`<導入先>` は BRW の clone のパス）
+
+この機能を持たない古い版の BRW は、最初の一度だけ上の手動更新が要る。以後は自動で最新化される。
+
 ### 素の git での作成は BRW が置き換える（brw-branch-gate）
 
 BRW を導入したリポジトリでは、`git switch -c`・`git checkout -b`・`git branch <名前>`・`git worktree add -b` や EnterWorktree を使っても、フックが `brw create` に収束させる。呼び出し側の指示が「通常のブランチを作る」だけでも、次のとおり手順が揃う。

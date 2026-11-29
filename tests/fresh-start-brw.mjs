@@ -356,6 +356,17 @@ export const runFreshStartBrwChecks = async (eq) => {
     });
   }
 
+  // 7.1: 手順書（SKILL.md・references/setup.md）に、開始時の最新化・中止の語 7 種と次の手順・手動更新・版の上げ方・確認を省く手段が無いことが書かれている
+  {
+    const skill = readFileSync(join(REPO_ROOT, "SKILL.md"), "utf8");
+    const setup = readFileSync(join(REPO_ROOT, "references", "setup.md"), "utf8");
+    const codes = ["invalid-profile", "unknown-form", "unknown-current", "unknown-latest", "update-failed", "update-not-effective", "restart-unavailable"];
+    const rowOf = (code) => skill.split("\n").find((l) => l.startsWith(`| \`${code}\``)) ?? "";
+    eq("7.1 手順書: 中止の語 7 種のそれぞれに、次の手順を示す表の行がある", codes.map((c) => rowOf(c).includes("|") && rowOf(c).split("|").length >= 4 && rowOf(c).split("|")[3].trim().length > 0), codes.map(() => true));
+    eq("7.1 手順書: 手動更新の手順（Claude プラグインと git の clone の両方）を書く", [skill.includes(`claude plugin update ${BRW_PLUGIN}`), skill.includes("git -C <導入先> pull --ff-only"), setup.includes(`claude plugin update ${BRW_PLUGIN}`), setup.includes("git -C <導入先> pull --ff-only")], [true, true, true, true]);
+    eq("7.1 手順書: 版の上げ方（plugin.json の version）と、確認を省く手段が無いことを書く", [setup.includes(".claude-plugin/plugin.json") && setup.includes("version"), skill.includes("確認を省く手段は無い"), setup.includes("確認を省く手段（環境変数・オプション・設定）は無い")], [true, true, true]);
+  }
+
   // 製品名の境界: BRW の差は scripts/brw-fresh.mjs にだけ置き、他の製品の存在を前提にした記述を持たない
   {
     const src = readFileSync(join(REPO_ROOT, "scripts", "brw-fresh.mjs"), "utf8");
