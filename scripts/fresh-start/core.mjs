@@ -71,9 +71,10 @@ const ABORT_TEXT = {
     reason: `プロファイルの必須項目が足りません: ${c.missing.join(", ")}`,
     next: [`宣言（プロファイル）に ${c.missing.join(", ")} を設定してください`],
   }),
-  "unknown-form": () => ({
+  // 導入の形を判定できないので、戦略の id を渡さず（空の id）、プロファイルの手順は両方の形の内容になる。戦略の id が分かっていても同じ
+  "unknown-form": (c) => ({
     reason: "この導入の形を判定できません（どの戦略にも合わないか、複数に合います）",
-    next: ["対応している導入の形（Claude プラグイン・git の clone）かを確かめ、手動で更新してください"],
+    next: [...manualSteps(c.profile, ""), "対応している導入の形（Claude プラグイン・git の clone）かを確かめ、手動で更新してください"],
   }),
   "unknown-current": (c) => ({
     reason: "現在の版を判定できません（導入の記録が読めない・形式が違う・コミットが無い）",

@@ -20,7 +20,7 @@ const good = (over = {}) => ({
   name: "試験製品",
   root: "/試験/導入先",
   entry: "scripts/launch.mjs",
-  manualUpdate: (id) => [`手動の更新（${id}）を行ってください`],
+  manualUpdate: (id) => [id ? `手動の更新（${id}）を行ってください` : "手動の更新を行ってください"],
   ...over,
 });
 
@@ -127,10 +127,16 @@ export const runFreshStartChecks = async (eq) => {
       const chosen = selectStrategy(strategies, root);
       return chosen ? null : formatAbort(buildAbort("unknown-form", { profile: p }));
     };
-    const expected = "[fresh-start] 中止: unknown-form\n理由: この導入の形を判定できません（どの戦略にも合わないか、複数に合います）\n次の手順:\n  - 対応している導入の形（Claude プラグイン・git の clone）かを確かめ、手動で更新してください\n";
+    const expected = "[fresh-start] 中止: unknown-form\n理由: この導入の形を判定できません（どの戦略にも合わないか、複数に合います）\n次の手順:\n  - 手動の更新を行ってください\n  - 対応している導入の形（Claude プラグイン・git の clone）かを確かめ、手動で更新してください\n";
     eq("fresh-start 一続き（合う戦略が無い）: 選択から固定の形の unknown-form の出力まで", chain([none], "/Z"), expected);
     eq("fresh-start 一続き（2 つ以上が合う）: 選択から固定の形の unknown-form の出力まで", chain([x, y], "/A"), expected);
     eq("fresh-start 一続き: 選ぶ過程と案内の組み立てで戦略の確認・更新を呼ばない", [x.calls, y.calls, none.calls], [0, 0, 0]);
+    // unknown-form は、戦略の id が分かっていても、手順は形不明（空の id）で求める（両方の形の手順を出すため）
+    const seen = [];
+    const pid = good({ manualUpdate: (id) => { seen.push(id); return [`手順 ${id || "両方"}`]; } });
+    buildAbort("unknown-form", { profile: pid, strategyId: "git" });
+    buildAbort("unknown-form", { profile: pid });
+    eq("fresh-start unknown-form: 戦略の id が分かっていても、手順は空の id（形不明）で求める", seen, ["", ""]);
   }
 
   // 未知の中止の語は作らない（設計どおりの 7 種だけ）
@@ -392,6 +398,8 @@ export const runFreshStartChecks = async (eq) => {
         profile.strategies = [];
         const out = await ensureFresh(profile, [], deps);
         eq("fresh-start 戦略なし: unknown-form で中止（確認 0 回）", [out.code, st.checks], ["unknown-form", 0]);
+        const manual = profile.manualUpdate("");
+        eq("fresh-start 戦略なし: unknown-form の次の手順に手動更新の手順（manualUpdate が返す内容）を含む", manual.length > 0 && manual.every((m) => out.next.includes(m)), true);
       }
     } finally {
       rmSync(base, { recursive: true, force: true });
