@@ -71,6 +71,7 @@ import { runFreshStartLockChecks } from "./fresh-start-lock.mjs";
 import { runFreshStartChecks } from "./fresh-start.mjs";
 import { runFreshStartStrategiesChecks } from "./fresh-start-strategies.mjs";
 import { runFreshStartBrwChecks } from "./fresh-start-brw.mjs";
+import { runFreshStartDistChecks } from "./fresh-start-dist.mjs";
 import { runResumeRecordChecks, runResumeRecordStrictChecks } from "./resume-record.mjs";
 import { runResumeListChecks } from "./resume-list.mjs";
 import { runUserPromptSubmitChecks } from "./user-prompt-submit.mjs";
@@ -753,6 +754,7 @@ await runFreshStartLockChecks(eq);
 await runFreshStartChecks(eq);
 await runFreshStartStrategiesChecks(eq);
 await runFreshStartBrwChecks(eq);
+await runFreshStartDistChecks(eq);
 
 // ---- 再開の記録の書き読み・再開の判定・セッションの関連付け（brw-pr-handoff 9.2） ----
 await runResumeRecordChecks(eq);
