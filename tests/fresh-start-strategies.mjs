@@ -1,8 +1,9 @@
 // 戦略の試験（scripts/fresh-start/strategy-git.mjs）。4.1 の範囲は matches と check（最新の判定）。
 // selftest.mjs から呼ばれる（runFreshStartStrategiesChecks）。単独でも実行できる: node tests/fresh-start-strategies.mjs
 // 通信なし（ローカルの一時の配布元）で確かめる。期限切れは、応答しない loopback の TCP 相手（外へは出ない）で確かめる。
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:net";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -561,6 +562,159 @@ export const runFreshStartStrategiesChecks = async (eq) => {
     } finally {
       f.cleanup();
     }
+  }
+
+  // ---- 4.3 追加（既存の試験に無い項目）----
+  {
+    // 状態 5b: 固定の clone で、切り替え（switch）が未コミットの変更の衝突で拒否される。HEAD は動かず、状態は unchanged
+    const f = createFixture();
+    try {
+      git(f.clone, ["checkout", "-q", "--detach", f.firstCommit]);
+      const x = commitFile(f.clone, "x.txt", "X\n");
+      writeFileSync(join(f.clone, "x.txt"), "local\n");
+      f.advanceOrigin("a.txt");
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const u = await s.update({ root: f.clone, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 状態 5b（切り替えが拒否）: HEAD は動かず、状態は unchanged、衝突の理由を示す", [u.ok, u.code, git(f.clone, ["rev-parse", "HEAD"]).out === x, u.state, u.detail.includes("overwritten")], [false, "failed", true, "unchanged", true]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // 状態 3（追加）: 未追跡ファイルは fast-forward の後も残る（更新は未追跡のファイルを消さない）
+    const f = createFixture();
+    try {
+      f.advanceOrigin();
+      writeFileSync(join(f.clone, "untracked.txt"), "u\n");
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const u = await s.update({ root: f.clone, plan: c.value.plan, deadline: deadlineIn() });
+      eq("git 状態 3（未追跡ファイル）: fast-forward の後も未追跡ファイルは残り、内容も変わらない", [u.ok, existsSync(join(f.clone, "untracked.txt")), existsSync(join(f.clone, "untracked.txt")) ? readFileSync(join(f.clone, "untracked.txt"), "utf8") : null], [true, true, "u\n"]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // 「更新前のまま」の条件（git status の出力）: 失敗の前後で git status が異なれば unchanged とせず changed-usable
+    const f = createFixture();
+    try {
+      writeFileSync(join(f.clone, "a.txt"), "local change\n");
+      f.advanceOrigin("a.txt");
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const wrap = async (opts) => {
+        if (opts.args.includes("merge")) {
+          writeFileSync(join(f.clone, "new.txt"), "n\n");
+          return { status: 1, stdout: "", stderr: "refused", timedOut: false, signal: null, error: null, exited: true };
+        }
+        return runBounded(opts);
+      };
+      const u = await makeGitStrategy(wrap).update({ root: f.clone, plan: c.value.plan, deadline: deadlineIn(), entry: "a.txt" });
+      eq("git 「更新前のまま」の条件（git status が異なる）: unchanged とせず changed-usable", [u.ok, u.state], [false, "changed-usable"]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // 「更新前のまま」の条件（追跡ファイルの内容・差分のハッシュ）: 内容が変わったら unchanged とせず changed-usable
+    const f = createFixture();
+    try {
+      writeFileSync(join(f.clone, "a.txt"), "X1\n");
+      f.advanceOrigin("a.txt");
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const wrap = async (opts) => {
+        if (opts.args.includes("merge")) {
+          writeFileSync(join(f.clone, "a.txt"), "X2\n");
+          return { status: 1, stdout: "", stderr: "refused", timedOut: false, signal: null, error: null, exited: true };
+        }
+        return runBounded(opts);
+      };
+      const u = await makeGitStrategy(wrap).update({ root: f.clone, plan: c.value.plan, deadline: deadlineIn(), entry: "a.txt" });
+      eq("git 「更新前のまま」の条件（差分の内容が異なる）: unchanged とせず changed-usable", [u.ok, u.state], [false, "changed-usable"]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // 更新の期限: 開始前に期限が過ぎていれば、何も変更せず interrupted・unknown
+    const f = createFixture();
+    try {
+      f.advanceOrigin();
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const head0 = git(f.clone, ["rev-parse", "HEAD"]).out;
+      const u = await s.update({ root: f.clone, plan: c.value.plan, deadline: Date.now() - 1 });
+      eq("git 更新（期限切れ・開始前）: 何も変更せず interrupted: true・state は unknown", [u.ok, u.interrupted, u.state, git(f.clone, ["rev-parse", "HEAD"]).out === head0], [false, true, "unknown", true]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // 更新の期限: 更新の git の呼び出しは、すべて同じ絶対時刻の期限を使う（戦略が期限を正しく渡す）
+    const f = createFixture();
+    try {
+      f.advanceOrigin();
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const dl = deadlineIn();
+      const seen = [];
+      const rec = async (opts) => { seen.push(opts.deadline); return runBounded(opts); };
+      const u = await makeGitStrategy(rec).update({ root: f.clone, plan: c.value.plan, deadline: dl });
+      eq("git 更新の期限: 全ての git の呼び出しが同じ絶対時刻の期限を使う", [u.ok, seen.length > 0 && seen.every((d) => d === dl)], [true, true]);
+    } finally {
+      f.cleanup();
+    }
+  }
+
+  {
+    // 切り替え後の失敗の案内: 現在（切り替え先）と元（切り替え前）のブランチ・HEAD を取り違えず示す（両者が異なる fixture）
+    const f = createFixture();
+    try {
+      f.advanceOrigin("b.txt");
+      git(f.clone, ["fetch", "-q", "origin"]);
+      git(f.clone, ["checkout", "-q", "--detach", f.firstCommit]);
+      git(f.clone, ["branch", "-f", "main", "refs/remotes/origin/main"]);
+      const A1 = git(f.clone, ["rev-parse", "refs/heads/main"]).out;
+      f.advanceOrigin("a.txt");
+      writeFileSync(join(f.clone, "a.txt"), "local\n");
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const u = await s.update({ root: f.clone, plan: c.value.plan, deadline: deadlineIn(), entry: "nope.mjs" });
+      const want = `現在のブランチ: main、HEAD: ${A1}。元のブランチ: （分離した HEAD）、元の HEAD: ${f.firstCommit}`;
+      eq("git 切り替え後の失敗の案内: 現在と元の値が異なる fixture（前提確認）", A1 !== f.firstCommit, true);
+      eq("git 切り替え後の失敗の案内: 現在（切り替え先）と元（切り替え前）の値を取り違えず示す", [u.ok, u.detail.includes(want), u.next.includes(`復旧: git -C ${f.clone} switch --detach ${f.firstCommit}`)], [false, true, true]);
+    } finally {
+      f.cleanup();
+    }
+  }
+  {
+    // 更新の最中に git が応答しない（merge で止まる）: 期限内に interrupted・unknown で返り、孫（sleep）が残らず、HEAD・参照・作業ツリーは変わらない
+    const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+    const wrapDir = mkdtempSync(join(tmpdir(), "brw-fs-wrap-"));
+    const oldPath = process.env.PATH;
+    const f = createFixture();
+    try {
+      f.advanceOrigin();
+      const c = await s.check({ root: f.clone, deadline: deadlineIn() });
+      const before = snapshotState(f.clone);
+      writeFileSync(join(wrapDir, "git"), `#!/bin/sh\nfor a in "$@"; do\n  case "$a" in merge|switch) exec sleep 31.25 ;; esac\ndone\nexec '${realGit}' "$@"\n`);
+      chmodSync(join(wrapDir, "git"), 0o755);
+      process.env.PATH = `${wrapDir}:${oldPath}`;
+      const t0 = Date.now();
+      const u = await s.update({ root: f.clone, plan: c.value.plan, deadline: Date.now() + 2000, entry: "nope.mjs" });
+      const elapsed = Date.now() - t0;
+      process.env.PATH = oldPath;
+      const after = snapshotState(f.clone);
+      const sleepLeft = await (async () => {
+        for (let i = 0; i < 20; i++) {
+          if (!spawnSync("ps", ["-eo", "args="], { encoding: "utf8" }).stdout.split("\n").some((l) => l.trim() === "sleep 31.25")) return false;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        return true;
+      })();
+      eq("git 更新の最中に応答しない: 期限内に interrupted・unknown で返り、HEAD・参照・作業ツリーは変わらない", [u.ok, u.interrupted, u.state, elapsed >= 1500 && elapsed <= 2000 + SLACK_MS, JSON.stringify(after) === JSON.stringify(before)], [false, true, "unknown", true, true]);
+      eq("git 更新の最中に応答しない: 孫（sleep）が残らない", sleepLeft, false);
+    } finally {
+      process.env.PATH = oldPath;
+      f.cleanup();
+      rmSync(wrapDir, { recursive: true, force: true });
+    }
+    eq("git 更新の最中に応答しない: 一時のラッパーを後片付けする", existsSync(wrapDir), false);
   }
 
   // 共通の期限: 複数の git の呼び出しは、絶対時刻の期限を共有する（合計が上限を超えない）
