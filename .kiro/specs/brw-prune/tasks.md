@@ -95,7 +95,7 @@
   - _Depends: 2.2_
   - _Requirements: 4.1, 4.7_
 
-- [ ] 3.6 (P) 評価ケースからプレビューの案内を外す
+- [x] 3.6 (P) 評価ケースからプレビューの案内を外す
   - `evals/pushes-and-shares-preview-url/` の 8 ファイル一式を削除する（完了の判定: ディレクトリが存在しない）
   - `evals/_fixture/setup-repo.sh` の `preview` ブロックを削除し、直前の項目の末尾のカンマを直す。`evals/registers-config-on-setup/graders/01-check.md` の「プレビュー」の文言を削除する（完了の判定: フィクスチャの JSON が正しく、採点基準にプレビューの語が無い）
   - _Boundary: C9 評価_
