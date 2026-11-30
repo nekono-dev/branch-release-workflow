@@ -136,7 +136,7 @@
   - _Depends: 2.1_
   - _Requirements: 4.6, 7.3_
 
-- [ ] 4.6 文書の変更に合わせて、文書を検査する試験を直す
+- [x] 4.6 文書の変更に合わせて、文書を検査する試験を直す
   - `tests/instructions.mjs` の 202 行（Ruleset が与える保証の文の試験）と 497 行（「## 4. Ruleset とフックを導入する」の見出しの置換）を、削除後の文書に合わせる（完了の判定: `tests/instructions.mjs` が通る）
   - _Boundary: C7 試験_
   - _Depends: 4.2, 4.4_
