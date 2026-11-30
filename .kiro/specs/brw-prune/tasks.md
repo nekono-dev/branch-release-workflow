@@ -157,27 +157,27 @@
   - _Depends: 2.2, 2.3, 3.1_
   - _Requirements: 1.1, 1.3, 1.4, 1.5, 2.2, 2.3, 3.2, 3.3, 3.4, 5.3, 5.4_
 
-- [ ] 5.3 削除の識別子と参照の解決を確かめる
+- [x] 5.3 削除の識別子と参照の解決を確かめる
   - 追跡ファイル（`.kiro/specs/` を除く）で、削除した識別子（`providers/`・`deploy/`・`ruleset-`・`cloudflare`・`wrangler`・`gen-workflow`・`render-wrangler`・`wrangler-config`・`brw url`・`--ruleset`・`BRW_SETUP_GH_TOKEN`・`BRW_WORK_GH_TOKEN`）を検索し、残るのは使い方の誤りの試験行だけであることを確かめる。`previewTidy`・`.kiro/steering/`・`.kiro/steering/roadmap.md` は対象外（完了の判定: 検索結果が要件 7.2 の例外と一致する）
   - 残るモジュールが削除済みのパスを import しないことを、`tests/selftest.mjs` の読み込みで確かめる（完了の判定: 読み込みが失敗しない）
   - _Boundary: C7 試験_
   - _Depends: 3.5, 3.6, 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 2.5, 3.3, 3.4, 5.2_
   - _Requirements: 4.7, 7.2_
 
-- [ ] 5.4 プラグインの検証と評価を行う
+- [x] 5.4 プラグインの検証と評価を行う
   - `claude plugin validate .` を通す（完了の判定: 終了コード 0）
   - `claude plugin eval .` を実行できる環境では、残る評価ケースの結果を確認する。実行できない場合は完了報告に記す（完了の判定: 結果が確認できるか、未実施の理由が記録される）
   - _Boundary: C10 資料・メタデータ_
   - _Depends: 3.6, 4.5_
   - _Requirements: 7.3, 7.4_
 
-- [ ] 5.5 最終の自己テストで、残る振る舞いを確かめる
+- [x] 5.5 最終の自己テストで、残る振る舞いを確かめる
   - `node tests/selftest.mjs` を終了コード 0 で通す。拒否・作成・公開・片付け・再開・導入の試験が残り、通ることを確かめる（完了の判定: 終了コード 0 と、1.1 の一覧の各振る舞いの試験が通った記録）
   - _Depends: 5.1, 5.2, 5.3, 5.4_
   - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 7.1, 7.5_
 
 - [ ] 6. 完了時の最終作業（steering の同期）
-- [ ] 6.1 steering を削除後の機能に合わせる
+- [x] 6.1 steering を削除後の機能に合わせる
   - `.kiro/steering/product.md`・`tech.md`・`structure.md` から、プレビュー・配備・Ruleset の機能の説明と、削除した手順（検証の手順の `claude plugin` などは残す）を取り除き、残る機能に合わせる。`roadmap.md` は対象外（完了の判定: 3 ファイルにプレビュー・配備・Ruleset の機能の記述が無く、残る機能の説明と一致する）
   - _Depends: 5.5_
   - _Requirements: 7.2_
@@ -190,3 +190,4 @@
 - 3.1 の後、`node tests/selftest.mjs` は `tests/setup-cli.mjs` の旧形式の Ruleset 試験（`choiceJson` の ENOENT）で中断する。3.3 の後でないと全体は最後まで走らない。
 - 2.5 の「`BRW_` の変数を gh の子へ渡さない」規則で、偽 gh の設定先 `BRW_GH_SHIM_CONFIG`・`BRW_GH_SHIM_LOG` が届かなくなった（設計が見落とした）。利用者の承認のもと、試験側の名前を `GHSHIM_CONFIG`・`GHSHIM_LOG` に替えた（tests/support/gh-shim.mjs と integration-publish・integration-base-pr・integration-enforcement・integration-resume。3.4 に含める）。この修正後、`node tests/selftest.mjs` は終了コード 0（3500 件成功）。
 - 4.2 で SKILL.md の章番号が詰まった（旧 3→2、4→3、5→4）。`tests/instructions.mjs`（instructions/18.6・8.3・9.5 の 3 件が見出しと「4 章」を直書き）と `references/setup.md`（86・96 行の「4 章」）が古い参照になる。前者は 4.6、後者は 4.4 で合わせる。
+- 最終確認: `node tests/selftest.mjs` は終了コード 0（3531 件成功、失敗 0）。`claude plugin validate .` は通過。`claude plugin eval .` は、評価ケースごとに本物の Claude を起動して利用者の認証で実行し、課金とツール権限の付与を伴うため、許可なしには実行しなかった（未実施）。削除した識別子の検索は、使い方の誤りの試験の行（tests/setup-cli.mjs・tests/prune-cli.mjs）だけが残る。
