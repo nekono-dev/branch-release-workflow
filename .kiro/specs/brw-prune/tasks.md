@@ -102,7 +102,7 @@
   - _Requirements: 4.2, 4.3_
 
 - [ ] 4. 周辺モジュール・資料・宣言例・メタデータを削除する
-- [ ] 4.1 周辺モジュールのファイルを削除する
+- [x] 4.1 周辺モジュールのファイルを削除する
   - `scripts/providers/`（4 ファイル）・`scripts/deploy/cloudflare-workers.mjs`・`scripts/ruleset-apply.mjs`・`scripts/ruleset-choice.mjs`・`scripts/ruleset-inspect.mjs`・`scripts/ruleset-preflight.mjs`・`references/cloudflare-previews.md` を削除する（完了の判定: これらが存在せず、`tests/selftest.mjs` が読み込める）
   - _Boundary: C6 周辺モジュール_
   - _Depends: 3.1, 3.2, 3.3_
