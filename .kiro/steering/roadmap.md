@@ -68,18 +68,19 @@ BRW はコード量（`scripts/` 約 1.4 万行、`tests/`・`evals/` 約 3 万�
 ### 共通の制約
 - 手順書と指示文は英語で書き、利用者に見せる出力は日本語にする。`.kiro/` 配下の仕様書は日本語のまま。
 - 保護ブランチ（`main`）には直接 commit・push せず、作業ブランチ → PR で入れる。
+- `brw-core-slim` の完了から `brw-entry-unify` の完了までの間は、手順書（`SKILL.md`・`references/`）が削除済みのコマンドを案内する暫定の状態になる（`brw-core-slim` は手順書を直さないため）。この間は新しい手順書が出るまで、`brw-core-slim` の完了と `brw-entry-unify` の実装を同じリリースにまとめる。
 - 各仕様の完了時点で、核の振る舞い（保護ブランチへの直接の commit・push の拒否、作成、公開、片付け）が動き続けること。途中の状態で壊れたまま残さない。
 
 ### 境界の考え方
 - **Why this split**: 削除（独立した周辺機能）→ 核の再構成（判定器・コマンド・案内文）→ 文書と入口の統一 → 検証の作り直し、の順なら、各段階が前の結果だけを前提にでき、一度に全体を触らずに済む。
-- **Shared seams to watch**: 削除でコマンドの表面が変わるため、`brw-core-slim` と衝突しないよう、`brw-prune` は周辺機能の削除に限り、核のコマンドには触れない。`brw-core-slim` が決める「コマンドの一覧と案内文の形」を、`brw-entry-unify`（手順書）と `brw-test-rebuild`（検証）が参照する。
+- **Shared seams to watch**: 削除でコマンドの表面が変わるため、`brw-core-slim` と衝突しないよう、`brw-prune` は周辺機能の削除に限る。核のコマンドは、プレビュー・配備・Ruleset に由来する行・分岐の切り離しだけを行い、それ以外には触れない。`brw-core-slim` が決める「コマンドの一覧と案内文の形」を、`brw-entry-unify`（手順書）と `brw-test-rebuild`（検証）が参照する。
 
 ## Specs (dependency order)
 - [x] brw-fresh-start -- create / resume の前に BRW の最新化を確認し、失敗時は中止する。最新化の確認は、他の製品でも使える汎用の仕組みとして作る。Dependencies: brw-branch-gate
 - [x] brw-prune -- プレビュー・配備（Cloudflare 等）・ruleset 関連の機能と、その試験・評価・資料を削除する。核のコマンドには触れない。Dependencies: none
 - [x] brw-core-slim -- 判定器を 1 つにそろえ（フックと `guard` が同じ判定を呼ぶ）、コマンドの数と引数を減らし、拒否・案内の出力を「そのまま実行できる 1 コマンド」の形にそろえる。周辺の補助手順（`resume-record`・`carry`・`tidy`・`work-remainder`）は核に必要なものだけ残す。出力は日本語。Dependencies: brw-prune
-- [x] brw-entry-unify -- `SKILL.md`・`AGENTS.md`・`references/`・フック／CLI の指示文を英語の手順に書き直して重複を削り、Claude と Codex で同じ内容を共有する。入口（skill の入れ方）の違いだけを残す。旧版からの移行手順を 1 か所に書く。Dependencies: brw-core-slim
-- [x] brw-test-rebuild -- 守る振る舞い（拒否・作成・公開・片付け）を検証する少数のテストと評価ケースに作り直し、旧テストを置き換える。Dependencies: brw-core-slim, brw-entry-unify
+- [x] brw-entry-unify -- `SKILL.md`・`references/`・導入手順（導入先の `AGENTS.md` に入れる 1 行の案内を含む）・フック／CLI の指示文を英語の手順に書き直して重複を削り（本リポジトリの `AGENTS.md` は追跡対象外なので対象にしない）、Claude と Codex で同じ内容を共有する。入口（skill の入れ方）の違いだけを残す。旧版からの移行手順を 1 か所に書く。Dependencies: brw-core-slim
+- [x] brw-test-rebuild -- 守る振る舞い（拒否・作成・公開・片付け）を検証する少数のテストと評価ケースに作り直し、旧テストを置き換える。Dependencies: brw-core-slim, brw-entry-unify, brw-fresh-start（完了済み）
 
 ## Deferred
 - brw-install-flow -- BRW の導入・更新（`brw setup` と、プラグイン自体の更新の後の案内）で導入先が変わるとき、作業ブランチ → 分岐元への PR で入れる流れ。機能を足す仕様なので、簡略化の後に要否を判断する（利用者の決定）。仕様はまだ作っていない。

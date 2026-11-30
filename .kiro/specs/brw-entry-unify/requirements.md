@@ -149,6 +149,7 @@ BRW（branch-release-workflow）の手順書と指示文は、`SKILL.md`（現�
 6. The 手順書の検査 shall 英語の手順書に日本語が含まれると失敗する（Requirement 2.4 の例外を除く）。
 7. The 手順書の検査 shall 入口固有の語（Requirement 3.3）が `SKILL.md` に現れると失敗する。
 8. The 手順書の検査 shall `tests/selftest.mjs` から実行され、旧い文の一致を確かめる試験（`tests/instructions.mjs`）を置き換える。
+9. The 手順書の検査 shall `tests/body-docs.mjs` の検査を `tests/docs-rules.mjs` へ統合し、`tests/selftest.mjs` の呼び出しとファイルを削除する。
 
 ### Requirement 10: 非回帰と範囲
 

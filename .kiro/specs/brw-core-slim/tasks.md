@@ -94,6 +94,7 @@
 
 - [ ] 4.6 フックと guard の同値性を試験する
   - 同じ操作と同じ宣言について、フックの応答と guard の出力の verdict・code・理由・案内（結論・コマンド・補足）と終了コードが一致することを試験する。code と終了コードだけの比較では完了としない（完了の判定: 試験が通る）
+  - 試験は最小限にとどめ、全体の再整理は `brw-test-rebuild` が行う
   - _Boundary: C1 判定器_
   - _Depends: 4.2, 4.3_
   - _Requirements: 2.2, 2.7_
@@ -128,7 +129,7 @@
 
 - [ ] 6. 宣言の認識と旧パスの扱い
 - [ ] 6.1 認識する項目を絞り、旧い項目を検出する
-  - `protectedBranches`・`baseBranch`・`workBranches`・`namePattern`・`autoApprove`・`cleanup`・`language` だけを認識する。`preview`・`deploy`・Ruleset の項目は認識しない（完了の判定: 旧い項目を含む宣言で、その項目名が `check` に 1 行で出る）
+  - `protectedBranches`・`baseBranch`・`baseBranches`・`workBranches`・`namePattern`・`maxNameLength`・`autoApprove`・`afterPublish.cleanup`・`pullRequest.language` だけを認識する（認識する項目の持ち主はこの仕様。要件 5.3 の一覧と同じ）。`preview`・`deploy`・Ruleset の項目は認識しない（完了の判定: 旧い項目を含む宣言で、その項目名が `check` に 1 行で出る）
   - 認識しない項目があっても宣言を不正にしない。値が不正な項目は判定を行わず、不正を 1 行で示す（完了の判定: 不正な `cleanup` の値で判定が止まり、理由が 1 行で出る）
   - _Boundary: C9 宣言_
   - _Requirements: 5.1, 5.2, 5.3, 5.4_
@@ -155,6 +156,7 @@
 - [ ] 8.1 計画の保存と、照合項目の作成
   - `pr --dry-run` で計画を作り、作業状態ファイルの `plans` に保存する。照合項目（workId・branch・headSha・pushUrl・pushBranch・repoId・base・targetClass・title・bodySha256）から計画 ID を作る。createdAt は照合しない（完了の判定: 同じ内容の計画は同じ ID になり、createdAt だけが違う計画は一致する）
   - remote への書き込みは行わない（完了の判定: dry-run の前後で remote の ref が変わらない）
+  - 試験は最小限にとどめ、全体の再整理は `brw-test-rebuild` が行う
   - _Boundary: C7 公開・片付け_
   - _Depends: 5.4_
   - _Requirements: 1.5, 3.3, 4.3_
@@ -203,7 +205,7 @@
 
 - [ ] 9. 補助手順を残す範囲に絞る
 - [ ] 9.1 残す補助手順の動作を確認する
-  - `resume-record`・`tidy`・`work-remainder`・`cleanup`・`carry` だけを残し、ほかの補助手順の参照を外す（完了の判定: 残す 5 件以外の補助手順が呼ばれない）
+  - `resume-record`・`tidy`・`work-remainder`・`carry` と、`cleanup` だけを残し、ほかの補助手順の参照を外す。`cleanup` は内部モジュール `cleanup.mjs` として残し、宣言の `afterPublish.cleanup` の項目とともに使う（公開コマンド `brw cleanup` は持たない）（完了の判定: 残す 5 件以外の補助手順が呼ばれない。`brw cleanup` が一覧に無い）
   - 作業内外の変更を含む状態で公開し、作業外の変更が別コミットになり、PR の差分に混ざらないことを確認する（完了の判定: PR の差分に作業外の変更が無い）
   - _Boundary: C8 補助手順_
   - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6_
@@ -215,7 +217,8 @@
 
 - [ ] 10. 旧い形の試験を整理する
 - [ ] 10.1 削除したコマンドを呼ぶ試験を置き換えるか記録し、残りの試験の成功を確かめる
-  - 削除した `merge`・`hook`・`pr-template`・`publish`・`pause`・`setup --migrate` と `sync-base-branch` 5.2 を呼ぶ試験を、新しい形の試験に置き換えるか記録する（完了の判定: 試験の一覧で、旧い形の試験が残らないか記録されている）
+  - 削除した `merge`・`hook`・`pr-template`・`publish`・`pause`・`setup --migrate` を呼ぶ試験と、`tests/agent-hooks.mjs` の「`brw guard` は取り込み・fetch を判定せず常に通す」の試験を、新しい形の試験に置き換えるか記録する（完了の判定: 試験の一覧で、旧い形の試験が残らないか記録されている）
+  - 記録して除外した旧形式の試験は、selftest から外す（または新しい形に置き換える）。完了時点で selftest は終了コード 0 にする
   - 記録した試験（置き換えか記録の対象）を除く、残りのすべての試験（`node tests/selftest.mjs` を含む）が成功する（完了の判定: 未除外の試験の失敗が 0 件。失敗の記録は調査用であり、完了の条件を満たすためには使わない）
   - _Requirements: 7.2_
 
@@ -232,13 +235,14 @@
   - _Requirements: 7.3_
 
 - [ ] 11.3 手順書の文章を完了の条件にしない
-  - `SKILL.md`・`AGENTS.md`・`references/` の文章の直しは本仕様の完了条件に含めず、`brw-entry-unify` に残す。更新手順は `brw-entry-unify` が 1 か所に書く。本仕様はその参照だけを残す（完了の判定: 本仕様の完了の記録に手順書の文章と移行の手順の項目が無い）
+  - `SKILL.md`・`AGENTS.md`・`references/` の文章の直しは本仕様の完了条件に含めず、`brw-entry-unify` に残す。更新手順は `brw-entry-unify` が 1 か所に書く。本仕様はその参照だけを残す。`SKILL.md`・`references/` は本仕様では意図的に更新しない。`brw-core-slim` の完了から `brw-entry-unify` の完了までは、手順書が削除済みのコマンドを案内する過渡の状態になる（roadmap「共通の制約」）。この間は `brw-core-slim` の完了と `brw-entry-unify` の実装を同じリリースにまとめる（完了の判定: 本仕様の完了の記録に手順書の文章と移行の手順の項目が無い。過渡の状態が記録されている）
   - _Requirements: 5.5, 7.5_
 
 - [ ] 12. 未確認の修正を実装時に確かめる
 - [ ] 12.1 `EnterWorktree` の判定を、既存の `judgeEnterWorktree` の許可と照合する
   - 次の 4 入力と期待する判定を試験する（完了の判定: 4 件すべてが期待どおり）。新規の作成は deny。配置先の中で開発ブランチとして検証できた既存 worktree への移動は allow。配置先の外への移動は deny。検証できない移動（ブランチが不明、宣言に無いブランチ）は deny で、`brw check` を示す
   - 既存の `judgeEnterWorktree` の許可と食い違う入力が無いことを比べる
+  - 試験は最小限にとどめ、全体の再整理は `brw-test-rebuild` が行う
   - _Depends: 3.3_
   - _Requirements: 1.4, 7.1_
 

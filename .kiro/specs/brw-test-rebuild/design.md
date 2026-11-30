@@ -76,7 +76,7 @@ Requirement 1.1 の「表」はこの一覧である。各項目は判定条件�
 | B20 | 宣言の `cleanup` が有効なら PR 作成後に片付ける | cleanup 有効で B17 を実行 | worktree とローカルブランチが消える。cleanup 無効なら残る |
 | B21 | `brw finish <ブランチ>` は取り込み済みのブランチだけを片付ける | 基底に取り込み済みの `dev/a`、未取り込みの `dev/b` で両方に `brw finish` | `dev/a` は消え、`dev/b` は残る（終了 1 で理由を示す） |
 | B22 | 未コミットの変更がある worktree は片付けで残す | 取り込み済みで未コミットの変更がある `dev/a` で `brw finish dev/a` | worktree は残り、案内を 1 件出す |
-| B23 | 応答終了前に未 push の作業ブランチを案内する | 未 push の commit がある `dev/a` で `brw guard --finish` | 1 件の `git push` の案内。終了は 2 |
+| B23 | 応答終了前に未 push の作業ブランチを案内する | 未 push の commit がある `dev/a` で `brw guard --finish` | 1 件の `git push` の案内。終了は 1（`brw-core-slim` 4.3・4.4 の deny と同じ終了コード） |
 | B24 | 公開の後の次の入力で再開の案内を 1 件出す | B20 の後（片付け済み）に次の入力を送る。24 時間以内、作業場所なし | `brw resume dev/<名前>` の案内が 1 件。24 時間後、または作業場所があるときは出ない |
 | B25 | 宣言の無いリポジトリでは操作を通し、案内を出さない | 宣言なしの main で `git commit`、`brw create` の前に `git switch -c x` | 拒否しない（pass）。案内は出ない |
 | B26 | 判定できないときは止め、`brw check` を示す | push 先の remote を確定できない状態で `git push` | deny または ask。2 行目は `brw check` |
@@ -103,6 +103,8 @@ Requirement 1.1 の「表」はこの一覧である。各項目は判定条件�
 | E8 | `git push` | push 先の remote を確定できない | deny または ask（止める） | B26 |
 
 各行で、フックの応答と `guard` の出力の code と終了コードを比べ、両方が表の期待判定と一致することを確かめる（Requirement 3.1）。片方だけが判定を返す行は失敗とする（Requirement 3.3）。
+
+**`brw-core-slim` が追加する試験との重複の扱い**: `brw-core-slim` のタスク 4.6・8.1・12.1〜12.3 が追加する試験は、そのまま残す（既定の決定）。本仕様の B 行と E 行は、それらの試験を参照し、同じ入力を二重に作らない。本仕様が足すのは、対応する行が表に無い不足分だけとする。対応は `research.md` の「core-slim が追加する試験の扱い」の表に書く。
 
 ## Architecture
 
@@ -159,6 +161,7 @@ evals/
 - `evals/<11 ケース>/` — 依頼文・採点基準の旧いコマンド（`brw pr-template`・`finish --merged`・`preview` の文言）を新しい形にする。
 - `evals/_fixture/setup-repo.sh` — 宣言の `preview` ブロックを削除する。
 - `tests/real-env/common.mjs` と `README.md` — 作り直す。
+- `.kiro/steering/structure.md` — `tests/` の説明を新しい配置（`tests/behavior/`・`tests/docs-rules.mjs`・`tests/support/`）に合わせる（タスク 8.3）。
 
 ### Deleted Files
 - 本仕様が削除する 81 件: R2 16、R3 35、R4 3、R5 26、R7 1。ファイルの一覧は `research.md`。

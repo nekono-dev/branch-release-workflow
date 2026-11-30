@@ -122,6 +122,7 @@ references/
 .claude-plugin/marketplace.json # 変更: description の語を残る機能に合わせる
 tests/docs-rules.mjs           # 新規: 手順書の検査（C6）
 tests/instructions.mjs         # 削除: 旧い文の一致の試験（C6。退役）
+tests/body-docs.mjs            # 削除: 検査を tests/docs-rules.mjs へ統合（C6）
 tests/selftest.mjs             # 変更: docs-rules を呼び、instructions を外す
 .kiro/steering/product.md      # 変更: 残る機能に合わせる（C7）
 .kiro/steering/tech.md         # 変更: 同上。hook・guard の記述を core-slim の後の形に合わせる（C7）
@@ -189,6 +190,7 @@ tests/selftest.mjs             # 変更: docs-rules を呼び、instructions を
 | 8.5 | C4 の対応表の終了コードの説明（`brw-core-slim` 4.7 と一致） |
 | 8.6 | C6 の禁止語の検査（移行資料以外に削除語が無い） |
 | 9.1–9.8 | C6（`tests/docs-rules.mjs`） |
+| 9.9 | C6（`tests/body-docs.mjs` の検査を統合） |
 | 10.1 | `scripts/` の差分が無いことを完了の判定に含める |
 | 10.2 | 既存の守る振る舞いの試験（`tests/selftest.mjs` の残る試験）が変更なしで通ることを完了の判定に含める |
 | 10.3 | C7（steering の同期） |
@@ -203,7 +205,7 @@ tests/selftest.mjs             # 変更: docs-rules を呼び、instructions を
 | C3 参照資料 `config.md`・`recovery.md` | 文書 | 宣言の項目、中止の語と復旧 | 6.4, 7.1, 7.3 | `brw-fresh-start`（語の定義） | Document |
 | C4 移行資料 `migration.md` | 文書 | 旧版の更新、削除語の対応、導入済み Ruleset の外し方 | 8.1–8.6 | `brw-core-slim`・`brw-prune`（削除の表） | Document |
 | C5 説明文 `README.md`・`plugin.json`・`marketplace.json` | 文書 | 入口の説明と短い説明文（日本語） | 2.5, 10.4 | C1（リンク） | Document |
-| C6 検査 `tests/docs-rules.mjs` | 検査 | 手順書の規則（重複・語・行数・言語・リンク・コマンド・中止の語） | 1.4, 2.4, 3.3, 3.4, 4.2, 4.4, 6.4, 7.4, 8.6, 9.1–9.8 | 手順書の集合（P0）、`scripts/fresh-start/`（中止の語の定義、読み取りのみ） | Service |
+| C6 検査 `tests/docs-rules.mjs` | 検査 | 手順書の規則（重複・語・行数・言語・リンク・コマンド・中止の語） | 1.4, 2.4, 3.3, 3.4, 4.2, 4.4, 6.4, 7.4, 8.6, 9.1–9.9 | 手順書の集合（P0）、`scripts/fresh-start/`（中止の語の定義、読み取りのみ） | Service |
 | C7 steering 同期 | 文書 | 残る機能に合わせた 3 ファイルの説明 | 10.3 | C1 の対応表（P1） | Document |
 
 ### C1 共有本体 `SKILL.md`
@@ -252,7 +254,7 @@ tests/selftest.mjs             # 変更: docs-rules を呼び、instructions を
 
 ### C3 参照資料 `config.md`・`recovery.md`
 
-- `config.md`: 宣言の項目を、英語の表（項目、型、既定値、意味）で書く。対象は `workBranches`・`protectedBranches`・`baseBranch`・`baseBranches`・`namePattern`・`maxNameLength`・`autoApprove`・`afterPublish.cleanup`・`pullRequest.language`。`preview`・`deploy` は書かない（Requirement 6.4）。確認の省略の規則は、`SKILL.md` の `sync-base` と `commit-boundary` を参照し、写さない。
+- `config.md`: 宣言の項目を、英語の表（項目、型、既定値、意味）で書く。対象の項目は `brw-core-slim` の要件 5.3 の一覧を参照し（その一覧の持ち主は `brw-core-slim`。ここには写さない）、`preview`・`deploy` は書かない（Requirement 6.4）。確認の省略の規則は、`SKILL.md` の `sync-base` と `commit-boundary` を参照し、写さない。
 - `recovery.md`: 次の節を持つ。
   - `stop-words`: `brw-fresh-start` の中止の語 7 件（`invalid-profile`・`unknown-form`・`unknown-current`・`unknown-latest`・`update-failed`・`update-not-effective`・`restart-unavailable`）の表。列は「語」「意味」「次の手順」。次の手順は、入口資料の「更新」の節へのリンクか、再実行、通信の確認のどれか。語の一覧は `scripts/fresh-start/` の定義と一致させる（検査で確かめる）。
   - `restore`: 復旧（特定の作業の push・PR を止める記録、宣言の確認省略を止める方法、フックを外す方法）。Ruleset の外し方は `migration.md` へのリンク。
@@ -304,8 +306,8 @@ tests/selftest.mjs             # 変更: docs-rules を呼び、instructions を
 
 | Field | Detail |
 |-------|--------|
-| Intent | 手順書の規則が 1 か所にあり、削除された語・古いコマンド・行数・言語が守られていることを確かめる |
-| Requirements | 1.4, 2.4, 3.3, 3.4, 4.2, 4.4, 6.4, 7.4, 8.6, 9.1–9.8 |
+| Intent | 手順書の規則が 1 か所にあり、削除された語・古いコマンド・行数・言語が守られていることを確かめる。`tests/body-docs.mjs` の検査もここへ統合する（Requirement 9.9） |
+| Requirements | 1.4, 2.4, 3.3, 3.4, 4.2, 4.4, 6.4, 7.4, 8.6, 9.1–9.9 |
 
 **Interface（関数の契約）**
 
@@ -391,7 +393,7 @@ Failure { code: string, file: string, line: number | null, detail: string }
 - **D3（`tests/instructions.mjs` の退役）**: 旧い文の一致の試験を、規則の検査（`tests/docs-rules.mjs`）に替える。文の意味の確認は、評価ケース（`brw-test-rebuild`）に移る。推奨: 退役し、評価ケースで補う。
 - **D4（行数の上限）**: `SKILL.md` は 120 行・10 KB 以内とする。根拠は、`SKILL.md` がスキルの起動のたびに全文読まれること。現在は 242 行・約 42 KB。推奨: 承認。
 - **D5（`resume --all`）**: `brw-core-slim` の表に `resume --all` が無いため、手順書には載せない（引数なしの一覧だけを書く）。推奨: `brw-core-slim` で残すなら、その時点で追記する。
-- **D6（`cleanup` の扱い）**: `brw-core-slim` の要件 6.4 は「片付け（`cleanup`）を残す」と書くが、同じ仕様の 9 件の一覧と `brw-prune` は `brw cleanup` を削除する。本設計は、利用者向けの `cleanup` を置かず、片付けは `finish` と `pr` が行うものとする。推奨: `brw-core-slim` の要件 6.4 の文言を、内部の片付けとして直す。
+- **D6（`cleanup` の扱い）**: `brw-core-slim` の要件 6.4 は「片付け（`cleanup`）を残す」と書くが、同じ仕様の 9 件の一覧と `brw-prune` は `brw cleanup` を削除する。本設計は、利用者向けの `cleanup` を置かず、片付けは `finish` と `pr` が行うものとする。推奨: `brw-core-slim` の要件 6.4 の文言を、内部の片付けとして直す。（解決済み: `brw-core-slim` の要件 6.4 と tasks 9.1 を、`cleanup.mjs` を内部モジュールとして宣言の `afterPublish.cleanup` とともに残す形に直した。公開コマンド `brw cleanup` は持たない。この競合は解消した。）
 - **D7（`setup --migrate` の削除）**: `brw-core-slim` の決定 U2 は `setup --migrate` を削除するが、`brw-prune` の設計は「残し、読み捨ての項目は写す」としている。本設計は U2 に従う。`brw-prune` は未実装のため、実装の前に `brw-prune` の設計を直す必要がある。推奨: U2 に従い、`brw-prune` の設計を直す。
 - **D8（`scripts/fresh-start/README.md` の重複）**: モジュールの開発者向けの表が、`recovery.md` の中止の語の表と重複する。`scripts/` を変えない方針のため、残す。検査は両者の語の一致を確かめる。推奨: 残す。変えるなら `scripts/` の文書だけを直す別の作業とする。
 - **D9（版番号）**: 手順書の破壊的変更のため、プラグインの版番号を上げるのは、リリース時とする。本仕様では上げない。推奨: リリース時に上げる。

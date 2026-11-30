@@ -136,7 +136,7 @@ BRW（branch-release-workflow。作業ブランチ運用を強制するフック
 
 1. The BRW shall 宣言ファイルで、この仕様の定める項目だけを認識する。旧い形の項目（削除済みの `preview`・`deploy`・Ruleset の項目、旧パスの宣言など）は読み捨てず、認識しない。
 2. If 宣言に認識しない項目（旧い形）が含まれるとき, then the BRW shall 宣言を不正として扱わず、`brw check` が 1 行で、どの項目が旧い形かを示す。
-3. The BRW shall 宣言に残す項目を、判定（`protectedBranches`・`baseBranch`・`workBranches`・`namePattern`）、確認省略（`autoApprove`）、片付け（`cleanup`）、本文の言語（`language`）に限る。
+3. The BRW shall 宣言に残す項目を、判定（`protectedBranches`・`baseBranch`・`baseBranches`・`workBranches`・`namePattern`・`maxNameLength`）、確認省略（`autoApprove`）、片付け（`afterPublish.cleanup`）、本文の言語（`pullRequest.language`）に限る。この一覧は本仕様が持つ。`brw-entry-unify` の宣言の項目の資料は、この一覧を参照する。
 4. Where 宣言の項目の値が不正なとき, the BRW shall 判定を行わず、宣言の不正を 1 行で示す。
 5. The BRW shall 宣言の形の変更（旧い形の認識の停止）を破壊的変更として扱い、新しい版への更新手順は `brw-entry-unify` が 1 か所に書く。本仕様は更新手順を書かない。
 6. If 旧パス（`.claude/branch-release-workflow.json`）の宣言だけがあり、新しいパスの宣言が無いとき, then the BRW shall Git・GitHub の書き込み（commit・push・ブランチと worktree の作成・再開・PR の作成）を拒否し、`brw check` の 1 件を示して、新しい形への更新手順を案内する。読み取りの操作は通す。
@@ -150,7 +150,7 @@ BRW（branch-release-workflow。作業ブランチ運用を強制するフック
 1. The BRW shall 再開の記録（`resume-record`）を残す。理由は、片付けの後に続きの作業を `brw resume` で再開するための案内を出す振る舞い（完了済み `brw-pr-handoff` の要件 7）を守るため。
 2. The BRW shall 作業外の変更の分離（`tidy`）を残す。理由は、公開の前に作業外の変更を別のコミットにして PR に混ぜない振る舞い（`brw-pr-handoff` の要件 2）を守るため。
 3. The BRW shall 応答終了時の残りの確認（`work-remainder`）を残す。理由は、未 push の作業ブランチを残さない振る舞い（`brw-enforcement` の要件 2）を守るため。
-4. The BRW shall 片付け（`cleanup`）を残す。理由は、守る振る舞いの片付け（要件 1.6）を行うため。
+4. The BRW shall 片付けの内部モジュール `cleanup.mjs` を、宣言の `afterPublish.cleanup` の項目とともに残す（公開コマンド `brw cleanup` は持たない）。理由は、守る振る舞いの片付け（要件 1.6）を行うため。
 5. The BRW shall 補助手順のうち、守る振る舞いに対応しないものを残さない。対応する振る舞いを設計で示せないものは削除する。
 6. The BRW shall 作業の持ち越し（`create --carry`）を、作成の一部として残す。理由は、未コミットの変更を作業場所へ移す作成の振る舞い（`brw-branch-gate` の要件 1）を守るため。
 

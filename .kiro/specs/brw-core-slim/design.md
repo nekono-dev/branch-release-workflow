@@ -28,7 +28,7 @@ BRW（branch-release-workflow）の判定・案内・コマンドを、守る振
 - 最上位コマンドとサブコマンドの一覧と引数（`scripts/brw.mjs` のディスパッチ）。
 - 公開の計画と承認の照合（`pr --dry-run` と `pr --confirmed` の契約）。
 - 宣言ファイルの認識する項目（`scripts/lib.mjs` の検証と既定値）と、旧パス・旧い項目の扱い。
-- 補助手順（`resume-record`・`carry`・`tidy`・`work-remainder`・`cleanup`）を残す判断と、その根拠。
+- 補助手順（`resume-record`・`carry`・`tidy`・`work-remainder`、内部モジュールの `cleanup.mjs`）を残す判断と、その根拠。`brw cleanup` は公開コマンドにしない。
 - 削除する旧経路（`brw.mjs` の `judgeCommand` 系、`hook` サブコマンド、`merge` サブコマンド、`setup --migrate`）。
 
 ### Out of Boundary
@@ -175,7 +175,7 @@ scripts/
 | 6.1 | 再開の記録（`resume-record`）を残す | C8 | resume-record | 再開 |
 | 6.2 | 作業外の変更の分離（`tidy`）を残す | C7, C8 | tidy | 公開 |
 | 6.3 | 応答終了時の残りの確認（`work-remainder`）を残す | C8 | guard --finish, Stop | 終了時 |
-| 6.4 | 片付け（`cleanup`）を残す | C7 | cleanup | 片付け |
+| 6.4 | 片付けの内部モジュール `cleanup.mjs` を、宣言の `afterPublish.cleanup` とともに残す（公開コマンド `brw cleanup` は持たない） | C7 | cleanup | 片付け |
 | 6.5 | 守る振る舞いに対応しない補助手順は残さない | C8 | 補助手順の表 | — |
 | 6.6 | `create --carry` を作成の一部として残す | C6 | carry | 作成 |
 | 7.1 | 守る振る舞いの結果を変えない（U3 の guard の取り込み判定を除く） | C1, C5, C6, C7 | — | 非回帰 |
@@ -369,7 +369,7 @@ Decision {
 
 - Decision（C1 の契約）と Guidance（C2 の入力）。永続化は無い。
 - 公開の計画（U1）: 作業 ID の状態ファイルの `plans` の項目。項目は上の契約の 11 項目。状態ファイルは BRW の内部記録で、利用者の入力ではない。
-- 宣言ファイル（JSON）の項目は上の 5 群に限る。
+- 宣言ファイル（JSON）の項目は要件 5.3 の一覧に限る（判定: `protectedBranches`・`baseBranch`・`baseBranches`・`workBranches`・`namePattern`・`maxNameLength`、確認省略: `autoApprove`、片付け: `afterPublish.cleanup`、言語: `pullRequest.language`）。この一覧は本仕様が持ち、`brw-entry-unify` はこれを参照する。
 
 ## Error Handling
 

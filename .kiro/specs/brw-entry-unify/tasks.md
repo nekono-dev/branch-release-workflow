@@ -54,7 +54,7 @@
   - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5_
 
 - [ ] 3.2 (P) 宣言の項目の資料 `references/config.md` を英語にする
-  - 宣言の項目を英語の表（項目、型、既定値、意味）で書き、`preview`・`deploy` を書かない。確認の省略と PR のマージの規則は `SKILL.md` へのリンクにし、写さない（完了の判定: 日本語の文字が 0、`preview`・`deploy`・`brw pr-template` が 0、対象の項目（`workBranches`・`protectedBranches`・`baseBranch`・`baseBranches`・`namePattern`・`maxNameLength`・`autoApprove`・`afterPublish.cleanup`・`pullRequest.language`）がすべて載る）
+  - 宣言の項目を英語の表（項目、型、既定値、意味）で書き、`preview`・`deploy` を書かない。対象の項目は `brw-core-slim` の要件 5.3 の一覧（残す項目の持ち主）を参照し、項目名はここに写さない。確認の省略と PR のマージの規則は `SKILL.md` へのリンクにし、写さない（完了の判定: 日本語の文字が 0、`preview`・`deploy`・`brw pr-template` が 0、`brw-core-slim` の要件 5.3 の一覧の項目がすべて載る）
   - _Boundary: C3_
   - _Requirements: 6.4_
 
@@ -114,6 +114,7 @@
 
 - [ ] 5.2 旧い文の一致の試験 `tests/instructions.mjs` を退役し、`tests/docs-rules.mjs` を `selftest.mjs` に接続する
   - `tests/selftest.mjs` から `tests/instructions.mjs` の呼び出しを外し、ファイルを削除する。`tests/docs-rules.mjs` の `runDocsRulesChecks()` を呼ぶ（完了の判定: `node tests/selftest.mjs` が通り、出力に `docs-rules` の結果が出る。`tests/instructions.mjs` が存在しない）
+  - `tests/body-docs.mjs` の検査を `tests/docs-rules.mjs` へ統合し、selftest の呼び出しとファイルを削除する（完了の判定: `tests/body-docs.mjs` が存在せず、`node tests/selftest.mjs` が通る）
   - _Boundary: C6_
   - _Depends: 2.5, 5.1_
   - _Requirements: 9.8_

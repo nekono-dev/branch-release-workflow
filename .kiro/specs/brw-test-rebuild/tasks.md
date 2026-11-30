@@ -61,7 +61,7 @@
   - _Requirements: 1.1, 5.4_
 
 - [ ] 3.5 片付けの試験（`tests/behavior/cleanup.mjs`）を作る
-  - B20（PR 作成後の片付けの有無は cleanup 設定どおり）、B21（finish は取り込み済みだけを片付ける）、B22（未コミットの変更がある worktree は残す）、B23（guard --finish は未 push に 1 件の push を案内、終了 2）を確かめる（完了の判定: 4 件が通る）
+  - B20（PR 作成後の片付けの有無は cleanup 設定どおり）、B21（finish は取り込み済みだけを片付ける）、B22（未コミットの変更がある worktree は残す）、B23（guard --finish は未 push に 1 件の push を案内、終了 1）を確かめる（完了の判定: 4 件が通る）
   - _Boundary: C2_
   - _Requirements: 1.1_
 
@@ -190,6 +190,11 @@
 - [ ] 8.2 B31 の観測と、件数の実数
   - 3.4 の B31 が `brw pr` の結果だけで確かめられていることと、旧試験の実数（97・81・8・3・5）が 1.2 の記録と一致することを確かめる（完了の判定: 両方が一致）
   - _Requirements: 1.1, 7.3_
+  - _Depends: 7.3_
+
+- [ ] 8.3 steering の `structure.md` の tests の説明を、新しい配置に合わせる
+  - `.kiro/steering/structure.md` の `tests/` の説明（18 行目付近）を、`tests/selftest.mjs`・`tests/behavior/`・`tests/docs-rules.mjs`・`tests/support/` の配置に合わせる。削除された試験の名前を残さない（完了の判定: structure.md に旧い試験の語が 0 件。`tests/behavior/` の語が載る）
+  - _Requirements: 7.3_
   - _Depends: 7.3_
 
 ## 未確認の修正（実装時のタスクレビューで確かめる）
