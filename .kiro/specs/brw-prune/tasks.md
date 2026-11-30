@@ -53,7 +53,7 @@
   - _Depends: 2.4_
   - _Requirements: 3.5, 6.3, 7.2_
 
-- [ ] 2.6 (P) フックの案内から Ruleset に言及する 1 文を外す
+- [x] 2.6 (P) フックの案内から Ruleset に言及する 1 文を外す
   - `hook-diagnose.mjs` の `outside-hooks` の文から「GitHub 上の分岐元への反映は Ruleset で止まります。」だけを削除する。残りの文は変えない（完了の判定: 案内の文に Ruleset の語が無く、他の文は同じ）
   - _Boundary: C5 案内文_
   - _Requirements: 3.1, 6.1_
