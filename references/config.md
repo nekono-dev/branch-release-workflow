@@ -8,71 +8,16 @@
 | `protectedBranches` | 本番向けなど、直接作業を禁止するブランチの glob の配列。`workBranches` より先に判定する |
 | `baseBranch` | 作業ブランチの分岐元。既定は `develop` |
 | `namePattern` | 作業ブランチ名（接頭辞を含むブランチ名全体）の正規表現 |
-| `maxNameLength` | 作業ブランチ名の最大文字数。既定は 54（プレビューのホスト名が DNS ラベルの 63 文字に収まるように） |
+| `maxNameLength` | 作業ブランチ名の最大文字数。既定は 54（ホスト名が DNS ラベルの 63 文字に収まるように） |
 | `autoApprove` | 省略可。確認を省く作業ブランチ運用の操作。省略した項目は有効、明示的な `false` だけが無効（下の「作業ブランチ運用の操作の確認の省略」） |
 | `afterPublish.cleanup` | 省略可。PR を作成した後に、その作業の worktree・ローカルブランチ・作業状態を片付けるか。省略は有効、`false` の明示だけが無効（無効のときは何も削除せず、手動の片付け `brw finish` を案内する） |
 | `pullRequest.language` | 省略可。`brw pr-template` が出す PR 本文の雛形の言語（`ja` / `en`）。省略は `ja`。リポジトリの `.github/PULL_REQUEST_TEMPLATE.md` があればそれを優先する |
-| `preview.provider` | `none` / `url-template` / `cloudflare-previews`。省略時は `urlTemplate` があれば `url-template`、無ければ `none` |
-| `preview.urlTemplate` | プレビューURLの雛形。`{alias}`（ブランチ名の `/` を `-` にしたもの）を含める。`{branch}` と `${変数}` も使える。ホスト名が `.workers.dev` で終われば workers.dev 配信、それ以外は独自ドメイン配信と判定する |
-| `preview.target` | `deploy` があり provider が `cloudflare-previews` なら必須。プレビューを作る配備先（`deploy.targets` の名前） |
-| `preview.aliasStripPrefix` | 省略可。alias を作る前にブランチ名から除く接頭辞（例: `"dev/"` で `dev/foo` の alias が `foo`）。プレビューURL・workflow 雛形・後始末の名前に効く |
 
-## 配備先 `deploy`（本番用と開発用の Worker を分けるとき）
-
-省略すると、従来どおりルートの wrangler 設定を直接使う（Worker は 1 つ）。書くと、CI がテンプレートから配備先ごとの wrangler 設定を生成する（`brw render-wrangler`）。
-
-```jsonc
-"deploy": {
-  "provider": "cloudflare-workers",
-  "template": "config/wrangler.template.jsonc",
-  "output": "wrangler.jsonc",
-  "renderHook": "node scripts/config/after-render.mjs",
-  "brwSource": { "repository": "https://github.com/nekono-dev/branch-release-workflow.git", "ref": "main" },
-  "targets": {
-    "production": { "branches": ["release/**"], "worker": "app", "customDomain": "${SITE_HOST}" },
-    "develop": { "branches": ["develop"], "worker": "app-develop", "customDomain": "develop.${SITE_HOST}" }
-  }
-}
-```
-
-| キー | 内容 |
-|---|---|
-| `provider` | `cloudflare-workers` だけ |
-| `template` | wrangler 設定のテンプレート（JSONC）。必須 |
-| `output` | 生成先。既定は `wrangler.jsonc`。生成物なので commit せず `.gitignore` に入れる |
-| `renderHook` | 省略可。生成の後にシェルで実行するコマンド。環境変数 `BRW_TARGET`（配備先名）と `BRW_OUTPUT`（生成先の絶対パス）を受け取り、D1・R2 の名前などリポジトリ固有の加工を行う。非ゼロで終わると生成も失敗する |
-| `brwSource` | 省略可。CI の雛形が取得する BRW のリポジトリ（`https://github.com/<owner>/<repo>.git`）と `ref`（ブランチ名か 40 桁のコミット）。既定は本体の `main` |
-| `targets.<名前>.branches` | この配備先へ配備するブランチの glob。`protectedBranches` に含める |
-| `targets.<名前>.worker` | Worker 名。省略時はテンプレートの `name` |
-| `targets.<名前>.customDomain` | 独自ドメイン（ホスト名だけ）。省略すると workers.dev で公開 |
-
-生成では、テンプレートの `name`・独自ドメインの route・`workers_dev`・`preview_urls`・`previews` だけを宣言どおりに書き換える。
-
-| 生成するキー | 値 |
-|---|---|
-| `name` | 配備先の `worker` |
-| 独自ドメインの route | テンプレートの `custom_domain: true` の route を除き、`customDomain` の route を加える。プレビュー先で独自ドメイン配信なら `previews_enabled: true` を付ける。ほかの route は残す |
-| `workers_dev` | `customDomain` が無いときだけ `true` |
-| `preview_urls` | プレビュー先で workers.dev 配信のときだけ `true` |
-| `previews` | プレビュー先では必ず置く |
-
-Worker を分けない構成でテンプレートから生成したいときは、配備先を 1 つにして、それをプレビュー先にする。
-
-## 変数 `${NAME}`
-
-`preview.urlTemplate`、`targets.*.worker`、`targets.*.customDomain` に書ける（NAME は英大文字・数字・`_`）。運用者ごとに違う値（ドメインなど）を宣言に直書きしないために使う。値は環境変数から取り、無ければ `gh api` で GitHub Variables を読む（`gh variable get` の無い古い gh でも動く）。雛形は、宣言で参照する変数を `${{ vars.NAME }}` で job に渡す。解決できないとき、`brw url` は変数を残したまま表示し、`render-wrangler` と `cleanup` は失敗する。
+宣言に `preview`・`deploy` の項目が残っていても読み捨てるだけで、エラーにもならず動作にも影響しない（`brw check` が読み捨ての旨を WARN で示す。宣言から削除する）。
 
 `brw create` が新しいブランチに付ける接頭辞は、`workBranches` のうち最初の `xxx/*` 形式のもの（例: `dev/*` → `dev/`）。
 
 旧 `.claude/branch-release-workflow.json` だけの構成も利用できる。両方が存在すればルートの正本を優先する。旧版と併用する場合は旧パスを正本へのシンボリックリンクにして値を共有する。新しいパスへ移すには `brw setup --migrate` を使う（旧パスの内容と明示した値を保ち、旧パスは残す）。
-
-## provider
-
-| provider | 内容 |
-|---|---|
-| `none` | プレビューを行わない。URL の案内・雛形・後始末は無い |
-| `url-template` | URL の組み立てだけを行う。CI は利用者が用意する |
-| `cloudflare-previews` | Cloudflare Workers の Previews（`wrangler preview`）。workflow 雛形・後始末・設定の検査がある。独自ドメイン配信と workers.dev 配信に対応する。`references/cloudflare-previews.md` |
 
 ## フックの判定
 

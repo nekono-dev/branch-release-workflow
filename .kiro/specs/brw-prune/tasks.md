@@ -116,7 +116,7 @@
   - _Depends: 2.2_
   - _Requirements: 4.5_
 
-- [ ] 4.3 (P) README.md と references/config.md から削除機能の説明を取り除く
+- [x] 4.3 (P) README.md と references/config.md から削除機能の説明を取り除く
   - `README.md` の 3・5・18・28・29 行の、プレビュー・Ruleset・`providers/`・`deploy/`・Cloudflare Previews の記述を削る（完了の判定: 該当の語が無い）
   - `references/config.md` の `preview.*` の項目、「配備先 deploy」の節、変数の節（`preview.urlTemplate`・`targets.*` を参照する段落）、プレビュー provider の表を削り、11 行の「プレビューのホスト名」の語を外す（完了の判定: 宣言の項目の一覧に `preview`・`deploy` が無い）
   - _Boundary: C10 資料・メタデータ_
