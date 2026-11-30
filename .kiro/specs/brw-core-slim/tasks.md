@@ -1,0 +1,270 @@
+# 実装計画
+
+凡例: `(P)` は並行して実行できるタスク（ファイルが重ならず、依存もない）。`_Boundary:_` は設計のコンポーネント名（C1 判定器、C2 案内、C3 ホストの入口、C4 guard、C5 CLI の表面、C6 作成・再開、C7 公開・片付け、C8 補助手順、C9 宣言）。
+
+各大項目（2〜9）の完了の判定には、その段階に関係する守る振る舞い（拒否・作成・再開・公開・片付け）の回帰確認を含める。
+
+- [ ] 1. 実装の前の基準を記録する
+- [ ] 1.1 現行の判定・案内・コマンドの代表入力の表を記録する
+  - `node tests/selftest.mjs` の終了コードと、失敗している試験の一覧を記録する
+  - 代表入力（保護ブランチへの commit・push、素のブランチ作成、`brw create`・`resume`・`pr`、宣言の無いリポジトリ、autoApprove の対象の push）ごとに、宣言・状態・入力・現在の判定（拒否・通過・確認省略の別）を表にして残す（完了の判定: 表の各行に期待する判定が書かれ、11.1 で同じ表と比較できる）
+  - _Requirements: 7.1, 7.4_
+
+- [ ] 1.2 守る振る舞いと、その検証の対応を一覧にする
+  - 保護ブランチの拒否、作成、再開、公開、片付け、宣言の無いリポジトリの通過を、対応する試験の項目と結びつける（完了の判定: 一覧の各振る舞いに試験が 1 件以上ある）
+  - _Requirements: 1.1, 1.3, 1.4, 1.5, 1.6, 1.7_
+
+- [ ] 2. 案内の書式を 1 か所にする
+- [ ] 2.1 `guidance.mjs` の render を作る
+  - 入力の `line`・`command`・`reason` から、3 行以内の文面を作る。2 行目は `次に実行:` で始め、プレースホルダ（`<`・`>`）を含むときは作らない（完了の判定: 単体の試験で、3 行以内・2 行目の形・プレースホルダ禁止を確認できる）
+  - 利用者の端末で実行する操作は 1 件のコマンドとして示す。選択肢は 2 件以上並べない（完了の判定: 2 件の選択肢を入力しても 1 件の案内になる）
+  - 文面は日本語にする（完了の判定: 英語の文が出力に含まれない）
+  - _Boundary: C2 案内の書式_
+  - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.8_
+
+- [ ] 2.2 既存の案内文を render の呼び出しに置き換え、全サブコマンドの拒否を共通の render に通す
+  - `operation-decision.mjs` の `ALT_*`、`branch-gate.mjs` の `guidance()`、`agent-hooks.mjs` の案内の文字列を、render の入力（結論・コマンド・補足）に移す（完了の判定: 案内の文字列が 3 か所に散らばっていない）
+  - 全サブコマンド（`create`・`resume`・`work`・`pr`・`finish`・`pr-merge`・`check`・`setup`・`guard`）の拒否と案内が、共通の render を通ることを、代表的な拒否の出力で確認する（完了の判定: 各サブコマンドの代表的な拒否出力が、3 行以内で `次に実行:` の行を持つ）
+  - _Boundary: C2 案内の書式_
+  - _Depends: 2.1_
+  - _Requirements: 3.7_
+
+- [ ] 3. 判定器を 1 本にする
+- [ ] 3.1 `decide.mjs` を作り、取り出し・規則・計画の順に呼ぶ
+  - `classifyCommand`・`classifyMcpCall`、`evaluateAll`、`planGate` を、この順で呼ぶ Decision を返す。順序は変えない（完了の判定: 既存の判定の結果と、同じ入力で同じ verdict と code になる）
+  - 同じ入力について、verdict・code・理由（reason）・案内（guidance の結論・コマンド・補足）の 4 つが、フックの経路と guard の経路で一致する（完了の判定: 試験で 4 つの比較が通る。code だけの比較では完了としない）
+  - 確認省略（autoApprove）の判定も、この経路で行う（完了の判定: 宣言の autoApprove のあるなしで allow と pass が変わる）
+  - 判定の途中で例外が起きたら、Git と GitHub の書き込みだけを止める（完了の判定: 例外を起こす入力で deny になり、読み取りは止まらない）
+  - _Boundary: C1 判定器_
+  - _Depends: 2.1_
+  - _Requirements: 2.1, 2.4, 2.5, 2.6_
+
+- [ ] 3.2 素のブランチ作成を deny にし、実行できる 1 件を案内する
+  - `git switch -c`・`git checkout -b` を deny にし、名前が `namePattern` に合うときは `brw create <名前>`、合わないか取り出せないときは `brw check` を案内する（完了の判定: 名前ありのとき 2 行目が実在する名前の `brw create` になり、プレースホルダを含まない）
+  - 書き換え（`updatedInput`）は行わない（完了の判定: 応答に書き換えの項目が無い）
+  - _Boundary: C1 判定器_
+  - _Requirements: 1.2, 3.2, 3.4_
+
+- [ ] 3.3 `EnterWorktree` の判定を、新規と既存で分ける
+  - 新しい worktree の作成は deny にし、`brw create` の 1 件を案内する（完了の判定: 新規の作成が deny になる）
+  - 配置先（`<本体>/.worktree/` の配下）にあり、宣言の開発ブランチとして検証できた既存の worktree への移動は allow にする。検証できない移動は deny にし、`brw check` の 1 件を示す（完了の判定: 既存の検証済み worktree への移動が allow になり、配置先の外への移動が deny になる）
+  - _Boundary: C1 判定器_
+  - _Requirements: 1.4, 1.8_
+
+- [ ] 3.4 判定できないときは止める側に倒す
+  - 対象のリポジトリ・ブランチ・送り先を確定できない操作を deny または ask にし、理由と 1 件のコマンドを示す（完了の判定: 確定できない入力で、通す判定にならない）
+  - _Boundary: C1 判定器_
+  - _Requirements: 1.8, 2.5_
+
+- [ ] 3.5 宣言の無いリポジトリを通す
+  - 宣言も旧パスの宣言も無いリポジトリでは、pass とし案内を出さない（完了の判定: 宣言の無いリポジトリで commit・push が pass になり、出力が無い）
+  - _Boundary: C1 判定器_
+  - _Requirements: 1.7_
+
+- [ ] 4. ホストの入口と guard を判定器に接続する
+- [ ] 4.1 `agent-hooks.mjs` の判定本体を `decide.mjs` に移す
+  - `judgeBash`・`gateJudge`・`restrictionsFor` を判定器に移し、`agent-hooks.mjs` にはホストの入出力の変換と PostToolUse・Stop だけを残す（完了の判定: `agent-hooks.mjs` が規則を持たず、判定の結果を decide から受け取る）
+  - _Boundary: C3 ホストの入口_
+  - _Depends: 3.1_
+  - _Requirements: 2.1, 2.3, 2.7, 7.3_
+
+- [ ] 4.2 確認省略を入口ごとの変換表で返す
+  - Claude は PreToolUse の `permissionDecision: "allow"`、Codex は PermissionRequest の `decision.behavior: "allow"` で返す。`ask` は Claude だけが返し、Codex には返さない（完了の判定: 同じ判定から両入口の変換表の形で応答が出る）
+  - _Boundary: C3 ホストの入口_
+  - _Depends: 4.1_
+  - _Requirements: 2.6_
+
+- [ ] 4.3 `guard` を判定器に接続し、終了コードを揃える
+  - `guard` は `decide` の結果を使い、`deny`・`ask` で案内を表示して終了コード 1、`allow`・`pass` で 0 にする（完了の判定: 同じ入力で `guard` とフックの判定の code が一致する）
+  - 取り込みと fetch の判定も、フックと同じ結果にする（完了の判定: `git pull --rebase origin main` が `guard` でも拒否される）
+  - _Boundary: C4 guard_
+  - _Depends: 3.1_
+  - _Requirements: 2.2, 4.2_
+
+- [ ] 4.4 `guard --finish` で応答終了前の残りを確認する
+  - `work-remainder` を Stop と同じ判定で使い、未 push の作業ブランチを 1 件の `git push` の案内で示す（完了の判定: 未 push の状態で終了コード 1 と 1 件の案内が出る）
+  - _Boundary: C4 guard_
+  - _Requirements: 6.3_
+
+- [ ] 4.5 旧経路を削除する
+  - `brw.mjs` の `judgeCommand`・`pushTargets`・`autoApprovable`・`hook`、`merge` 関数を削除する（完了の判定: これらの名前がコードに残らない）
+  - _Boundary: C5 CLI の表面_
+  - _Depends: 4.3_
+  - _Requirements: 2.3, 4.6_
+
+- [ ] 4.6 フックと guard の同値性を試験する
+  - 同じ操作と同じ宣言について、フックの応答と guard の出力の verdict・code・理由・案内（結論・コマンド・補足）と終了コードが一致することを試験する。code と終了コードだけの比較では完了としない（完了の判定: 試験が通る）
+  - 試験は最小限にとどめ、全体の再整理は `brw-test-rebuild` が行う
+  - _Boundary: C1 判定器_
+  - _Depends: 4.2, 4.3_
+  - _Requirements: 2.2, 2.7_
+
+- [ ] 5. CLI の表面を 9 件にする
+- [ ] 5.1 ディスパッチ表を 9 件にし、削除したコマンドは終了コード 2 にする
+  - 最上位の `guard`・`create`・`resume`・`work`・`pr`・`finish`・`pr-merge`・`check`・`setup` だけを残す（完了の判定: 一覧が 9 件）
+  - 削除した `hook`・`merge`・`pr-template`・`publish`・`pause` を呼ぶと、終了コード 2 と代わりの 1 件を 1 行で示す（完了の判定: 各コマンドの試験で終了コードと案内を確認できる）
+  - _Boundary: C5 CLI の表面_
+  - _Requirements: 4.1, 4.2, 4.6, 4.7_
+
+- [ ] 5.2 引数の表に合わせて各コマンドを整える
+  - `create` に `--base`・`--carry` を残し、`--branch-only` を削除する。`finish` に `--base` を残し、`--merged` を削除する（完了の判定: 削除した引数を渡すと使い方の誤りになる）
+  - 新設の `work list` を追加する（引数なし、作業の一覧と詳細を出す）。作業 ID の自動選択はしない（完了の判定: `work list` の出力に作業 ID・ブランチ・作成時刻・完了の申告の有無が出る。最上位のコマンドは 9 件のまま）
+  - _Boundary: C5 CLI の表面_
+  - _Requirements: 4.4, 4.5_
+
+- [ ] 5.3 `work` の下に作業の状態を集める
+  - `work start`・`resume`・`restrict`・`ready`・`pause`・`list` を `work` の下に置き、`pause` は `work pause` にする（完了の判定: `work` の 6 件で、`pause` が最上位に無い）
+  - _Boundary: C5 CLI の表面_
+  - _Requirements: 4.4_
+
+- [ ] 5.4 `pr` を公開の唯一の入口にする
+  - `pr --template` で雛形を出し、`pr --dry-run` で計画を表示する。`publish`・`pr-template`・`work plan` を外部のコマンドから外す（完了の判定: 公開の入口が `pr` 1 件になる）
+  - _Boundary: C5 CLI の表面_
+  - _Requirements: 4.3_
+
+- [ ] 5.5 `setup --migrate` と `--keep-confirm` を削除する
+  - `setup-cli.mjs` の `runMigrate` と引数を削除する（完了の判定: `setup --migrate` が使い方の誤りになる）
+  - _Boundary: C5 CLI の表面_
+  - _Requirements: 4.6_
+
+- [ ] 6. 宣言の認識と旧パスの扱い
+- [ ] 6.1 認識する項目を絞り、旧い項目を検出する
+  - `protectedBranches`・`baseBranch`・`baseBranches`・`workBranches`・`namePattern`・`maxNameLength`・`autoApprove`・`afterPublish.cleanup`・`pullRequest.language` だけを認識する（認識する項目の持ち主はこの仕様。要件 5.3 の一覧と同じ）。`preview`・`deploy`・Ruleset の項目は認識しない（完了の判定: 旧い項目を含む宣言で、その項目名が `check` に 1 行で出る）
+  - 認識しない項目があっても宣言を不正にしない。値が不正な項目は判定を行わず、不正を 1 行で示す（完了の判定: 不正な `cleanup` の値で判定が止まり、理由が 1 行で出る）
+  - _Boundary: C9 宣言_
+  - _Requirements: 5.1, 5.2, 5.3, 5.4_
+
+- [ ] 6.2 旧パスだけの宣言を拒否し、直接の実行も止める
+  - `legacyOnlyDeclaration(root)` を作り、旧パスだけの宣言では Git・GitHub の書き込みを deny にする（完了の判定: 旧パスだけのリポジトリで commit・push が deny になり、`check` の 1 件が出る）
+  - `create`・`resume`・`pr`・`work ready`・`finish` は、副作用の前にこの検査を呼ぶ。真のときは何も作らず終了コード 1 にする（完了の判定: 旧パスだけの状態で各コマンドを実行しても、ブランチ・worktree・状態ファイル・remote への書き込みが無い）
+  - _Boundary: C9 宣言_
+  - _Requirements: 5.6, 1.7_
+
+- [ ] 7. 作成と再開を整える
+- [ ] 7.1 `create` の引数を整え、持ち越しを残す
+  - `create <名前> [--base <ブランチ>] [--carry]` の形にする。分岐元の既定は宣言の `baseBranch`（完了の判定: `--base` を省くと `baseBranch` から分岐し、`--carry` で未コミットの変更が移る）
+  - 配置先は `<本体>/.worktree/` にする（完了の判定: 作成された worktree の場所が配置先になる）
+  - _Boundary: C6 作成・再開_
+  - _Requirements: 1.3, 4.5, 6.6_
+
+- [ ] 7.2 `resume` の順序を守る
+  - 最新化の確認（`brw-fresh.mjs`）を、作成と再開の前段として、ブランチの判定より前に行う。失敗したら止め、何も作らない（完了の判定: 最新化が失敗した状態で、作業場所が作られない）
+  - _Boundary: C6 作成・再開_
+  - _Requirements: 1.4, 7.1_
+
+- [ ] 8. 公開の計画と承認の照合（U1）
+- [ ] 8.1 計画の保存と、照合項目の作成
+  - `pr --dry-run` で計画を作り、作業状態ファイルの `plans` に保存する。照合項目（workId・branch・headSha・pushUrl・pushBranch・repoId・base・targetClass・title・bodySha256）から計画 ID を作る。createdAt は照合しない（完了の判定: 同じ内容の計画は同じ ID になり、createdAt だけが違う計画は一致する）
+  - remote への書き込みは行わない（完了の判定: dry-run の前後で remote の ref が変わらない）
+  - 試験は最小限にとどめ、全体の再整理は `brw-test-rebuild` が行う
+  - _Boundary: C7 公開・片付け_
+  - _Depends: 5.4_
+  - _Requirements: 1.5, 3.3, 4.3_
+
+- [ ] 8.2 `--confirmed` の照合と失効
+  - `--confirmed` は対話端末からだけ受け付ける。実行時に照合項目を再計算して比べ、差があれば何も実行せず、差の項目名と再計画の 1 件を示す（完了の判定: headSha を変えた後の `--confirmed` が実行されず、差の項目名が出る）
+  - 宣言・作業の禁止・作業の準備・push 先の版のいずれかが変わったら、`<キー>-changed` の理由で計画を失効させる（完了の判定: work restrict を後から加えた後の `--confirmed` が止まる）
+  - 作業 ID が 0 件のときは、ID を自動選択せず、`brw resume` の 1 件を示して止まる。2 件以上のときは、ID を自動選択せず、`work list` の 1 件を示して止まる。どちらの場合も計画を作らないことを試験する（完了の判定: 0 件では `brw resume` が、2 件以上では `work list` が示され、計画が作られない）
+  - 2 件以上のときは、利用者が ID を明示で選んだ後にだけ `pr --dry-run --work <id>` で計画を作る（完了の判定: 明示選択の後に計画が作られる）
+  - _Boundary: C7 公開・片付け_
+  - _Depends: 8.1_
+  - _Requirements: 1.5, 3.3_
+
+- [ ] 8.3 状態ロックで計画を消費し、headSha を固定する
+  - 状態ロック（既存の `update` と `acquire`）の中で、計画を consumed にし、承認した headSha を `started.push` に記録する。push はその SHA を refspec に固定する（完了の判定: 2 つの `--confirmed` を同時に実行すると、片方だけが実行され、もう片方は `plan-not-found` で止まる）
+  - 失敗しても、計画を再利用させない（完了の判定: 失敗後に同じ計画で再実行すると止まる）
+  - _Boundary: C7 公開・片付け_
+  - _Depends: 8.2_
+  - _Requirements: 1.5, 7.4_
+
+- [ ] 8.4 PR の直前と直後に遠隔の head を確認する
+  - PR の作成・再利用の直前に、遠隔の head が headSha と一致するか確認し、一致しなければ PR を作らず停止して報告する。直後にも確認し、不一致なら PR の番号と URL と不一致の事実を報告する（完了の判定: 直前の不一致で PR が作られない）
+  - 公開が成功したとき、PR の URL を報告する。同じ引数で `pr` を再実行しても PR が増えず、既存の PR を再利用する（完了の判定: 再実行の前後で PR の数が同じで、URL が報告される）
+  - _Boundary: C7 公開・片付け_
+  - _Depends: 8.3_
+  - _Requirements: 1.5_
+
+- [ ] 8.5 承認を要さない公開の経路
+  - 宣言の autoApprove で確認省略の対象になる push と PR は、計画を保存してから同じ消費の手順で続けて実行する（完了の判定: autoApprove の対象の `pr` が `--confirmed` なしで完了し、対象外の `pr` は止まる）
+  - _Boundary: C7 公開・片付け_
+  - _Depends: 8.3_
+  - _Requirements: 1.5, 2.6_
+
+- [ ] 8.6 承認が要る `pr` が、承認の前に公開しないことを確認する
+  - 承認が要る `pr` を `--confirmed` なしで実行したとき、計画を保存して承認の案内を示し、remote の ref と PR の数が変わらないこと（完了の判定: 実行の前後で remote の ref と PR の数が同じ）
+  - 同じ作業で有効な計画は最新の 1 件だけであり、古い計画は `--confirmed` で使えないこと（完了の判定: 計画を 2 回作ると、古い計画 ID の `--confirmed` が `plan-not-found` で止まる）
+  - 承認の照合と消費は、状態ロックの中で行われること（完了の判定: 同時の 2 つの `--confirmed` の試験で、公開が 1 回だけ起きる。8.3 と同じ試験で確認する）
+  - _Boundary: C7 公開・片付け_
+  - _Depends: 8.3_
+  - _Requirements: 1.5, 3.3, 7.4_
+
+- [ ] 8.7 公開の後に片付ける
+  - PR の作成が成功し、宣言の cleanup が有効なとき、worktree とローカルのブランチを片付ける。`finish` は取り込み済みの作業ブランチを片付ける（完了の判定: PR 後に worktree とローカルのブランチが消え、`finish` で取り込み済みの作業が消える）
+  - _Boundary: C7 公開・片付け_
+  - _Requirements: 1.6, 6.4_
+
+- [ ] 9. 補助手順を残す範囲に絞る
+- [ ] 9.1 残す補助手順の動作を確認する
+  - `resume-record`・`tidy`・`work-remainder`・`carry` と、`cleanup` だけを残し、ほかの補助手順の参照を外す。`cleanup` は内部モジュール `cleanup.mjs` として残し、宣言の `afterPublish.cleanup` の項目とともに使う（公開コマンド `brw cleanup` は持たない）（完了の判定: 残す 5 件以外の補助手順が呼ばれない。`brw cleanup` が一覧に無い）
+  - 作業内外の変更を含む状態で公開し、作業外の変更が別コミットになり、PR の差分に混ざらないことを確認する（完了の判定: PR の差分に作業外の変更が無い）
+  - _Boundary: C8 補助手順_
+  - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6_
+
+- [ ] 9.2 公開後の再開案内を維持する
+  - `UserPromptSubmit` が、片付けの後で 24 時間以内の記録について `brw resume <ブランチ>` の 1 件を出す。作業場所が既にあるときや記録が古いときは出さない。`PostToolUse` で `work start`・`work resume` の成功時に記録し、`pr` の成功時に公開の記録を残す（完了の判定: 公開後に続きの入力をすると再開の 1 件が出る）
+  - _Boundary: C8 補助手順_
+  - _Requirements: 6.1, 7.1_
+
+- [ ] 10. 旧い形の試験を整理する
+- [ ] 10.1 削除したコマンドを呼ぶ試験を置き換えるか記録し、残りの試験の成功を確かめる
+  - 削除した `merge`・`hook`・`pr-template`・`publish`・`pause`・`setup --migrate` を呼ぶ試験と、`tests/agent-hooks.mjs` の「`brw guard` は取り込み・fetch を判定せず常に通す」の試験を、新しい形の試験に置き換えるか記録する（完了の判定: 試験の一覧で、旧い形の試験が残らないか記録されている）
+  - 記録して除外した旧形式の試験は、selftest から外す（または新しい形に置き換える）。完了時点で selftest は終了コード 0 にする
+  - 記録した試験（置き換えか記録の対象）を除く、残りのすべての試験（`node tests/selftest.mjs` を含む）が成功する（完了の判定: 未除外の試験の失敗が 0 件。失敗の記録は調査用であり、完了の条件を満たすためには使わない）
+  - _Requirements: 7.2_
+
+- [ ] 11. 非回帰と境界の確認
+- [ ] 11.1 守る振る舞いの結果が変わらないことを確認する
+  - 保護ブランチの拒否、作成、再開、公開、片付け、宣言の無いリポジトリの通過を、1.1 の基準と比べる（完了の判定: 基準との差が、U3 の guard の取り込み判定と旧い形の削除だけである）
+  - 1.1 の代表入力の表と同じ入力で判定を比べ、差が U3 の guard の取り込み判定と、旧い形の削除だけであることを確かめる（完了の判定: 表の各行で、差が許容された 2 種類に限られる）
+  - _Depends: 4.6, 5.1, 6.2, 7.2, 8.7, 9.1, 9.2, 10.1_
+  - _Requirements: 7.1, 7.4_
+
+- [ ] 11.2 入口の手順を変えないことを確認する
+  - Claude の plugin の導入、Codex の導入、フックの信頼の登録、クラウド・CI での導入の、それぞれの経路の手順を確認し、入口の記述と振る舞いに変更が無いことを確かめる（完了の判定: 4 つの経路の確認記録が残り、差が無い）
+  - _Depends: 4.1_
+  - _Requirements: 7.3_
+
+- [ ] 11.3 手順書の文章を完了の条件にしない
+  - `SKILL.md`・`AGENTS.md`・`references/` の文章の直しは本仕様の完了条件に含めず、`brw-entry-unify` に残す。更新手順は `brw-entry-unify` が 1 か所に書く。本仕様はその参照だけを残す。`SKILL.md`・`references/` は本仕様では意図的に更新しない。`brw-core-slim` の完了から `brw-entry-unify` の完了までは、手順書が削除済みのコマンドを案内する過渡の状態になる（roadmap「共通の制約」）。この間は `brw-core-slim` の完了と `brw-entry-unify` の実装を同じリリースにまとめる（完了の判定: 本仕様の完了の記録に手順書の文章と移行の手順の項目が無い。過渡の状態が記録されている）
+  - _Requirements: 5.5, 7.5_
+
+- [ ] 12. 未確認の修正を実装時に確かめる
+- [ ] 12.1 `EnterWorktree` の判定を、既存の `judgeEnterWorktree` の許可と照合する
+  - 次の 4 入力と期待する判定を試験する（完了の判定: 4 件すべてが期待どおり）。新規の作成は deny。配置先の中で開発ブランチとして検証できた既存 worktree への移動は allow。配置先の外への移動は deny。検証できない移動（ブランチが不明、宣言に無いブランチ）は deny で、`brw check` を示す
+  - 既存の `judgeEnterWorktree` の許可と食い違う入力が無いことを比べる
+  - 試験は最小限にとどめ、全体の再整理は `brw-test-rebuild` が行う
+  - _Depends: 3.3_
+  - _Requirements: 1.4, 7.1_
+
+- [ ] 12.2 作業 ID が複数のときの `work list` の案内を確かめる
+  - `pr` が ID を自動選択せず、`work list` の 1 件を示すことを確認する。`work list` の一覧に作業 ID・ブランチ・作成時刻・準備状態が出ることを確認する。利用者が ID を明示で選ぶ前には計画を作らず、選んだ後に計画を作り、最上位のコマンドが 9 件のままであることを確かめる（完了の判定: 上の 4 つの確認がすべて通る）
+  - _Depends: 5.2, 8.2_
+  - _Requirements: 3.3, 4.4_
+
+- [ ] 12.3 確認省略の入口別変換を確かめる
+  - Claude の PreToolUse と Codex の PermissionRequest で、同じ `allow` の判定が表どおりの形で返ることを確認する。同じ `ask` の判定について、Claude は `ask` を返し、Codex は `ask` を返さないことも試験する（完了の判定: 両入口の試験が通る）
+  - _Depends: 4.2_
+  - _Requirements: 2.6, 2.7_
+
+## 未確認の修正（実装時のタスクレビューで確かめる）
+
+次の修正は、再確認を行わずに利用者が承認したものである。本文には反映済みだが、レビューでは確かめていない。実装時に、対応するタスクの完了の判定で確かめること。
+
+1. 8.2: 作業 ID が 0 件のときは `brw resume`、2 件以上のときは `work list`。どちらも計画を作らないことを試験する。
+2. 1.1・11.1: 代表入力の表（宣言・状態・入力・期待する判定）を記録し、変更後に比べる。
+3. 8.x: 公開成功時の PR URL の報告と、同じ引数の再実行で PR が増えないこと（8.4）。
+4. 2〜9: 各大項目の完了の判定に、その段階の守る振る舞いの回帰確認を含める（冒頭の注記）。
+5. 11.1: 依存に 6.2・9.1・9.2・10.1 を加えた。
+6. 12.1: `EnterWorktree` の 4 入力（新規、検証済み既存、配置先の外、検証不能）と期待する判定。
+7. 10.1: 完了の条件は、未除外の試験がすべて成功すること。失敗の記録は調査用。
+8. 4.6・11.2・12.x: 依存の付け方（4.2・4.3、4.1、3.3・5.2・4.2 など）を、タスクの `_Depends:_` に反映した。

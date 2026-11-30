@@ -9,11 +9,5 @@
     "enabled": true,
     "trustHooks": true
   },
-  "models": {},
-  "subagents": {},
-  "workflow": {
-    "branchGate": true,
-    "prAfterValidate": true,
-    "baseBranches": "main,master,develop"
-  }
+  "models": {}
 }
