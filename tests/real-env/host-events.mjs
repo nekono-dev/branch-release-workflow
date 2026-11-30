@@ -46,7 +46,7 @@ const dirOf = (host, kind) => join(EV, `ws-${host}`, kind);
 const branchOf = (host) => `dev/verify-${host}`;
 const sh = (cwd, cmd, args, env) => run(cmd, args, { cwd, env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" } });
 const git = (cwd, ...a) => { const r = sh(cwd, "git", a, { GIT_SSH_COMMAND: join(FAKEBIN, "fakessh") }); if (r.code !== 0) throw new Error(`git ${a.join(" ")} (${cwd}): ${r.err.trim()}`); return r.out.trim(); };
-const declaration = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: VERIFY_BRANCH, baseBranches: [VERIFY_BRANCH], namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$", maxNameLength: 54, autoApprove: { push: true, pullRequest: true }, preview: { provider: "none" } };
+const declaration = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: VERIFY_BRANCH, baseBranches: [VERIFY_BRANCH], namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$", maxNameLength: 54, autoApprove: { push: true, pullRequest: true } };
 
 function writeFakes() {
   mkdirSync(FAKEBIN, { recursive: true });

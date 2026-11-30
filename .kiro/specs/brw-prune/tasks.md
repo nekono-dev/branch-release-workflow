@@ -88,7 +88,7 @@
   - _Depends: 2.2, 2.4, 2.5_
   - _Requirements: 4.1, 6.3, 6.7_
 
-- [ ] 3.5 (P) 実環境の観測から Ruleset と認証変数の処理を外す
+- [x] 3.5 (P) 実環境の観測から Ruleset と認証変数の処理を外す
   - `tests/real-env/cleanup.mjs`（Ruleset の後始末）・`prepare.mjs`（`ruleset=` の記録と 96–97 行の表示）・`enforce-observe.mjs`（Ruleset の段）・`README.md`（49 行などの Ruleset の説明）から、Ruleset の部分を削る（完了の判定: これらに Ruleset の語が無く、`node --check` が通る）
   - `tests/real-env/common.mjs` の `authEnv` を削除し、呼び出し元を外す。`base-pr-observe.mjs`・`enforce-observe.mjs`・`body-placement-e2e.mjs`・`placement-e2e.mjs`・`host-events.mjs`・`prepare.mjs`（85 行付近）の宣言のフィクスチャの `preview` を外す（完了の判定: 認証変数の名前が残らず、`node --check` が通る）
   - _Boundary: C8 実環境の観測_
