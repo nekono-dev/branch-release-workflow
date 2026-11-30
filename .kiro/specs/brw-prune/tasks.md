@@ -81,7 +81,7 @@
   - _Depends: 2.3, 2.5, 1.1_
   - _Requirements: 3.2, 3.4, 4.1_
 
-- [ ] 3.4 削除機能に依存する他の試験の項目を外す（`tests/github-client.mjs` を 2.5 と共有するため (P) にしない）
+- [x] 3.4 削除機能に依存する他の試験の項目を外す（`tests/github-client.mjs` を 2.5 と共有するため (P) にしない）
   - `tests/github-client.mjs` の `wr` 配列の 4 番目（Ruleset の DELETE）を、Ruleset 以外の公開していない書き込み経路に置き換える。件数と期待値は変えない（完了の判定: 拒否の試験が通る）
   - `tests/integration-publish.mjs` の `url`・`gen-workflow` の試験（197–203 行）を削除する。`tests/branch-ops.mjs`・`tests/placement-integration.mjs` の宣言のフィクスチャの `preview` を外す（完了の判定: 3 ファイルとも削除機能の参照が無く、通る）
   - _Boundary: C7 試験_
@@ -188,3 +188,4 @@
 - ignored は DROPPED_KEYS の順（preview, deploy）で返る。
 - `tests/*.mjs` の多くは関数を export するだけで、単独で `node tests/<file>.mjs` を実行しても何も判定しない（空振りで終了コード 0）。確認は `tests/selftest.mjs` の呼び出し（`eq`）経由か、一時ランナーで行う。
 - 3.1 の後、`node tests/selftest.mjs` は `tests/setup-cli.mjs` の旧形式の Ruleset 試験（`choiceJson` の ENOENT）で中断する。3.3 の後でないと全体は最後まで走らない。
+- 2.5 の「`BRW_` の変数を gh の子へ渡さない」規則で、偽 gh の設定先 `BRW_GH_SHIM_CONFIG`・`BRW_GH_SHIM_LOG` が届かなくなった（設計が見落とした）。利用者の承認のもと、試験側の名前を `GHSHIM_CONFIG`・`GHSHIM_LOG` に替えた（tests/support/gh-shim.mjs と integration-publish・integration-base-pr・integration-enforcement・integration-resume。3.4 に含める）。この修正後、`node tests/selftest.mjs` は終了コード 0（3500 件成功）。

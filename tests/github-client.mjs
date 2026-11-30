@@ -70,7 +70,7 @@ export const runGithubClientChecks = async (eq) => {
     await s5.request(T, "PUT", "/repos/acme/app/pulls/1/merge", { merge_method: "squash" }),
     await s5.request(T, "POST", "/repos/acme/app/pulls/1/merge", {}),
     await s5.request(T, "PATCH", "/repos/acme/app/git/refs/heads/main", { sha: "x" }),
-    await s5.request(T, "DELETE", "/repos/acme/app/rulesets/1", {}),
+    await s5.request(T, "DELETE", "/repos/acme/app/git/refs/heads/dev/old", {}),
     await s5.request(T, "POST", "/graphql", { query: "mutation{mergePullRequest}" }),
     await s5.request(T, "POST", "/repos/acme/app/pulls", undefined),
   ];
