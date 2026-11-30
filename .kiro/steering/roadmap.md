@@ -97,7 +97,7 @@ BRW の Codex 向け skill・`brw` コマンド・フックの実体への参照
 - [ ] brw-fresh-start -- Codex が参照する clone の更新を、新しい配置に合わせる。Dependencies: brw-repo-contained
 
 ### 新しい仕様
-- [ ] brw-repo-contained -- BRW の持ち方・`brw` の呼び方・フックの書式・Codex の skill 探索をリポジトリ内で完結させ、ホーム配下の旧配置を片付ける（移行は持たない）。Dependencies: brw-core-slim
+- [x] brw-repo-contained -- BRW の持ち方・`brw` の呼び方・フックの書式・Codex の skill 探索をリポジトリ内で完結させ、ホーム配下の旧配置を片付ける（移行は持たない）。Dependencies: brw-core-slim
 
 ### 実装順の変更
 `brw-prune` → `brw-core-slim` → `brw-repo-contained` → `brw-entry-unify` → `brw-test-rebuild`。`brw-entry-unify` と `brw-test-rebuild` の Dependencies に `brw-repo-contained` を加える。

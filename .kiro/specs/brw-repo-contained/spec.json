@@ -1,9 +1,9 @@
 {
   "feature_name": "brw-repo-contained",
   "created_at": "2026-11-30T22:31:54Z",
-  "updated_at": "2026-11-30T22:47:58Z",
+  "updated_at": "2026-11-30T23:52:57Z",
   "language": "ja",
-  "phase": "design-generated",
+  "phase": "tasks-generated",
   "approvals": {
     "requirements": {
       "generated": true,
@@ -12,12 +12,14 @@
     },
     "design": {
       "generated": true,
-      "approved": false
+      "approved": true,
+      "approved_by": "-y の fast-track（利用者の指示）"
     },
     "tasks": {
-      "generated": false,
-      "approved": false
+      "generated": true,
+      "approved": true,
+      "approved_by": "-y の fast-track（利用者の指示）。タスク計画の確認は inline で PASS"
     }
   },
-  "ready_for_implementation": false
+  "ready_for_implementation": true
 }
