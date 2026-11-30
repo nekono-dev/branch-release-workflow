@@ -46,7 +46,7 @@
   - _Depends: 1.2, 1.1_
   - _Requirements: 3.1, 6.3_
 
-- [ ] 2.5 子プロセスの環境から BRW の認証変数を外す規則に替える（承認済み）
+- [x] 2.5 子プロセスの環境から BRW の認証変数を外す規則に替える（承認済み）
   - `ghEnv` の除外を、名前の列挙（`BRW_SETUP_GH_TOKEN`・`BRW_WORK_GH_TOKEN`）から、`BRW_` で始まる変数をすべて外す規則に替える（完了の判定: 名前の列挙が消え、`BRW_` の変数は外れ、`GH_`・`PATH` などは残る）
   - `tests/github-client.mjs` の `ghEnv` の試験に、上の規則の確認を加える（完了の判定: この試験が通り、`BRW_` の変数が外れ、`GH_`・`PATH` が残る）。`tests/setup-cli.mjs` の入力名の変更は 3.3 で行う
   - _Boundary: C4 GitHub の土台_
@@ -186,3 +186,4 @@
 - 基準（削除前）: `node tests/selftest.mjs` は終了コード 0、3798 件成功（約 5 分かかる）。`BRW_` 変数を読む `gh` 呼び出しは無く、`ghEnv`（github-client.mjs）が除外するだけ。
 - 2.1 以降、2.2・3.1・4.1 が済むまで `tests/selftest.mjs` は import の破損で通らない（想定どおり）。個別の試験（`node tests/<file>.mjs`）で確かめる。
 - ignored は DROPPED_KEYS の順（preview, deploy）で返る。
+- `tests/*.mjs` の多くは関数を export するだけで、単独で `node tests/<file>.mjs` を実行しても何も判定しない（空振りで終了コード 0）。確認は `tests/selftest.mjs` の呼び出し（`eq`）経由か、一時ランナーで行う。
