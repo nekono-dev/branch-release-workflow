@@ -191,3 +191,16 @@
 - 2.5 の「`BRW_` の変数を gh の子へ渡さない」規則で、偽 gh の設定先 `BRW_GH_SHIM_CONFIG`・`BRW_GH_SHIM_LOG` が届かなくなった（設計が見落とした）。利用者の承認のもと、試験側の名前を `GHSHIM_CONFIG`・`GHSHIM_LOG` に替えた（tests/support/gh-shim.mjs と integration-publish・integration-base-pr・integration-enforcement・integration-resume。3.4 に含める）。この修正後、`node tests/selftest.mjs` は終了コード 0（3500 件成功）。
 - 4.2 で SKILL.md の章番号が詰まった（旧 3→2、4→3、5→4）。`tests/instructions.mjs`（instructions/18.6・8.3・9.5 の 3 件が見出しと「4 章」を直書き）と `references/setup.md`（86・96 行の「4 章」）が古い参照になる。前者は 4.6、後者は 4.4 で合わせる。
 - 最終確認: `node tests/selftest.mjs` は終了コード 0（3531 件成功、失敗 0）。`claude plugin validate .` は通過。`claude plugin eval .` は、評価ケースごとに本物の Claude を起動して利用者の認証で実行し、課金とツール権限の付与を伴うため、許可なしには実行しなかった（未実施）。削除した識別子の検索は、使い方の誤りの試験の行（tests/setup-cli.mjs・tests/prune-cli.mjs）だけが残る。
+
+## 積み残し（利用者の判断: 評価は実プロジェクトで行う）
+
+`claude plugin eval .`（要件 7.4）は未実施。利用者の判断で、実際のプロジェクト（例: skyshare）に適用して運用し、しばらく後に、過去のセッションの記録から期待どおりだったかを判断する。実プロジェクトでの評価に必要な内容:
+
+- 評価の観点（要件 6 の残す振る舞いが、実運用で変わっていないこと）: 保護ブランチへの直接の commit・push の拒否、`brw create`・`brw resume` による作業ブランチと worktree の作成・再開、`brw pr`・`brw publish` による公開、`brw finish` による片付け、`brw setup`（フックの導入と `--migrate` だけ）、`brw check --branches-only`。
+- 削除によって実プロジェクトで起きうる影響の確認項目:
+  - 既存の宣言（`.branch-release-workflow.json`）に `preview`・`deploy` が残っていても、`brw check` が WARN を 1 行出すだけで、他の動作は変わらないこと。
+  - 過去に `brw gen-workflow` で生成した CI の workflow が、`brw render-wrangler`（終了コード 2 になる）や `brw cleanup`・`brw url` を呼んでいないか。呼んでいれば、その workflow は削除後に失敗する。実プロジェクトで `git grep -n "render-wrangler\|gen-workflow\|brw url\|brw cleanup"` を確かめる。
+  - 過去に導入した GitHub の Ruleset（`brw-pr-squash` など）は BRW が削除しない。残っていても動作に影響しないかを確かめ、不要なら利用者が GitHub 側で手動で削除する。
+  - 子の gh へ渡る環境変数から `BRW_` で始まる変数が外れる（承認済みの規則変更）。実プロジェクトの運用で `BRW_` の変数を gh に読ませる使い方が無いこと。
+- 評価の実施後に確認する資料: 過去のセッションの記録（branch-release-workflow の使われ方）で、削除した機能を呼ぼうとして失敗した跡（終了コード 2 の使い方の誤り）が無いか。
+- `claude plugin eval .` を後で実行する場合は、残る評価ケース 11 件（`evals/` 配下）が対象。評価ケースごとに本物の Claude が起動し、利用者の認証で課金される。
