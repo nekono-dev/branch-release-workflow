@@ -149,7 +149,7 @@
   - _Depends: 2.1, 2.2, 3.4_
   - _Requirements: 5.1, 5.2, 5.3, 5.4_
 
-- [ ] 5.2 CLI の使い方の誤りと注意の表示を試験する
+- [x] 5.2 CLI の使い方の誤りと注意の表示を試験する
   - `brw url`・`brw cleanup`・`brw gen-workflow`・`brw render-wrangler`・`brw wrangler-config` が終了コード 2 になる。`brw setup --ruleset on` と `brw check --ruleset` が終了コード 2 になる（完了の判定: 試験が通る）
   - `brw create` と `brw resume` の出力にプレビューの語が無い。`brw check` が配備・provider の検査を出さない。読み捨ての注意が 1 行出て終了コードは変わらない（完了の判定: 試験が通る）
   - `brw setup` が GitHub へ通信しない（完了の判定: 通信を試みた回数を観測し、その回数が 0 回と記録される）
