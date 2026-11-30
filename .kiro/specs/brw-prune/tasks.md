@@ -67,7 +67,7 @@
   - _Depends: 2.1, 2.2, 2.3, 2.4_
   - _Requirements: 4.1, 6.7, 7.1, 7.5_
 
-- [ ] 3.2 (P) 削除する機能の試験ファイルを削除する
+- [x] 3.2 (P) 削除する機能の試験ファイルを削除する
   - `tests/ruleset-apply.mjs`・`tests/ruleset-choice.mjs`・`tests/ruleset-inspect.mjs`・`tests/ruleset-preflight.mjs`・`tests/integration-ruleset.mjs`・`tests/github-ruleset.mjs` を削除する（完了の判定: これらのファイルが存在しない）
   - _Boundary: C7 試験_
   - _Depends: 3.1_
