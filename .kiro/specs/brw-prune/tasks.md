@@ -123,7 +123,7 @@
   - _Depends: 2.1_
   - _Requirements: 4.5, 4.6_
 
-- [ ] 4.4 (P) references/setup.md から Ruleset とプレビューの説明を取り除く
+- [x] 4.4 (P) references/setup.md から Ruleset とプレビューの説明を取り除く
   - 12 行（プレビューの有無の項目）、15 行（`brw gen-workflow` の案内）、90 行（Ruleset を迂回の保証に挙げる文）を直す。「Ruleset とフックを導入する」の節の Ruleset の部分（110–145 行付近）、151 行（`brw check --ruleset`）、終了コード表の 3 の行、181 行（Ruleset を外す手順）を削る。フックの導入の節は残す（完了の判定: 該当の語が無く、フックの導入の説明が残る）
   - _Boundary: C10 資料・メタデータ_
   - _Depends: 2.3_
