@@ -393,7 +393,7 @@ export const runGithubClientChecks = async (eq) => {
     [e3.GH_HOST, e3.GH_TOKEN, e3.GITHUB_TOKEN],
   ], [["github.com", TOKEN, undefined, undefined, undefined, "/h"], ["ghe.example.com", TOKEN, undefined], ["github.com", undefined, undefined]]);
   // BRW_ で始まる変数はすべて子プロセスから外れ、GH_ と PATH は残る（名前の列挙ではなく接頭辞の規則）
-  const brwBase = { PATH: "/bin", GH_FOO: "keep", BRW_SETUP_GH_TOKEN: "s", BRW_WORK_GH_TOKEN: "w", BRW_NO_GH: "1", BRW_ANYTHING_NEW: "x" };
+  const brwBase = { PATH: "/bin", GH_FOO: "keep", BRW_TEST_TOKEN_A: "s", BRW_TEST_TOKEN_B: "w", BRW_NO_GH: "1", BRW_ANYTHING_NEW: "x" };
   const eBrw = ghEnv("github.com", TOKEN, brwBase);
   eq("client/3.1 gh の環境は BRW_ で始まる変数をすべて外し、GH_ と PATH は残す", [
     Object.keys(eBrw).filter((k) => k.startsWith("BRW_")),
