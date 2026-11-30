@@ -82,5 +82,25 @@ BRW はコード量（`scripts/` 約 1.4 万行、`tests/`・`evals/` 約 3 万�
 - [x] brw-entry-unify -- `SKILL.md`・`references/`・導入手順（導入先の `AGENTS.md` に入れる 1 行の案内を含む）・フック／CLI の指示文を英語の手順に書き直して重複を削り（本リポジトリの `AGENTS.md` は追跡対象外なので対象にしない）、Claude と Codex で同じ内容を共有する。入口（skill の入れ方）の違いだけを残す。旧版からの移行手順を 1 か所に書く。Dependencies: brw-core-slim
 - [x] brw-test-rebuild -- 守る振る舞い（拒否・作成・公開・片付け）を検証する少数のテストと評価ケースに作り直し、旧テストを置き換える。Dependencies: brw-core-slim, brw-entry-unify, brw-fresh-start（完了済み）
 
+## Phase 3: 導入先リポジトリ内での完結（2026-11-30 再入場）
+
+### 背景
+BRW の Codex 向け skill・`brw` コマンド・フックの実体への参照が、導入先の外（`~/.local/share/`・`~/.agents/skills/`・`~/.local/bin/`）に染み出し、コミットされる `.codex/hooks.json` に利用者固有の絶対パスが入る。別の clone・利用者・クラウド環境でフックが動かない。cc-sdd-bootstrap 側で検出され、引き継ぎ文書が渡された（内容は `brw-repo-contained` の brief に取り込み済み）。
+
+### 方針（利用者の決定）
+- **Chosen**: BRW の実体は導入先内のコミット対象外ディレクトリに、必要なとき毎回取得する。取得のための最小の入口は、cc-sdd-bootstrap と同じ型で `.agent-hooks/` 配下に置いてコミットする。セッション開始前に読めないなどの不具合がある部分は `.agent-hooks/` 配下に vendor する（例外の範囲は PoC で確かめて設計で決める）。
+- 新しい仕様 `brw-repo-contained` を作る。既存の `brw-entry-unify`・`brw-fresh-start` は、前提（導入先の外の clone）の書き換えだけを行う。
+- 実装の順序は `brw-core-slim` の後、`brw-entry-unify` の前。
+
+### 既存仕様の更新（前提の書き換えのみ）
+- [ ] brw-entry-unify -- `references/install-codex.md` の前提（Git clone と `install-codex`）を、`brw-repo-contained` の方式に合わせる。Dependencies: brw-repo-contained
+- [ ] brw-fresh-start -- Codex が参照する clone の更新を、新しい配置に合わせる。Dependencies: brw-repo-contained
+
+### 新しい仕様
+- [ ] brw-repo-contained -- BRW の持ち方・`brw` の呼び方・フックの書式・Codex の skill 探索をリポジトリ内で完結させ、既存の導入先を移行する。Dependencies: brw-core-slim
+
+### 実装順の変更
+`brw-prune` → `brw-core-slim` → `brw-repo-contained` → `brw-entry-unify` → `brw-test-rebuild`。`brw-entry-unify` と `brw-test-rebuild` の Dependencies に `brw-repo-contained` を加える。
+
 ## Deferred
 - brw-install-flow -- BRW の導入・更新（`brw setup` と、プラグイン自体の更新の後の案内）で導入先が変わるとき、作業ブランチ → 分岐元への PR で入れる流れ。機能を足す仕様なので、簡略化の後に要否を判断する（利用者の決定）。仕様はまだ作っていない。
