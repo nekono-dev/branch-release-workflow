@@ -108,7 +108,7 @@
   - _Depends: 3.1, 3.2, 3.3_
   - _Requirements: 1.2, 2.1, 3.1, 4.4_
 
-- [ ] 4.2 (P) SKILL.md から削除機能の説明を取り除く
+- [x] 4.2 (P) SKILL.md から削除機能の説明を取り除く
   - 3 行目の description と 6 行目の見出しから「プレビュー」の語を削る。8 行目の「プレビュー」の語を削る。21 行の箇条書きは本文（`brw create` で作る）を残し、プレビューの文だけを削る。26 行の Ruleset の箇条を削る
   - 114–126 行の「プレビューURLの案内」の節を削除し、後続の見出しの番号を詰め、本文中の章番号の参照（22–23 行など）を合わせる
   - 205–209 行は `check` の行だけを残し（配備・provider の語を除く）、`gen-workflow`・`cleanup`・`render-wrangler`・`wrangler-config` の行を削除する。212 行の段落を削除する。214 行は宣言外のブランチの警告の説明を残し、「wrangler deploy か preview か」の語句と Cloudflare の説明を削る。228 行の「プレビューの公開先」の語と、241 行の資料の行を削る（完了の判定: SKILL.md に、プレビュー・Ruleset・削除したサブコマンドの語が無い（一般の配備ブランチの説明 49 行は残す。設計の判断）。章番号の参照が一致する）
@@ -189,3 +189,4 @@
 - `tests/*.mjs` の多くは関数を export するだけで、単独で `node tests/<file>.mjs` を実行しても何も判定しない（空振りで終了コード 0）。確認は `tests/selftest.mjs` の呼び出し（`eq`）経由か、一時ランナーで行う。
 - 3.1 の後、`node tests/selftest.mjs` は `tests/setup-cli.mjs` の旧形式の Ruleset 試験（`choiceJson` の ENOENT）で中断する。3.3 の後でないと全体は最後まで走らない。
 - 2.5 の「`BRW_` の変数を gh の子へ渡さない」規則で、偽 gh の設定先 `BRW_GH_SHIM_CONFIG`・`BRW_GH_SHIM_LOG` が届かなくなった（設計が見落とした）。利用者の承認のもと、試験側の名前を `GHSHIM_CONFIG`・`GHSHIM_LOG` に替えた（tests/support/gh-shim.mjs と integration-publish・integration-base-pr・integration-enforcement・integration-resume。3.4 に含める）。この修正後、`node tests/selftest.mjs` は終了コード 0（3500 件成功）。
+- 4.2 で SKILL.md の章番号が詰まった（旧 3→2、4→3、5→4）。`tests/instructions.mjs`（instructions/18.6・8.3・9.5 の 3 件が見出しと「4 章」を直書き）と `references/setup.md`（86・96 行の「4 章」）が古い参照になる。前者は 4.6、後者は 4.4 で合わせる。
