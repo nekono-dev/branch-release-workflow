@@ -1,6 +1,6 @@
 // 共通処理: 宣言ファイルの読み込み・検証、ブランチ判定、workflow の走査。
 // 外部依存なし（Node 標準ライブラリのみ）。
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -61,24 +61,28 @@ export function globToRegExp(glob) {
 
 export const matchesAny = (globs, branch) => globs.some((g) => globToRegExp(g).test(branch));
 
-// 宣言ファイルを読み込む。無ければ { config: null }、不正なら { error } を返す
+// 削除された機能（プレビュー・配備）の項目。検証せず、判定・既定値・案内に使わず、読み捨てる
+export const DROPPED_KEYS = ["preview", "deploy"];
+
+// 宣言ファイルを読み込む。無ければ { config: null }、不正なら { error } を返す。
+// ignored は生の宣言にあった読み捨ての項目名（無ければ空配列）
 export function loadConfig(root) {
   const rel = configRel(root);
   const path = join(root, rel);
   const legacy = rel === LEGACY_CONFIG_REL;
-  if (!existsSync(path)) return { config: null, path, legacy };
+  if (!existsSync(path)) return { config: null, path, legacy, ignored: [] };
   let raw;
   try {
     raw = JSON.parse(readFileSync(path, "utf8"));
   } catch (e) {
-    return { error: `${rel} の JSON が不正です: ${e.message}`, path, legacy };
+    return { error: `${rel} の JSON が不正です: ${e.message}`, path, legacy, ignored: [] };
   }
+  const ignored = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? DROPPED_KEYS.filter((k) => k in raw) : [];
   const errors = validateConfig(raw);
-  if (errors.length) return { error: `${rel} が不正です:\n- ${errors.join("\n- ")}`, path, legacy };
-  return { config: normalizeConfig(raw), path, legacy };
+  if (errors.length) return { error: `${rel} が不正です:\n- ${errors.join("\n- ")}`, path, legacy, ignored };
+  return { config: normalizeConfig(raw), path, legacy, ignored };
 }
 
-const PROVIDERS = ["none", "url-template", "cloudflare-previews"];
 export const PR_LANGUAGES = ["ja", "en"];
 
 export function validateConfig(c) {
@@ -128,70 +132,16 @@ export function validateConfig(c) {
       else if (!PR_LANGUAGES.includes(v)) errs.push(`pullRequest.language は ${PR_LANGUAGES.join(" / ")} のいずれかにしてください`);
     }
   }
-  if (c.preview !== undefined) {
-    const p = c.preview;
-    const provider = p.provider ?? (p.urlTemplate ? "url-template" : "none");
-    if (!PROVIDERS.includes(provider)) errs.push(`preview.provider は ${PROVIDERS.join(" / ")} のいずれかにしてください`);
-    if (provider !== "none" && typeof p.urlTemplate !== "string") errs.push("preview.urlTemplate が必要です（{alias} を含める）");
-    if (typeof p.urlTemplate === "string" && !p.urlTemplate.includes("{alias}")) errs.push("preview.urlTemplate には {alias} を含めてください");
-    if (p.aliasStripPrefix !== undefined && typeof p.aliasStripPrefix !== "string") errs.push("preview.aliasStripPrefix は文字列にしてください");
-    const targets = c.deploy?.targets && typeof c.deploy.targets === "object" ? Object.keys(c.deploy.targets) : null;
-    if (p.target !== undefined && (typeof p.target !== "string" || !targets?.includes(p.target)))
-      errs.push(`preview.target は deploy.targets の名前（${targets?.join(" / ") || "deploy が無い"}）にしてください`);
-    if (p.target === undefined && targets && provider === "cloudflare-previews") errs.push("deploy.targets があるときは preview.target（プレビューを作る配備先）が必要です");
-  }
-  if (c.deploy !== undefined) errs.push(...validateDeploy(c.deploy));
   return errs;
 }
-
-// ---- 配備先（deploy） ------------------------------------------------------
-
-export const DEFAULT_BRW_SOURCE = { repository: "https://github.com/nekono-dev/branch-release-workflow.git", ref: "main" };
-const DEPLOY_PROVIDERS = ["cloudflare-workers"];
-
-function validateDeploy(dp) {
-  const errs = [];
-  if (typeof dp !== "object" || dp === null || Array.isArray(dp)) return ["deploy はオブジェクトにしてください"];
-  const str = (v) => typeof v === "string" && v.length > 0;
-  if (!DEPLOY_PROVIDERS.includes(dp.provider)) errs.push(`deploy.provider は ${DEPLOY_PROVIDERS.join(" / ")} にしてください`);
-  if (!str(dp.template)) errs.push("deploy.template（wrangler 設定のテンプレートのパス）が必要です");
-  for (const k of ["output", "renderHook"]) if (dp[k] !== undefined && !str(dp[k])) errs.push(`deploy.${k} は空でない文字列にしてください`);
-  if (dp.brwSource !== undefined) {
-    const s = dp.brwSource;
-    if (typeof s !== "object" || s === null) errs.push("deploy.brwSource はオブジェクトにしてください（repository・ref）");
-    else {
-      if (s.repository !== undefined && !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\.git$/.test(s.repository)) errs.push("deploy.brwSource.repository は https://github.com/<owner>/<repo>.git の形にしてください");
-      if (s.ref !== undefined && !(str(s.ref) && (/^[0-9a-f]{40}$/.test(s.ref) || validBranchName(s.ref)))) errs.push("deploy.brwSource.ref はブランチ名か 40 桁のコミットにしてください");
-    }
-  }
-  const t = dp.targets;
-  if (typeof t !== "object" || t === null || Array.isArray(t) || !Object.keys(t).length) errs.push("deploy.targets に配備先を1つ以上書いてください");
-  else
-    for (const [name, v] of Object.entries(t)) {
-      const at = `deploy.targets.${name}`;
-      if (!/^[a-z][a-z0-9-]*$/.test(name)) errs.push(`${at}: 配備先の名前は英小文字・数字・ハイフンにしてください`);
-      if (typeof v !== "object" || v === null) { errs.push(`${at} はオブジェクトにしてください`); continue; }
-      if (!Array.isArray(v.branches) || !v.branches.length || v.branches.some((b) => !str(b))) errs.push(`${at}.branches は1つ以上の文字列の配列にしてください`);
-      if (v.worker !== undefined && !str(v.worker)) errs.push(`${at}.worker は空でない文字列にしてください`);
-      if (v.customDomain !== undefined && !(str(v.customDomain) && !/:\/\/|\//.test(v.customDomain))) errs.push(`${at}.customDomain はホスト名だけを書いてください（https:// や / を含めない）`);
-    }
-  return errs;
-}
-
-// git check-ref-format --branch 相当の簡易判定（git を呼ばずに検証するため）
-const validBranchName = (b) => !/(^[-/.]|\.\.|[\s~^:?*[\\]|@\{|\/\/|[/.]$|\.lock$)/.test(b);
 
 export function normalizeConfig(c) {
-  const preview = c.preview
-    ? { provider: c.preview.provider ?? (c.preview.urlTemplate ? "url-template" : "none"), ...c.preview }
-    : { provider: "none" };
-  const deploy = c.deploy
-    ? { output: "wrangler.jsonc", ...c.deploy, brwSource: { ...DEFAULT_BRW_SOURCE, ...(c.deploy.brwSource ?? {}) } }
-    : undefined;
+  // 読み捨ての項目は展開（...c）の前に除く。残すと結果に届いてしまう
+  const kept = Object.fromEntries(Object.entries(c).filter(([k]) => !DROPPED_KEYS.includes(k)));
   // 片付けは省略時に有効（false の明示だけが無効）、PR 本文の言語は省略時に日本語
   const afterPublish = { cleanup: c.afterPublish?.cleanup !== false };
   const pullRequest = { language: c.pullRequest?.language ?? "ja" };
-  const n = { baseBranch: "develop", maxNameLength: 54, ...c, preview, afterPublish, pullRequest, ...(deploy ? { deploy } : {}) };
+  const n = { baseBranch: "develop", maxNameLength: 54, ...kept, afterPublish, pullRequest };
   // 恒常的な分岐元は baseBranch と固定名の baseBranches だけ（一時的な brwBase は含めない）
   return { ...n, permanentBases: [...new Set([n.baseBranch, ...(c.baseBranches ?? [])])] };
 }
@@ -205,74 +155,6 @@ export const autoApproveOf = (config, registered) => {
 
 // 作業ブランチの切り出し元。create が記録した brwBase を優先し、無ければ宣言の baseBranch（公開と片付けで共用）
 export const branchBase = (cwd, config, branch) => git(cwd, "config", `branch.${branch}.brwBase`) || config.baseBranch;
-
-// ---- JSONC --------------------------------------------------------------
-
-// JSONC（コメント・末尾カンマ入りの JSON）を読む。文字列の中身は変えない
-export function parseJsonc(text) {
-  let out = "";
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === '"') {
-      let j = i + 1;
-      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
-      out += text.slice(i, j + 1);
-      i = j;
-    } else if (c === "/" && text[i + 1] === "/") {
-      while (i < text.length && text[i] !== "\n") i++;
-      out += "\n";
-    } else if (c === "/" && text[i + 1] === "*") {
-      i = text.indexOf("*/", i + 2);
-      if (i < 0) throw new Error("コメントが閉じていません");
-      i++;
-    } else out += c;
-  }
-  return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
-}
-
-// ---- 変数（${NAME}）の解決 ---------------------------------------------------
-
-const VAR_RE = /\$\{([A-Z_][A-Z0-9_]*)\}/g;
-export const varNames = (s) => typeof s === "string" ? [...s.matchAll(VAR_RE)].map((m) => m[1]) : [];
-
-// 宣言で変数を使える値（配備先の worker・customDomain、preview.urlTemplate）に出てくる変数名
-export function configVarNames(config) {
-  const vals = [config.preview?.urlTemplate];
-  for (const t of Object.values(config.deploy?.targets ?? {})) vals.push(t.worker, t.customDomain);
-  return [...new Set(vals.flatMap(varNames))];
-}
-
-// 変数の値を探す。環境変数（空は未設定とみなす）→ GitHub Variables（gh api）→ 無ければ null。
-// gh の結果は 1 回の実行の中で覚えておく。BRW_NO_GH=1 なら gh を使わない（テスト用）
-const ghCache = new Map();
-export function lookupVar(name, cwd) {
-  if (process.env[name]) return process.env[name];
-  if (process.env.BRW_NO_GH === "1") return null;
-  if (!ghCache.has(name)) {
-    // gh variable get は新しい gh にしか無いため、古い gh でも使える REST API で読む（{owner}/{repo} は gh が cwd のリポジトリで置き換える）
-    const r = spawnSync("gh", ["api", `repos/{owner}/{repo}/actions/variables/${name}`, "--jq", ".value"], { cwd, encoding: "utf8", timeout: 15000 });
-    ghCache.set(name, r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null);
-  }
-  return ghCache.get(name);
-}
-
-// 文字列の ${NAME} を解決する。戻り値: { value（未解決の変数は残す）, missing: 未解決の変数名[] }
-export function resolveVars(s, cwd) {
-  const missing = [];
-  const value = s.replace(VAR_RE, (all, name) => {
-    const v = lookupVar(name, cwd);
-    if (v === null) missing.push(name);
-    return v ?? all;
-  });
-  return { value, missing: [...new Set(missing)] };
-}
-
-// ---- プレビューの配信方式 ----------------------------------------------------
-
-// URL 雛形のホスト名（:// の後から最初の / まで）
-export const urlHost = (tpl) => (tpl.split("://")[1] ?? tpl).split("/")[0];
-// URL 雛形のホスト名が .workers.dev で終われば workers.dev 配信、それ以外は独自ドメイン配信（変数は解決せずに判定する）
-export const deliveryOf = (tpl) => (typeof tpl === "string" && urlHost(tpl).endsWith(".workers.dev") ? "workers-dev" : "custom-domain");
 
 // 'refs/heads/' を除いた短いブランチ名にする
 export const shortRef = (r) => r.replace(/^refs\/heads\//, "").replace(/^\+/, "");
@@ -303,12 +185,6 @@ export function classifyBranch(config, branch) {
 
 // ブランチ名 → alias（DNS ラベルになるため "/" を "-" に置き換える）
 export const aliasOf = (branch) => branch.replace(/\//g, "-");
-
-// ブランチ名 → プレビュー名。宣言の preview.aliasStripPrefix（例: "dev/"）があれば、その接頭辞を除いてから alias にする
-export const previewAliasOf = (config, branch) => {
-  const prefix = config.preview?.aliasStripPrefix ?? "";
-  return aliasOf(prefix && branch.startsWith(prefix) ? branch.slice(prefix.length) : branch);
-};
 
 // worktree の一覧（git worktree list --porcelain）。先頭が本体の作業ツリー。戻り値: { path, branch|null }[]
 export function worktrees(cwd) {

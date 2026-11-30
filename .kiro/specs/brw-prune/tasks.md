@@ -3,18 +3,18 @@
 凡例: `(P)` は並行して実行できるタスク（ファイルが重ならず、依存もない）。`_Boundary:_` は設計のコンポーネント名（C1 宣言の読み込み、C2 CLI の入口、C3 導入、C4 GitHub の土台、C5 案内文、C6 周辺モジュール、C7 試験、C8 実環境の観測、C9 評価、C10 資料・メタデータ）。
 
 - [ ] 1. 削除の前の基準を記録する
-- [ ] 1.1 削除前の全体の状態と、残す振る舞いの試験を記録する
+- [x] 1.1 削除前の全体の状態と、残す振る舞いの試験を記録する
   - `node tests/selftest.mjs` を実行し、終了コード 0 を記録する（完了の判定: 記録が残り、削除の前の基準が分かる）
   - 残す振る舞い（拒否・作成・公開・片付け・再開・導入・`--branches-only`）を検証する試験の項目を一覧にする（完了の判定: 一覧に各振る舞いの試験が 1 件以上ある）
   - _Requirements: 1.1, 6.1, 6.2, 6.4, 6.5, 6.6, 6.7, 7.1, 7.5_
 
-- [ ] 1.2 (P) 子プロセスの環境の非回帰の根拠を記録する
+- [x] 1.2 (P) 子プロセスの環境の非回帰の根拠を記録する
   - `git grep` で、`BRW_` で始まる変数を読む `gh` の呼び出しが無いことを確かめ、結果を記録する（完了の判定: 該当 0 件の確認結果が残る）
   - _Boundary: C4 GitHub の土台_
   - _Requirements: 6.3_
 
 - [ ] 2. 核の切り離しを行う（周辺モジュールを消す前に、核の import を外す）
-- [ ] 2.1 宣言の読み込みから preview・deploy を外し、読み捨てを加える
+- [x] 2.1 宣言の読み込みから preview・deploy を外し、読み捨てを加える
   - 検証と既定値から `preview`・`deploy` を外し、正規化の展開より前に除く（完了の判定: `preview`・`deploy` を含む宣言で検証が空配列を返し、結果に両項目が残らない）
   - `loadConfig` が、生の宣言にあった `preview`・`deploy` の項目名を `ignored` として返す（完了の判定: 含む宣言で `["preview", "deploy"]` の一部を返し、含まない宣言で空配列）
   - 配備・プレビューだけが使う補助関数と import（`parseJsonc`・変数の解決・URL の補助・`validateDeploy` など）を外す。`aliasOf` は残す（完了の判定: `lib.mjs` に削除対象の関数が無く、`aliasOf` が残る）
@@ -181,3 +181,8 @@
   - `.kiro/steering/product.md`・`tech.md`・`structure.md` から、プレビュー・配備・Ruleset の機能の説明と、削除した手順（検証の手順の `claude plugin` などは残す）を取り除き、残る機能に合わせる。`roadmap.md` は対象外（完了の判定: 3 ファイルにプレビュー・配備・Ruleset の機能の記述が無く、残る機能の説明と一致する）
   - _Depends: 5.5_
   - _Requirements: 7.2_
+
+## Implementation Notes
+- 基準（削除前）: `node tests/selftest.mjs` は終了コード 0、3798 件成功（約 5 分かかる）。`BRW_` 変数を読む `gh` 呼び出しは無く、`ghEnv`（github-client.mjs）が除外するだけ。
+- 2.1 以降、2.2・3.1・4.1 が済むまで `tests/selftest.mjs` は import の破損で通らない（想定どおり）。個別の試験（`node tests/<file>.mjs`）で確かめる。
+- ignored は DROPPED_KEYS の順（preview, deploy）で返る。
