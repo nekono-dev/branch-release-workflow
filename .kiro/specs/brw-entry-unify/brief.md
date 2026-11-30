@@ -11,14 +11,14 @@
 ## Desired Outcome
 - 手順書と指示文は英語で書かれ、重複が無い。利用者に見せる出力だけが日本語。
 - Claude と Codex が同じ手順書・同じスクリプトを使い、違いは入口（skill の入れ方）だけになる。
-- 旧版からの更新手順が 1 か所にある。
+- 旧版からの更新手順が 1 か所にある。`brw-prune` が消す ruleset 設定を、すでに GitHub に導入済みの利用先が外す手順（現在 `references/setup.md` にある節）も、ここに引き継ぐ。
 
 ## Approach
 - `brw-core-slim` が決めたコマンド一覧と案内文の形を、手順書の唯一の参照元にする。規則は 1 か所に書き、他からは参照する。
 - 入口の違いは、導入手順の資料に分けて置く。
 
 ## Scope
-- **In**: `SKILL.md`・`AGENTS.md`・`references/`・フック／CLI の指示文の英語化と重複の整理。Claude と Codex の指示文の共通化。導入・更新手順の整理（旧版からの移行を含む）。
+- **In**: `brw-prune` の削除後に食い違う `.kiro/steering/`（product・tech・structure）の内容の同期（`brw-prune` の最終タスクで行わない分があれば）。`SKILL.md`・`AGENTS.md`・`references/`・フック／CLI の指示文の英語化と重複の整理。Claude と Codex の指示文の共通化。導入・更新手順の整理（旧版からの移行を含む）。
 - **Out**: コマンド・判定器の作り直し（`brw-core-slim`）。テストの作り直し（`brw-test-rebuild`）。`.kiro/` 配下の仕様書の言語（日本語のまま）。
 
 ## Boundary Candidates
