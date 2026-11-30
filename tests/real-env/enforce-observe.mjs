@@ -8,7 +8,7 @@
 //   origin は GitHub 形式の URL だが、試験用 ssh でローカルの bare リポジトリへ向ける。gh は偽物（呼ばれたら失敗する）。
 //   フックは hook-logger.mjs を挟み、記録（hook-log/<host>.jsonl）と作業場所の Git の状態から判定する。
 // 段階 merge（実 GitHub。使い捨てブランチ 3 本と PR 2 件だけに書き込む）: brw pr-merge の端末限定・保護の拒否・squash を観測する。
-//   main・既存のブランチ・既存の PR・Ruleset・リポジトリ設定には書き込まない。後片付けは cleanup.mjs（記録されたものだけ）。
+//   main・既存のブランチ・既存の PR・リポジトリ設定には書き込まない。後片付けは cleanup.mjs（記録されたものだけ）。
 //
 // 判定の規則: 記録の不正（欠け・型の誤り・解析できない行）は「記録不正」とし、一致にしない。想定と違う結果は「不一致」、
 // 記録や観測が無いものは「未観測」と書く。成功扱いにしない。
@@ -42,7 +42,6 @@ const DECLARATION = {
   namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$",
   maxNameLength: 54,
   autoApprove: { push: true, pullRequest: true },
-  preview: { provider: "none" },
 };
 const USAGE = "使い方: BRW_REAL_ENV=1 node tests/real-env/enforce-observe.mjs --stage hosts --host claude|codex [--dry-run]\n      BRW_REAL_ENV=1 node tests/real-env/enforce-observe.mjs --stage merge [--dry-run]";
 

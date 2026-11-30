@@ -13,7 +13,7 @@ import { gitOut, mkRepoWithRemote, mkWorktree } from "./support/git-fixture.mjs"
 
 const BRW = brwEntry();
 // 開発ブランチ dev/*、保護 main、分岐元 develop
-const CFG = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop", namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$", preview: { provider: "none" } };
+const CFG = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop", namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$" };
 // 開発の名前のまま恒常的な分岐元に指定したブランチ
 const CFG_LEGACY = { ...CFG, baseBranches: ["dev/legacy"] };
 // マージ commit の作成に必要な作者情報（利用者の Git 設定に左右されないため）

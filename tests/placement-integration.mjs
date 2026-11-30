@@ -15,7 +15,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const BRW = brwEntry();
 const SCRIPTS = join(here, "..", "scripts");
 // 開発ブランチ dev/*、保護 main、分岐元 develop（branch-ops の宣言と同じ）
-const CFG = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop", namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$", preview: { provider: "none" } };
+const CFG = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop", namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$" };
 // 利用者の Git 設定に左右されないための作者情報
 const ID = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 // 無視の警告の文言（この出現回数で数える）

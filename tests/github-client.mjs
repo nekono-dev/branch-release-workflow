@@ -70,7 +70,7 @@ export const runGithubClientChecks = async (eq) => {
     await s5.request(T, "PUT", "/repos/acme/app/pulls/1/merge", { merge_method: "squash" }),
     await s5.request(T, "POST", "/repos/acme/app/pulls/1/merge", {}),
     await s5.request(T, "PATCH", "/repos/acme/app/git/refs/heads/main", { sha: "x" }),
-    await s5.request(T, "DELETE", "/repos/acme/app/rulesets/1", {}),
+    await s5.request(T, "DELETE", "/repos/acme/app/git/refs/heads/dev/old", {}),
     await s5.request(T, "POST", "/graphql", { query: "mutation{mergePullRequest}" }),
     await s5.request(T, "POST", "/repos/acme/app/pulls", undefined),
   ];
@@ -392,6 +392,13 @@ export const runGithubClientChecks = async (eq) => {
     [e2.GH_HOST, e2.GH_ENTERPRISE_TOKEN, e2.GH_TOKEN],
     [e3.GH_HOST, e3.GH_TOKEN, e3.GITHUB_TOKEN],
   ], [["github.com", TOKEN, undefined, undefined, undefined, "/h"], ["ghe.example.com", TOKEN, undefined], ["github.com", undefined, undefined]]);
+  // BRW_ で始まる変数はすべて子プロセスから外れ、GH_ と PATH は残る（名前の列挙ではなく接頭辞の規則）
+  const brwBase = { PATH: "/bin", GH_FOO: "keep", BRW_TEST_TOKEN_A: "s", BRW_TEST_TOKEN_B: "w", BRW_NO_GH: "1", BRW_ANYTHING_NEW: "x" };
+  const eBrw = ghEnv("github.com", TOKEN, brwBase);
+  eq("client/3.1 gh の環境は BRW_ で始まる変数をすべて外し、GH_ と PATH は残す", [
+    Object.keys(eBrw).filter((k) => k.startsWith("BRW_")),
+    [eBrw.GH_FOO, eBrw.PATH],
+  ], [[], ["keep", "/bin"]]);
   eq("client/3.1 応答ヘッダーは許可リスト（x-oauth-scopes）だけを残す", pickHeaders("HTTP/2.0 200 OK\r\nX-OAuth-Scopes: repo, workflow\r\nSet-Cookie: a=b\r\n\r\n{}"), { "x-oauth-scopes": "repo, workflow" });
   const scopesFake = createGitHubSession({ host: "github.com", token: TOKEN, transport: viaFake(createFakeGitHub({ routes: { "GET /user": { status: 200, body: { login: "u" }, headers: { "x-oauth-scopes": "public_repo" } } } })) });
   const sc = await scopesFake.checkAuth();

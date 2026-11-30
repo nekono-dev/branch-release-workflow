@@ -100,8 +100,8 @@ export const runIntegrationResumeChecks = async (eq) => {
       GIT_TERMINAL_PROMPT: "0",
       BRW_TEST_BARE: r.remote,
       BRW_TEST_SSHLOG: r.sshLog,
-      BRW_GH_SHIM_CONFIG: gh ?? r.gh,
-      BRW_GH_SHIM_LOG: r.ghLog,
+      GHSHIM_CONFIG: gh ?? r.gh,
+      GHSHIM_LOG: r.ghLog,
     };
     delete e.CLAUDE_PROJECT_DIR;
     return e;

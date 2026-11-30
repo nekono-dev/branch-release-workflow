@@ -51,12 +51,7 @@ if [ "$variant" != no-config ]; then
   "protectedBranches": ["main", "develop"],
   "baseBranch": "develop",
   "namePattern": "^dev/[a-z0-9]+(-[a-z0-9]+)*$",
-  "maxNameLength": 54,
-  "preview": {
-    "provider": "url-template",
-    "urlTemplate": "https://{alias}.preview.example.com",
-    "aliasStripPrefix": "dev/"
-  }
+  "maxNameLength": 54
 }
 JSON
   if [ "$variant" = base-ahead ]; then

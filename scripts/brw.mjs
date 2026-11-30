@@ -18,30 +18,21 @@
 //   publish --work <id> --plan <計画 ID> [--title <t> --body-file <path>]   計画どおりに push し、保護対象は PR を作成・再利用する（--confirmed は利用者が自分の端末で実行するときだけ有効）
 //   pause --work <id> --reason <理由>   作業の次の公開を保留する（再開は work resume）
 //   pr-merge <PR 番号>         取り込み先が恒常的な分岐元の PR を、利用者の端末で確認してから squash でマージする（エージェントからは実行できない）。終了コード: 0 マージ済み、1 実行せず・失敗、2 使い方
-//   url [ブランチ]             プレビューURLを表示
-//   check [--branches-only] [--ruleset]  宣言・workflow・provider 設定の整合検査。続けてフックの稼働を経路ごとに表示し、--ruleset で Ruleset の状態を読み取りで検査する
-//                              終了コード: 0 問題なし、1 宣言・整合の誤りや Ruleset のずれ、3 Ruleset の確認不能・過去の選択が読めない保留（見送り・未選択は 0）（フックの状態は終了コードに含めない）
-//   setup [--ruleset on|off]   導入: 対象候補を表示し、フックを登録する。Ruleset は既定 off（--ruleset on か対話で y のときだけ適用する）
-//                              非対話で採否が無ければ見送る（通信なし・フックは進める）。過去の選択が読めないときだけ保留する。終了コード: 0 完了・見送り、1 誤り、2 使い方、3 保留
+//   check [--branches-only]    宣言・workflow の整合検査と、読み捨てた項目の注意を出す。続けてフックの稼働を経路ごとに表示する（--branches-only は宣言と分岐の整合だけを見る）
+//                              終了コード: 0 問題なし、1 宣言・整合の誤り（フックの状態と読み捨ての注意は終了コードに含めない）
+//   setup                      導入: フックを登録する
 //   setup --migrate [--keep-confirm push|pullRequest|all]   旧パス .claude/branch-release-workflow.json の宣言を新しいパスへ移行する（明示時のみ書き込み。旧パスは残す）
-//   gen-workflow [preview|deploy] [--write]  preview（provider）または deploy（配備先）の workflow 雛形を出力（--write で .github/workflows/<種類>.yaml へ）
-//   cleanup <ブランチ> [--execute]  provider 固有の後始末（既定は表示のみ）
-//   wrangler-config [ファイル] [--write]  独自ドメインの有効状況と配信方式に応じて wrangler 設定の workers_dev / preview_urls を設定（配備先を宣言しない構成）
-//   render-wrangler --target <配備先> [--write]  テンプレートから配備先の wrangler 設定を生成（--write で生成先へ書き renderHook を呼ぶ）
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CONFIG_REL, autoApproveOf, configRel, branchBase, checkName, classifyBranch, configCommitted, configMatchesHead, currentBranch, enabledInRepo, git, globToRegExp, judgeBranch, loadConfig, matchesAny, repoRoot,
-  scanWorkflows, shortRef, undeclaredCiBranches, aliasOf, worktrees, deliveryOf,
+  scanWorkflows, shortRef, undeclaredCiBranches, aliasOf, worktrees,
 } from "./lib.mjs";
-import { getProvider, previewUrl, previewUrlInfo } from "./providers/index.mjs";
 import { denyOfCommand, remainderGuidanceForCwd } from "./agent-hooks.mjs";
 import { mainWorktreeOf, visible } from "./work-remainder.mjs";
 import { readRecords } from "./resume-record.mjs";
-import * as deployCf from "./deploy/cloudflare-workers.mjs";
-import { applyWorkersDev } from "./providers/cloudflare-previews.mjs";
 import { carryChanges } from "./carry.mjs";
 import { finishBlocker, recordedState, removeBranch } from "./cleanup.mjs";
 import { removeWorkRecordAt } from "./publish.mjs";
@@ -511,8 +502,6 @@ async function create(args) {
     }
   }
   git(root, "config", `branch.${branch}.brwBase`, base); // finish が取り込み先を判定するため
-  const url = previewUrl(config, branch);
-  if (url) console.log(`プレビューURL（push 後）: ${url}`);
 }
 
 // 新しい worktree で Codex のフックが読まれるようにする。Codex は linked worktree で親チェックアウトの .codex/hooks.json を読むが、
@@ -721,8 +710,6 @@ async function resume(args) {
   restoreBase(main.path, config, branch);
   console.log(`リモートから取得し直して worktree を作りました: ${branch}\n  worktree: ${wt}`);
   hooksForWorktree(main.path, wt);
-  const url = previewUrl(config, branch);
-  if (url) console.log(`プレビューURL（push 後）: ${url}`);
   warnIfNotIgnored();
 }
 
@@ -790,21 +777,10 @@ function prTemplate(args) {
   emitBody(bodyPathOf(main, branch), { worktree: cwd, language, base, planned: planned?.files ?? [], verification: ver?.summary ?? null, failed: ver ? ver.passed === false : false }, language);
 }
 
-function url(args) {
-  const root = repoRoot(process.cwd()) ?? fail("git リポジトリ内で実行してください。", 2);
-  const config = need(root);
-  const branch = args[0] ?? currentBranch(root) ?? fail("ブランチを特定できません。", 2);
-  if (config.preview.provider === "none") fail("宣言の preview が無効（provider: none）のため、プレビューURLはありません。");
-  if (!matchesAny(config.workBranches, branch) || checkName(config, branch)) fail(`ブランチ '${branch}' は作業ブランチの命名規則に合わないため、プレビューは発行されません。`);
-  const { url: u, missing } = previewUrlInfo(config, branch, root);
-  console.log(u);
-  if (missing.length) console.error(`注意: 変数 ${missing.join(", ")} を解決できませんでした（環境変数か GitHub Variables を設定してください）。`);
-}
-
-// 終了コードを返す（既存の宣言・workflow の誤りは 1）。フックと Ruleset の状態は setup-cli の追加節で表示する（7.3）
+// 終了コードを返す（既存の宣言・workflow の誤りは 1）。読み捨てた項目は注意だけを出し、終了コードには影響させない（5.3）。
+// フックの状態は setup-cli の追加節で表示する（7.3）
 async function check(args = []) {
-  if (args.some((arg) => !["--branches-only", "--ruleset"].includes(arg))) fail("使い方: check [--branches-only] [--ruleset]", 2);
-  if (args.includes("--branches-only") && args.includes("--ruleset")) fail("--branches-only と --ruleset は同時に使えません（--branches-only は宣言と分岐の整合だけを見ます）。", 2);
+  if (args.some((arg) => arg !== "--branches-only")) fail("使い方: check [--branches-only]", 2);
   const root = repoRoot(process.cwd()) ?? fail("git リポジトリ内で実行してください。", 2);
   const config = need(root);
   const findings = [];
@@ -812,79 +788,17 @@ async function check(args = []) {
     findings.push({ level: "error", message: `${configRel(root)} が commit されていません。CI やほかの clone から宣言が見えないため、commit してリポジトリに登録してください。` });
   for (const f of undeclaredCiBranches(config, scanWorkflows(root)))
     findings.push({ level: "warn", message: `${f.file}: push 対象 '${f.glob}' が宣言の workBranches / protectedBranches に含まれません（意図しない CI/デプロイの可能性）。` });
-  if (!args.includes("--branches-only")) {
-    if (config.deploy) findings.push(...deployCf.check(root, config));
-    findings.push(...getProvider(config).check(root, config));
-  }
+  // 読み捨てた項目（削除された機能の宣言）は、項目があるときだけ 1 行の注意にする
+  const { ignored } = loadConfig(root);
+  if (ignored.length)
+    findings.push({ level: "warn", message: `宣言の ${ignored.join("、")} は削除された機能のため読み捨てています（動作には影響しません。宣言から削除してください）。` });
   for (const f of findings) console.log(`${f.level === "error" ? "ERROR" : "WARN "} ${f.message}`);
-  console.log("\n注意: workflow が本番向けかどうか（wrangler deploy か preview か等）と、リポジトリ外の設定（Pages の本番ブランチ等）は機械判定できません。");
+  console.log("\n注意: workflow の用途（本番向けかどうか）は機械判定できません。");
   const configFailed = findings.some((f) => f.level === "error");
   if (!findings.length) console.log("整合性の問題は見つかりませんでした。");
   if (args.includes("--branches-only")) return configFailed ? 1 : 0;
-  const state = await runStateCheck(root, { ruleset: args.includes("--ruleset") });
+  const state = await runStateCheck(root);
   return configFailed ? 1 : state;
-}
-
-function genWorkflow(args) {
-  const root = repoRoot(process.cwd()) ?? fail("git リポジトリ内で実行してください。", 2);
-  const config = need(root);
-  const kind = args.find((a) => !a.startsWith("--")) ?? "preview";
-  if (!["preview", "deploy"].includes(kind) || args.some((a) => a.startsWith("--") && a !== "--write")) fail("使い方: gen-workflow [preview|deploy] [--write]", 2);
-  let text;
-  if (kind === "deploy") text = config.deploy ? deployCf.workflow(config) : fail("宣言に deploy（配備先）がありません。");
-  else text = getProvider(config).workflow(config) ?? fail(`provider '${config.preview.provider}' には workflow 雛形がありません。`);
-  if (!args.includes("--write")) return process.stdout.write(text);
-  const path = join(root, `.github/workflows/${kind}.yaml`);
-  if (existsSync(path)) fail(`${path} は既に存在します（上書きしません）。`);
-  mkdirSync(join(root, ".github/workflows"), { recursive: true });
-  writeFileSync(path, text);
-  console.log(`作成しました: ${path}`);
-}
-
-function cleanup(args) {
-  const root = repoRoot(process.cwd()) ?? fail("git リポジトリ内で実行してください。", 2);
-  const config = need(root);
-  const branch = args.find((a) => !a.startsWith("--")) ?? fail("使い方: cleanup <ブランチ> [--execute]", 2);
-  const c = getProvider(config).cleanup(config, branch, root);
-  if (!c) return console.log(`provider '${config.preview.provider}' には後始末がありません。`);
-  if (c.error) fail(c.error);
-  console.log(`${c.cmd} ${c.args.join(" ")}`);
-  if (!args.includes("--execute")) return console.log("（表示のみ。実行するには --execute）");
-  process.exit(spawnSync(c.cmd, c.args, { cwd: root, stdio: "inherit" }).status ?? 1);
-}
-
-// 宣言ファイルや git リポジトリが無くても動く（CI の設定生成でも使えるようにするため）。
-// 宣言が読めれば、その urlTemplate から配信方式を判定する。読めなければ独自ドメイン配信として扱う
-function wranglerConfig(args) {
-  const root = repoRoot(process.cwd());
-  const { config } = root ? loadConfig(root) : {};
-  const delivery = config?.preview?.provider === "none" ? "custom-domain" : deliveryOf(config?.preview?.urlTemplate);
-  const file = args.find((a) => !a.startsWith("--")) ?? "wrangler.jsonc";
-  if (!/\.jsonc?$/.test(file)) fail(`${file} は JSONC / JSON ではありません（toml は対象外です）。`);
-  if (!existsSync(file)) fail(`${file} が見つかりません。`);
-  let r;
-  try {
-    r = applyWorkersDev(readFileSync(file, "utf8"), delivery);
-  } catch (e) {
-    fail(`${file} を処理できません: ${e.message}`);
-  }
-  if (!args.includes("--write")) return process.stdout.write(r.text);
-  writeFileSync(file, r.text);
-  console.log(`${file}: 有効な独自ドメインが${r.active ? "ある" : "ない"}${delivery === "workers-dev" ? "（workers.dev 配信）" : ""}ため workers_dev: ${r.want.workers_dev} / preview_urls: ${r.want.preview_urls} にしました`);
-}
-
-// 共有テンプレートと宣言から、指定した配備先の wrangler 設定を生成する。
-function renderWrangler(args) {
-  const root = repoRoot(process.cwd()) ?? process.cwd();
-  const config = need(root);
-  if (!config.deploy) fail("宣言に deploy（配備先）がありません。配備先を宣言しない構成では wrangler-config を使います。");
-  const ti = args.indexOf("--target");
-  const target = ti >= 0 ? args[ti + 1] : undefined;
-  if (!target || args.some((a, i) => a !== "--write" && i !== ti && i !== ti + 1)) fail("使い方: render-wrangler --target <配備先> [--write]", 2);
-  const r = deployCf.render(root, config, target);
-  if (r.error) fail(r.error);
-  if (!args.includes("--write")) return process.stdout.write(r.text);
-  process.exit(deployCf.writeAndHook(root, config, target, r));
 }
 
 // 手順書の経路で、共通の判定の拒否を必ず止める操作の種類: ブランチの作成・再開（create）と PR 作成（pr-create）
@@ -924,11 +838,11 @@ const isMain = process.argv[1] && fileURLToPath(import.meta.url) === realpathSyn
 if (isMain) {
   const [sub, ...rest] = process.argv.slice(2);
   const cmds = {
-    guard, hook, create, finish, resume, merge, url, "pr-template": prTemplate,
-    pr: async (a) => { process.exitCode = await runPr(a); }, "gen-workflow": genWorkflow,
+    guard, hook, create, finish, resume, merge, "pr-template": prTemplate,
+    pr: async (a) => { process.exitCode = await runPr(a); },
     // 導入・移行と状態検査（7.3）。終了コードは各関数が返す
     check: async (a) => { process.exitCode = await check(a); },
-    setup: async (a) => { process.exitCode = await runSetup(a); }, cleanup, "wrangler-config": wranglerConfig, "render-wrangler": renderWrangler,
+    setup: async (a) => { process.exitCode = await runSetup(a); },
     // 完了公開（7.2）。終了コードは各関数が返す
     work: async (a) => { process.exitCode = await runWork(a); },
     publish: async (a) => { process.exitCode = await runPublish(a); },

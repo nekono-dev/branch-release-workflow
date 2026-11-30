@@ -38,7 +38,6 @@ const CONFIG = {
   namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$",
   maxNameLength: 54,
   autoApprove: { push: true, pullRequest: true },
-  preview: { provider: "none" },
 };
 
 const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=obs", "-c", "user.email=obs@example.com", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();

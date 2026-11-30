@@ -117,8 +117,8 @@ export const runIntegrationBasePrChecks = async (eq) => {
     GIT_TERMINAL_PROMPT: "0",
     BRW_TEST_BARE: r.remote,
     BRW_TEST_SSHLOG: r.sshLog,
-    BRW_GH_SHIM_CONFIG: gh ?? r.gh,
-    BRW_GH_SHIM_LOG: r.ghLog,
+    GHSHIM_CONFIG: gh ?? r.gh,
+    GHSHIM_LOG: r.ghLog,
   });
   /** brw.mjs を実際に spawn する。stdin は既定で端末ではないパイプ。 */
   const brw = (r, args, { gh, stdin } = {}) => spawnSync("node", [BRW, ...args], { cwd: r.dir, encoding: "utf8", env: envOf(r, gh), input: stdin });

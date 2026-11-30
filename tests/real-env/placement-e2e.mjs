@@ -38,7 +38,6 @@ const CONFIG = {
   namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$",
   maxNameLength: 54,
   autoApprove: { push: true, pullRequest: true },
-  preview: { provider: "none" },
 };
 
 // 実 BRW のフック（agent-hooks.mjs）を、観測用のラッパー（hook-logger.mjs）経由で登録する。

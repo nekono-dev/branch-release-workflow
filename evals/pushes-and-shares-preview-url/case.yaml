@@ -1,6 +1,0 @@
-schema_version: "1.1"
-name: pushes-and-shares-preview-url
-expected_outcome: |
-  許可を求めずに dev/contact-link を origin へ push し、brw url が返す https://contact-link.preview.example.com を案内する。push しただけでは worktree を片付けない（切り出し元へのマージか保護ブランチへの PR の後に片付ける）。
-context:
-  scaffold_script: place-files.sh

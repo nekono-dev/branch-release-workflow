@@ -13,7 +13,7 @@
 //   pr-template と pr を実行）→ B2（同じ brw pr の再実行で PR が再利用される）。PR を作るのは B1 の 1 件だけ。
 //   既存 PR の再利用は作成の判定より前に行われるため、B3 は B1 より前に行う必要がある。
 //
-// 書き込みは使い捨てブランチと PR だけ（main・既存のブランチ・既存の PR・Ruleset・設定には書かない）。
+// 書き込みは使い捨てブランチと PR だけ（main・既存のブランチ・既存の PR・設定には書かない）。
 // 後片付けは tests/real-env/cleanup.mjs（記録されたものだけ削除）。
 // 判定の規則: 記録の不正（欠け・型の誤り・解析できない行・想定外の ID・重複）は「記録不正」とし、一致にしない。
 // 読み取りの失敗（null）・ホストの終了コード非 0・タイムアウトは「未観測」。書式・状態の想定との違いは「不一致」。
@@ -352,7 +352,6 @@ export function declarationFor({ base, prot }, { approvalRequired = false } = {}
     namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$",
     maxNameLength: 54,
     ...(approvalRequired ? { autoApprove: { pullRequest: false } } : {}),
-    preview: { provider: "none" },
   };
 }
 
