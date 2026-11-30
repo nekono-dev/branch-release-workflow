@@ -6,9 +6,5 @@
   "maxNameLength": 54,
   "autoApprove": { "push": true, "pullRequest": true, "commit": true },
   "afterPublish": { "cleanup": true },
-  "pullRequest": { "language": "ja" },
-  "preview": {
-    "provider": "cloudflare-previews",
-    "urlTemplate": "https://{alias}.example.com"
-  }
+  "pullRequest": { "language": "ja" }
 }

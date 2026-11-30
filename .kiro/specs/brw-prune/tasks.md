@@ -129,7 +129,7 @@
   - _Depends: 2.3_
   - _Requirements: 4.5_
 
-- [ ] 4.5 (P) 宣言例・本リポジトリの宣言・プラグインのメタデータを直す
+- [x] 4.5 (P) 宣言例・本リポジトリの宣言・プラグインのメタデータを直す
   - `assets/config.example.json` と `.branch-release-workflow.json` から `preview` の項目を削除し、直前の項目の末尾のカンマを直す（完了の判定: 両ファイルが正しい JSON で、`preview` が無い）
   - `.claude-plugin/plugin.json`（5 行目）と `.claude-plugin/marketplace.json`（9 行目）の description から「プレビュー」の語を削る（完了の判定: `claude plugin validate .` が通る前提の JSON が正しい）
   - _Boundary: C10 資料・メタデータ_
