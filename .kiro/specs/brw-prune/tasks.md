@@ -22,7 +22,7 @@
   - _Depends: 1.1_
   - _Requirements: 1.2, 2.1, 5.1, 5.2, 5.3, 5.4_
 
-- [ ] 2.2 CLI から周辺のサブコマンドと分岐を外し、読み捨ての注意を加える
+- [x] 2.2 CLI から周辺のサブコマンドと分岐を外し、読み捨ての注意を加える
   - ディスパッチ表から `url`・`gen-workflow`・`cleanup`・`wrangler-config`・`render-wrangler` を外し、それぞれの関数を削除する（完了の判定: これらを実行すると終了コード 2 になる）
   - `create` の push 後のプレビュー URL の 2 行を削除する。`resume` は取得経路の 724–725 行の 2 行だけを削除する（完了の判定: 作成と再開の出力にプレビューの語が無い）
   - `check` から配備・provider の検査と `--ruleset` を外し、注意文の「wrangler deploy か preview か」を書き換える（完了の判定: `check` の出力に配備・provider の検査が無く、使い方は `check [--branches-only]`）
