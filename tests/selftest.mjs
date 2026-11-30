@@ -67,6 +67,7 @@ import { runFreshStartBrwChecks } from "./fresh-start-brw.mjs";
 import { runFreshStartDistChecks } from "./fresh-start-dist.mjs";
 import { runResumeRecordChecks, runResumeRecordStrictChecks } from "./resume-record.mjs";
 import { runResumeListChecks } from "./resume-list.mjs";
+import { runPruneEquivalenceChecks } from "./prune-equivalence.mjs";
 import { runUserPromptSubmitChecks } from "./user-prompt-submit.mjs";
 import { decideHook } from "../scripts/agent-hooks.mjs";
 import { gitOut, mkRepoWithRemote } from "./support/git-fixture.mjs";
@@ -561,6 +562,9 @@ await runFreshStartDistChecks(eq);
 await runResumeRecordChecks(eq);
 await runResumeRecordStrictChecks(eq);
 await runResumeListChecks(eq);
+
+// ---- 読み捨ての同等性（brw-prune 5.1〜5.3）：削除済みの preview・deploy の有無で結果が変わらない ----
+await runPruneEquivalenceChecks(eq);
 
 console.log(failed ? `\n${failed} 件失敗` : "\nすべて成功");
 process.exit(failed ? 1 : 0);

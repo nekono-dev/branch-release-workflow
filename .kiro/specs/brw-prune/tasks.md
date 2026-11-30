@@ -143,7 +143,7 @@
   - _Requirements: 4.5, 7.1_
 
 - [ ] 5. 統合と検証
-- [ ] 5.1 読み捨ての同等性を試験する
+- [x] 5.1 読み捨ての同等性を試験する
   - `preview`・`deploy` を含む宣言と含まない宣言（それ以外は同一）で、`brw create` の結果、保護ブランチの直接の commit・push の判定、`brw check --branches-only` の終了コード、`brw finish` の片付けの結果、`brw publish` の計画の結果が同じことを確かめる（既存の `tests/integration-publish.mjs` と `tests/cleanup.mjs` の宣言を 2 通りで実行する）（完了の判定: 試験が通り、結果が 2 通りで一致する）
   - _Boundary: C7 試験_
   - _Depends: 2.1, 2.2, 3.4_
