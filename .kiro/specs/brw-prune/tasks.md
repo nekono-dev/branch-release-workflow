@@ -40,7 +40,7 @@
   - _Depends: 1.1_
   - _Requirements: 3.2, 3.4, 3.5, 6.6_
 
-- [ ] 2.4 (P) GitHub の土台から Ruleset の読み書きを外す
+- [x] 2.4 (P) GitHub の土台から Ruleset の読み書きを外す
   - Ruleset の一覧・詳細・実効ルール・作成・squash 設定の読み取りと、それを支える内部の定数・関数を削除する。`dispatch` の `branchRules`・`rulesetCreate` の許可を削除する。`okBranch`・`strOrNull` は他で使われなければ削除する（完了の判定: PR の取得・作成・マージの試験が変更なしで通る）
   - _Boundary: C4 GitHub の土台_
   - _Depends: 1.2, 1.1_
