@@ -79,7 +79,7 @@ BRW はコード量（`scripts/` 約 1.4 万行、`tests/`・`evals/` 約 3 万�
 - [x] brw-prune -- プレビュー・配備（Cloudflare 等）・ruleset 関連の機能と、その試験・評価・資料を削除する。核のコマンドには触れない。Dependencies: none
 - [x] brw-core-slim -- 判定器を 1 つにそろえ（フックと `guard` が同じ判定を呼ぶ）、コマンドの数と引数を減らし、拒否・案内の出力を「そのまま実行できる 1 コマンド」の形にそろえる。周辺の補助手順（`resume-record`・`carry`・`tidy`・`work-remainder`）は核に必要なものだけ残す。出力は日本語。Dependencies: brw-prune
 - [x] brw-entry-unify -- `SKILL.md`・`AGENTS.md`・`references/`・フック／CLI の指示文を英語の手順に書き直して重複を削り、Claude と Codex で同じ内容を共有する。入口（skill の入れ方）の違いだけを残す。旧版からの移行手順を 1 か所に書く。Dependencies: brw-core-slim
-- [ ] brw-test-rebuild -- 守る振る舞い（拒否・作成・公開・片付け）を検証する少数のテストと評価ケースに作り直し、旧テストを置き換える。Dependencies: brw-core-slim, brw-entry-unify
+- [x] brw-test-rebuild -- 守る振る舞い（拒否・作成・公開・片付け）を検証する少数のテストと評価ケースに作り直し、旧テストを置き換える。Dependencies: brw-core-slim, brw-entry-unify
 
 ## Deferred
 - brw-install-flow -- BRW の導入・更新（`brw setup` と、プラグイン自体の更新の後の案内）で導入先が変わるとき、作業ブランチ → 分岐元への PR で入れる流れ。機能を足す仕様なので、簡略化の後に要否を判断する（利用者の決定）。仕様はまだ作っていない。
