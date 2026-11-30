@@ -55,6 +55,7 @@ import { previewTidy } from "./tidy.mjs";
 import * as publishState from "./publish.mjs";
 import { runSetup, runStateCheck } from "./setup-cli.mjs";
 import { ignoreStatus, ignoreWarning, legacyMoveGuidance, placementOf, placementRoot, placementZone } from "./placement.mjs";
+import { freshStart } from "./brw-fresh.mjs";
 
 // ---- フック用: シェルコマンドから git commit / push を抽出 --------------------------
 
@@ -430,7 +431,7 @@ function carryInto({ root, main, wt, branch, start, rel, moved }) {
 // 配置先の所属を判定できないときの理由（create・resume で共通。要件 5.1）
 const UNKNOWN_PLACEMENT = "配置先の状態を判定できません（配置先やその親のディレクトリがシンボリックリンクなど。この構成には対応していません）。worktree とブランチは作っていません。";
 
-function create(args) {
+async function create(args) {
   const root = repoRoot(process.cwd()) ?? fail("git リポジトリ内で実行してください。", 2);
   const config = need(root);
   let name, base = config.baseBranch, branchOnly = false, carry = false;
@@ -443,6 +444,12 @@ function create(args) {
   }
   if (!name) fail("使い方: create <名前> [--base <ブランチ>] [--branch-only | --carry]", 2);
   if (carry && branchOnly) fail("--carry と --branch-only は同時に使えません（--carry は新しい worktree へ変更を移すため、worktree を作る形だけです）。", 2);
+  // 最新化の確認（6.3・要件 1.6）: 使い方の検査（名前の有無・--carry と --branch-only の同時指定）の直後。ブランチの分類・命名の判定より前に行う（古い版の命名規則で拒否されて最新化に届かないのを避けるため）。止めるときは何も作らない
+  const fresh = await freshStart(["create", ...args]);
+  if (!fresh.proceed) {
+    process.exitCode = fresh.exitCode;
+    return;
+  }
   const prefix = branchPrefix(config);
   const branch = matchesAny(config.workBranches, name) ? name : prefix ? prefix + name : fail(`workBranches（${config.workBranches.join(", ")}）に新規作成できるパターン（xxx/*）がありません。`);
   // 作れるのは共通判定で開発ブランチと分類されるものだけ（保護・分岐元・命名規則違反は拒否）
@@ -639,7 +646,7 @@ function resumeList(main, others, config, all = false) {
 
 // 作業ブランチの続きを始める。ローカルに無ければリモートから取得し直して worktree を作り、
 // 残っていればリモートの更新（別の環境からの push など）を取り込んでから使う。引数が無いときは再開できる作業ブランチの一覧を出す
-function resume(args) {
+async function resume(args) {
   const cwd = process.cwd();
   repoRoot(cwd) ?? fail("git リポジトリ内で実行してください。", 2);
   const [main, ...others] = worktrees(cwd);
@@ -652,6 +659,12 @@ function resume(args) {
     return;
   }
   const branch = args.find((a) => !a.startsWith("--")) ?? fail("使い方: resume <ブランチ>", 2);
+  // 最新化の確認（6.3）: ブランチ名があるときだけ。分類・git fetch・書き込みの前。止めるときは何も作らない（一覧は対象外）
+  const fresh = await freshStart(["resume", ...args]);
+  if (!fresh.proceed) {
+    process.exitCode = fresh.exitCode;
+    return;
+  }
   // 共通判定: 再開できるのは開発ブランチだけ（保護・分岐元・宣言外は拒否）
   const cls = classifyBranch(config, branch);
   if (cls !== "development") fail(`'${branch}' は${CLASS_LABEL[cls]}のため、作業ブランチとして再開できません。`);

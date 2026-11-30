@@ -1,4 +1,5 @@
 // 片付け（cleanup）の試験。selftest.mjs から呼ばれる。実際の一時リポジトリ（本体・worktree・bare の origin）で確かめる。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import { bodyPathOf } from "../scripts/pr-template.mjs";
 import { startWork, stateFileOf } from "../scripts/publish.mjs";
 import { normalizeConfig, worktrees } from "../scripts/lib.mjs";
 
-const BRW = join(dirname(new URL(import.meta.url).pathname), "..", "scripts", "brw.mjs");
+const BRW = brwEntry();
 const CONFIG = normalizeConfig({ workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop" });
 const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-C", cwd, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 

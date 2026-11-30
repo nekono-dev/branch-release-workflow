@@ -196,6 +196,7 @@ type Probe<T> = { ok: true; value: T } | { ok: false; code: ProbeCode; detail: s
 
 type CheckResult = {
   fresh: boolean;
+  installRoot?: string;   // 更新後の導入先（最新だが読み込み済みのコードが古い場合に、起動し直す場所。git は導入先、プラグインは記録の installPath）
   current: Revision;
   latest: Revision;
   plan: unknown;   // 戦略が update に引き渡す固有の確認結果（git: 既定ブランチ名と確かめた SHA。プラグイン: 選んだ導入・マーケットプレイス・取得先）。core は中身を読まない
@@ -203,13 +204,13 @@ type CheckResult = {
 
 type UpdateResult =
   | { ok: true; restartRoot: string }        // 更新後の導入先（起動し直す場所）
-  | { ok: false; code: "failed" | "not-effective"; detail: string; next: string[]; state: "unchanged" | "changed-usable" | "unusable" | "unknown" };
+  | { ok: false; code: "failed" | "not-effective"; detail: string; next: string[]; state: "unchanged" | "changed-usable" | "unusable" | "unknown"; interrupted?: boolean }; // interrupted: 期限切れ・強制終了・子の終了未確認。このとき state は unknown とし、要確認の印を残し、排他を解放しない
 
 interface Strategy {
   id: string;                                 // "git" | "claude-plugin" など。案内の語
   matches(root: string): boolean;             // この導入の形か
   check(ctx: { root: string; deadline: number }): Promise<Probe<CheckResult>>;
-  update(ctx: { root: string; latest: Revision; plan: unknown; deadline: number }): Promise<UpdateResult>; // 更新前の状態の記録（snapshot）と、失敗時の state の決定は、各戦略が下記の規則で内部に持つ
+  update(ctx: { root: string; latest: Revision; plan: unknown; entry: string; deadline: number }): Promise<UpdateResult>; // 更新前の状態の記録（snapshot）と、失敗時の state の決定は、各戦略が下記の規則で内部に持つ
 }
 
 interface Profile {
@@ -217,7 +218,7 @@ interface Profile {
   root: string;                               // 実行中の製品の導入先。実体のパス（必須）
   entry: string;                              // root からの起動スクリプトの相対パス（必須）
   manualUpdate: (strategyId: string) => string[]; // 手動で更新する手順（必須）
-  strategies?: Strategy[];                    // 省略時は組み込みの 2 つ
+  strategies: Strategy[];                     // 必須（空でない配列）。既定の戦略は持たない。省略・空は invalid-profile で項目名を示して中止
   checkMs?: number;                           // 既定 10000
   updateMs?: number;                          // 既定 180000。排他を取った後の更新全体の上限。要確認の印の「上限時間」にも使う
   lockWaitMs?: number;                        // 既定 30000。排他を取るまでの待ち時間の上限（更新の上限とは別）
@@ -236,7 +237,7 @@ type Outcome =
 /** 副作用は、戦略の更新・`check` による取得・要確認の印の更新と削除・子プロセスの起動に限る */
 function ensureFresh(profile: Profile, argv: string[]): Promise<Outcome>;
 /** ensureFresh の結果を標準エラーに出して終了する。fresh のときは何も出さず戻る */
-function runFreshStart(profile: Profile, argv: string[]): Promise<void>;
+function runFreshStart(profile: Profile, argv: string[]): Promise<number>; // 終了コード。最新と起動し直し成功はどちらも 0 で区別できないため、続行の判断は ensureFresh の kind（fresh / restarted / abort）で行う
 ```
 - Preconditions: `profile.name`・`root`・`entry`・`manualUpdate` が揃っている（欠けたら確認を行わず `invalid-profile` で中止し、欠けた項目名を `reason` に示す）。
 - Postconditions: `fresh` のとき、何も出力せず、利用者の作業ツリー・導入物を変更しない（許される副作用は、`check` が行う取得だけ。git の戦略では、BRW の clone の `refs/remotes/origin/<既定ブランチ>` の更新。要確認の印があるときは、印の削除が加わる）。`abort` のとき、ブランチ・worktree・記録を作らない（呼び出し側が最初の副作用の前に呼ぶ）。`restarted` のとき、子の終了コードをそのまま返す。
@@ -267,7 +268,7 @@ function runFreshStart(profile: Profile, argv: string[]): Promise<void>;
 
 `core.mjs` は `state` をそのまま案内の理由に含め、`changed-usable`・`unusable`・`unknown` のときの `next` に、確認と復旧に使う実行コマンド（`scope`・実行場所つき）を含める。要件 3.3 のとおり、更新前の版が使えるかどうかを、`unchanged` だけが「更新前のまま」と言える。
 
-**成功時の出力**: 更新して起動し直すときだけ 1 行（`<name> を更新しました（<旧> → <新>）。更新後の版で続けます。`）を標準エラーに出す。Claude プラグインの形では、さらに「フック・スキルの定義の反映には Claude の再起動が必要」の 1 行を出す。
+**成功時の出力**: 更新して起動し直すときだけ 1 行（`<name> を更新しました（<旧> → <新>）。更新後の版で続けます。`）を標準エラーに出す。戦略が `afterUpdateNotice` を持つ場合（Claude プラグインの戦略は「フック・スキルの定義の反映には Claude の再起動が必要」を持つ）は、さらにその 1 行を出す。汎用部品は戦略の id で判定しない。
 
 #### `proc.mjs`
 | Field | Detail |
@@ -325,7 +326,7 @@ function runFreshStart(profile: Profile, argv: string[]): Promise<void>;
 ### BRW
 
 #### `brw-fresh.mjs`（BRW 固有の差）
-- 提供: `freshStart(argv: string[]): Promise<void>`（`runFreshStart` を待つ）。`Profile` を組み立てて `runFreshStart` を呼ぶだけ。
+- 提供: `freshStart(argv: string[]): Promise<{ proceed: boolean; exitCode: number }>`（中止したとき呼び出し側が続行の可否と終了コードを知る必要があるため。実装どおり）。起動し直した場合は子が元の処理を行うため `proceed: false`。`Profile` を組み立てて `ensureFresh` を呼び、結果（`fresh` / `restarted` / `abort`）を解釈して `{ proceed, exitCode }` にする。中止の表示は汎用部品の `formatAbort` を使い、BRW 側は呼び出しの順序と終了コードの対応だけを持つ。
 - 与える差: `name: "BRW"`、`root`（`import.meta.url` の実体から `scripts/` の親）、`entry: "scripts/brw.mjs"`、`manualUpdate`（Claude プラグインは `claude plugin update branch-release-workflow@nekono-dev`、git の clone は `git -C <root> pull --ff-only` 相当を示す）。
 - 他の製品の存在を前提にした記述を持たない（要件 4.7）。
 
@@ -378,3 +379,12 @@ function runFreshStart(profile: Profile, argv: string[]): Promise<void>;
 ## Supporting References
 - `research.md`（調査の記録と設計判断の根拠）、`poc/design_01.md`〜`design_03.md`（実機検証）。
 - リスクと残る前提: (1) Claude Code の導入の記録の形式は内部ファイルで、変わりうる（変われば `unknown-current` で中止し、更新手順を案内する）。(2) 開発中の作業ツリーで、既定ブランチが進むたびに、先端を含まない開発ブランチは中止になる（自動マージはしない。案内の手順で取り込む。利用者の決定「他の配布の形と同じに扱う」の帰結）。(3) リリースで `plugin.json` の版を上げない運用でも最新は判定できるが、更新は入れ直しに頼る。版を上げる運用が望ましい（資料に追記する）。(4) この機能を持たない古い版は自分で更新できないため、一度だけ手動の更新が要る。(5) `claude` が自らプロセスグループを離れて子孫を作る場合は期限切れで止まらない。止められたことを前提にせず、期限切れの後は状態を `unknown` とし、要確認の印を残す。上限時間が過ぎてから再チェックし、最新なら再開、古ければ手動の復旧とする（利用者の決定。上限時間を超えて動き続ける子孫は排除できない）。(6) `local`・`managed` scope と `ref` つきの取得先は自動更新の対象外（実機で確かめていないため、中止して手動の手順を案内する）。(7) `create` は現在、引数の検査の前に Git の読み取り（`repoRoot`・宣言の読み込み）を行う。確認の呼び出しは使い方の検査の後・最初の書き込みの前に置くため、実装時に検査と読み取りの順序を整理する。
+
+
+## 実装後の補足（brw-fresh-start 実装で確定した設計との差）
+- `proc.mjs` の結果は `{status, stdout, stderr, timedOut, signal, error, exited}`。`exited: false` は子の終了を確認できなかったことを表し、呼び出し側は状態を確定させない。
+- `unknown-latest`（配布元に届かない）の案内は「通信を確かめて再実行」のみで、手動更新の手順を含めない。`unknown-form` の手動更新の手順は、プロファイルの `manualUpdate`（形が分からないときは空の id で求め、BRW は両方の形の手順を返す）。対応している導入の形は、注入された戦略の id だけを示す（汎用部品は固定の導入形態の列挙を持たない）。
+- Claude プラグイン戦略の最新判定（`git ls-remote`）は利用者の git 設定を使う（認証・URL の書き換えを Claude と一致させるため）。git 戦略は利用者の設定による副作用を抑止する。
+- 並行更新: 最初の確認が古く、排他待ちの間に別の実行が更新を終えて排他内の再確認が最新になった場合は、読み込み済みの古いコードで続行せず、更新後の導入先（確認の結果の `installRoot`）で起動し直す（更新はしない）。
+- `strategies` は必須（空でない配列）。省略・空は `invalid-profile` で項目名を示して中止する。
+- `create` の最新化の確認は、使い方の検査の直後・ブランチの分類・命名の判定より前に行う（古い版の命名規則で拒否されて更新に届かないのを避ける）。

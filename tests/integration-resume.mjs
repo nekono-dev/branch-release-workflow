@@ -5,6 +5,7 @@
 //   → Codex 形式（文字列の出力・cwd は本体）の関連付けと案内。
 // 一時リポジトリ・bare remote・偽の gh・試験用 ssh を使い、GitHub と実際のホストには触れない。
 // 試験の実行中は HOME と Git の設定を一時の場所へ隔離し、一時ディレクトリ（brw-fx-*・brw-int-*）が増えないことを確かめる。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +16,10 @@ import { gitOut, mkRepoWithRemote } from "./support/git-fixture.mjs";
 import { hookInput } from "./support/hook-fixtures.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
+// 信頼判定（pr・publish の実行の判定）はリポジトリ自身の brw の実体を前提にするため、従来の場所を使う。
 const BRW = join(here, "../scripts/brw.mjs");
+// create・名前つきの resume（最新化の確認を通る）だけは、試験用の配布 clone の brw を起動する。
+const BRW_FRESH = brwEntry();
 const HOOKS = join(here, "../scripts/agent-hooks.mjs");
 const SHIM = join(here, "support/gh-shim.mjs");
 const GH_SSH = "git@github.com:acme/app.git";
@@ -102,7 +106,7 @@ export const runIntegrationResumeChecks = async (eq) => {
     delete e.CLAUDE_PROJECT_DIR;
     return e;
   };
-  const brwIn = (cwd, r, args, gh) => spawnSync("node", [BRW, ...args], { cwd, encoding: "utf8", env: envOf(r, gh) });
+  const brwIn = (cwd, r, args, gh) => spawnSync("node", [args[0] === "create" || args[0] === "resume" ? BRW_FRESH : BRW, ...args], { cwd, encoding: "utf8", env: envOf(r, gh) });
   const hookRun = (r, host, event, ev) => {
     const res = spawnSync("node", [HOOKS, host, event], { cwd: r.dir, encoding: "utf8", env: envOf(r), input: JSON.stringify(ev) });
     return { status: res.status, out: res.stdout ?? "" };

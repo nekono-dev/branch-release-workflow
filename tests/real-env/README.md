@@ -520,3 +520,47 @@ Claude Code 2.1.329（`claude --version`）、モデルは Haiku（`--model haik
 - 観測された事実: 本文は `<本体>/.worktree/.brw/dev-body.md` に Write でき、`brw pr --body-file` がそれを受け付けて PR を作成し、片付けで本文ファイルと作業場所が消えた。旧置き場の本文は `brw pr --body-file` で拒否され、移し方（`mkdir -p` と `mv`）が案内され、自動では移されず、PR は作られなかった。
 - 限界: 本文の書き込みは作業場所（worktree）で開始したセッションでは確かめていない（PoC `poc/design_01.md` で拒否されることは確認済み）。Codex での本文の書き込みは未観測（認証なし）。
 - 実行の記録（標準出力）は `/home/ubuntu/.cache/cc-sdd-bootstrap-scratch/body-103-run1.log`・`body-103-run2.log`・`body-103-run3.log`・`body-103-run4.log`（現行の判定）。
+
+# Claude プラグインの実機の観察の道具（brw-fresh-start 1.1）
+
+Claude Code のプラグインの導入・更新を、利用者の設定に触れずに観察するための分離環境と一時の配布元を用意する。`BRW_REAL_ENV=1` のときだけ動き、付けなければ説明を出して終了コード 0 で何もしない。
+
+```sh
+export BRW_REAL_ENV=1
+node tests/real-env/plugin-lab.mjs            # 作る→マーケットプレイス追加→ユーザー単位・プロジェクト単位で導入→導入の記録を読む→後片付け
+node tests/real-env/plugin-lab.mjs --cleanup  # 途中で止まって残った一時ディレクトリを、記録されたものだけ片付ける
+```
+
+- 設定は `CLAUDE_CONFIG_DIR` で一時ディレクトリに分離する（`~/.claude`・認証は読まない）。
+- 配布元は、このリポジトリの commit 済みの内容を一時の bare 複製にし、127.0.0.1 の `git http-backend`（スマートな HTTP）で公開する。外部へは出ない。
+- 導入の記録（`plugins/installed_plugins.json`）の version 2 の形から、導入先・版・`gitCommitSha` を読み、配布元の HEAD・導入先の `plugin.json` の版と照合する。
+- 後片付けは、この道具が作った一時ディレクトリ（接頭辞 `brw-plugin-lab-`）と、この道具の HTTP サーバーだけを対象にする。
+- 後続の観察（1.2・1.3）は `tests/real-env/plugin-lab.mjs` の `createLab()`・`teardownLab()`・`readInstalled()` を使う。
+
+# Claude プラグインの更新の実機の観察（brw-fresh-start 1.2）
+
+`plugin-lab.mjs` の分離環境（CLAUDE_CONFIG_DIR・一時の配布元）で、更新の 5 つの挙動を実際の Claude Code に対して観察し、設計の前提（`.kiro/specs/brw-fresh-start/poc/design_01.md`）と照合する。`BRW_REAL_ENV=1` のときだけ動き、付けなければ説明を出して終了コード 0 で何もしない。
+
+```sh
+export BRW_REAL_ENV=1
+node tests/real-env/plugin-update-observe.mjs   # 5 つの観察。食い違いがあれば終了コード 1
+```
+
+- 観察: 1 版を変えずにコミットだけ進めた更新は「すでに最新」（poc 3）、2 版を上げると新しい版のキャッシュができ古い版が残る（poc 4）、3 同じ版でも入れ直しで最新のコミットが入る（poc 6）、4 配布元に届かないとき更新は成功と答え導入は変わらない（poc 5）、5 プロジェクト単位の更新・導入・uninstall は実行したディレクトリのプロジェクトだけに作用する（poc 7）。更新後の版は配布元の元の版の patch を 1 上げて導出する。
+- 配布元のコミットを進める操作は、分離環境の中の一時の bare 複製に対してだけ行う。このリポジトリと利用者の `~/.claude` は変えない。
+- 結果は、観察ごとの「設計どおり」「食い違い」と、最後に機械可読の 1 行（`観察結果（機械可読）: {...}`）で出る。
+- 後片付けは `plugin-lab.mjs` と同じく、この実行が作った一時ディレクトリとサーバーだけを対象にする。
+
+# 期限切れの打ち切りと起動し直しの実機の観察（brw-fresh-start 1.3）
+
+応答しない相手と孫プロセスを起こすコマンドを、期限で打ち切ったあとに孫まで止まることを観察する（poc/design_03.md・design_04.md）。あわせて、1.1 の道具で版を上げた更新を自ら行い、更新後の導入先の起動スクリプトを元の引数のまま子として起動し、終了コードが親に伝わることを観察する（design.md の起動し直し）。`BRW_REAL_ENV=1` のときだけ動き、付けなければ説明を出して終了コード 0 で何もしない。
+
+```sh
+export BRW_REAL_ENV=1
+node tests/real-env/deadline-relaunch-observe.mjs   # 3 件の観察。食い違いがあれば終了コード 1
+```
+
+- 期限つきの観察は、新しいプロセスグループで起動し、期限になったらグループ全体を SIGKILL する観察用の最小のコード。本実装（タスク 2.1）はここでは作らない。
+- 「孫プロセスの生存数」は、打ち切り後にグループに残る生存中のプロセス数（ゾンビを除く）と、孫の pid の生死で確かめる。打ち切りの前に孫が生きていたことも同時に確かめ、空の確認にしない。
+- 起動し直しは、更新後の導入先の `scripts/brw.mjs` を、同じ引数で子として起動する最小の親スクリプト（分離環境の一時ディレクトリに置く）で行う。子の終了コードが親の終了コードになることを確かめる。引数の確認は、子（更新後の `scripts/brw.mjs`）の起動前に読み込む最小のモジュール（`--import`）で、子が受け取った argv（`process.argv` の 2 番目以降）を記録して行う。渡した配列と完全に一致しなければ（末尾を落とす・先頭を落とす・変える・順序を入れ替える）観察は失敗する。あわせて、宣言つきの一時リポジトリの中の `url` の出力と終了コードも確かめる。
+- 分離環境と利用者の `~/.claude` には触れない。観察で起動した孫プロセスは、後片付けで記録した対象だけを止め、残っていれば失敗として扱う。

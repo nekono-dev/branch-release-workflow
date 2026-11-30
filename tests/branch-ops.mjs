@@ -1,5 +1,6 @@
 // CLI のブランチ操作の契約テスト（brw-enforcement 7.1）。selftest.mjs から呼ばれる。
 // 一時リポジトリと bare remote で create・resume・merge・finish を実行する。GitHub には接続しない。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +11,7 @@ import { diagnoseHooks } from "../scripts/hook-diagnose.mjs";
 import { realpathSync } from "node:fs";
 import { gitOut, mkRepoWithRemote, mkWorktree } from "./support/git-fixture.mjs";
 
-const BRW = join(dirname(fileURLToPath(import.meta.url)), "../scripts/brw.mjs");
+const BRW = brwEntry();
 // 開発ブランチ dev/*、保護 main、分岐元 develop
 const CFG = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop", namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$", preview: { provider: "none" } };
 // 開発の名前のまま恒常的な分岐元に指定したブランチ
@@ -42,7 +43,8 @@ const fakeGh = () => {
   const log = join(dir, "calls.log");
   writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$@" >> '${log}'\nexit 0\n`);
   chmodSync(join(dir, "gh"), 0o755);
-  return { dir, log, env: { PATH: `${dir}:${process.env.PATH}` } };
+  // 状態の場所（freshStart の既定）も、この試験の一時ディレクトリの中に置く（後片付けで消える）
+  return { dir, log, env: { PATH: `${dir}:${process.env.PATH}`, TMPDIR: dir } };
 };
 // 切り出し元へ取り込んだ状態を作る（ローカルのマージと push）
 const landed = (t, branch) => {

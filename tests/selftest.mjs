@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 判定ロジックと各サブコマンドの自己テスト。一時 git リポジトリで実行する。 使い方: node tests/selftest.mjs
 // テスト名に含まれる「<機能名>/AC-n」は、導入時の受け入れ条件を識別するための履歴上のラベル。
+import { brwEntry } from "./support/brw-entry.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -63,6 +64,16 @@ import { runCreateOrReusePrChecks } from "./create-or-reuse-pr.mjs";
 import { runBasePrChecks } from "./base-pr.mjs";
 import { runBasePrObserveChecks } from "./base-pr-observe.mjs";
 import { runRealEnvCleanupChecks } from "./real-env-cleanup.mjs";
+import { runRealEnvPluginLabChecks } from "./real-env-plugin-lab.mjs";
+import { runPluginUpdateObserveChecks } from "./real-env-plugin-update-observe.mjs";
+import { runDeadlineRelaunchObserveChecks } from "./real-env-deadline-relaunch-observe.mjs";
+import { runRealEnvBrwFreshStartChecks } from "./real-env-brw-fresh-start.mjs";
+import { runFreshStartProcChecks } from "./fresh-start-proc.mjs";
+import { runFreshStartLockChecks } from "./fresh-start-lock.mjs";
+import { runFreshStartChecks } from "./fresh-start.mjs";
+import { runFreshStartStrategiesChecks } from "./fresh-start-strategies.mjs";
+import { runFreshStartBrwChecks } from "./fresh-start-brw.mjs";
+import { runFreshStartDistChecks } from "./fresh-start-dist.mjs";
 import { runResumeRecordChecks, runResumeRecordStrictChecks } from "./resume-record.mjs";
 import { runResumeListChecks } from "./resume-list.mjs";
 import { runUserPromptSubmitChecks } from "./user-prompt-submit.mjs";
@@ -80,7 +91,7 @@ const cleanupRunTmp = () => { try { rmSync(runTmp, { recursive: true, force: tru
 process.on("exit", cleanupRunTmp);
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => { cleanupRunTmp(); process.exit(130); });
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const brw = join(root, "scripts/brw.mjs");
+const brw = brwEntry();
 let failed = 0;
 const eq = (name, got, want) => {
   const ok = JSON.stringify(got) === JSON.stringify(want);
@@ -737,6 +748,16 @@ await runBasePrChecks(eq);
 // ---- 分岐元からの PR の実環境の観測の道具（brw-pr-handoff 5.2・8.2）。判定・記録の検証のみ（実 GitHub・実ホストは呼ばない） ----
 await runBasePrObserveChecks(eq);
 await runRealEnvCleanupChecks(eq);
+await runRealEnvPluginLabChecks(eq);
+await runPluginUpdateObserveChecks(eq);
+await runDeadlineRelaunchObserveChecks(eq);
+await runRealEnvBrwFreshStartChecks(eq);
+await runFreshStartProcChecks(eq);
+await runFreshStartLockChecks(eq);
+await runFreshStartChecks(eq);
+await runFreshStartStrategiesChecks(eq);
+await runFreshStartBrwChecks(eq);
+await runFreshStartDistChecks(eq);
 
 // ---- 再開の記録の書き読み・再開の判定・セッションの関連付け（brw-pr-handoff 9.2） ----
 await runResumeRecordChecks(eq);

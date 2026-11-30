@@ -1,6 +1,6 @@
 ---
 name: cc-sdd-implement-haiku
-description: "cc-sdd の実装・修正の役割（Haiku）。Sonnet の指揮役が実装・修正を任せるとき。"
+description: "cc-sdd の実装・修正の役割（Haiku）。"
 model: "haiku"
 effort: high
 ---
