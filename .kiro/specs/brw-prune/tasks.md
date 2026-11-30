@@ -32,7 +32,7 @@
   - _Depends: 2.1, 2.3_
   - _Requirements: 1.1, 1.3, 1.4, 1.5, 2.2, 2.3, 3.3, 5.3, 5.4_
 
-- [ ] 2.3 導入（setup）をフックと移行だけにする
+- [x] 2.3 導入（setup）をフックと移行だけにする
   - `setup` の `--ruleset` の解析を外す。使い方の表示を `brw setup` と `brw setup --migrate` に更新する（完了の判定: `brw setup --ruleset on` が終了コード 2）
   - `runSetup` を、フックの導入と移行だけにする。`runStateCheck` を `(cwd, deps)` の形にし、リポジトリ外は 2、内は 0 を返す。`brw.mjs` の呼び出し元は 2.2 で直す（完了の判定: `setup` が GitHub へ通信せず、`runStateCheck` の戻り値が契約どおり）
   - Ruleset の関数（対象の決定・採否・適用・検査・作業経路）、認証の定数、`norm` の不要な依存（`stdinIsTTY`・`ask`・`env`・`makeSession`）を削除する（完了の判定: `setup-cli.mjs` に Ruleset の語が無い）
