@@ -42,8 +42,8 @@ BRW（branch-release-workflow。作業ブランチ運用を強制するフック
   - `brw-install-flow` は、置き場の変更（`brw-branch-gate`）が先に入っていることを前提に、導入先の `.gitignore` の案内を持つ。
 
 ## Existing Spec Updates
-- [ ] brw-branch-gate -- worktree の配置先を `<本体>/.claude/worktrees/` から `<本体>/.worktree/` に変更する（`brw create`・`brw resume` が作る場所、置き換え・拒否・EnterWorktree の判定を含む）。配置先の決まりをこの仕様が持つため、範囲外としていた「配置先の変更」を範囲内にする。旧置き場は認識しない。Dependencies: none
-- [ ] brw-pr-handoff -- PR 本文の置き場 `.brw/` を `<本体>/.worktree/.brw/` に変更する。Dependencies: brw-branch-gate
+- [x] brw-branch-gate -- worktree の配置先を `<本体>/.claude/worktrees/` から `<本体>/.worktree/` に変更する（`brw create`・`brw resume` が作る場所、置き換え・拒否・EnterWorktree の判定を含む）。配置先の決まりをこの仕様が持つため、範囲外としていた「配置先の変更」を範囲内にする。旧置き場は認識しない。Dependencies: none
+- [x] brw-pr-handoff -- PR 本文の置き場 `.brw/` を `<本体>/.worktree/.brw/` に変更する。Dependencies: brw-branch-gate
 
 ## Direct Implementation Candidates
 - [x] claude-md-untrack -- `CLAUDE.md` を追跡から外し（`git rm --cached`）、独自の取り決めを `.kiro/steering/` へ移す。追跡済みのファイルには `.gitignore` が効かないのが原因（導入コミット e1851ad で追跡対象になっていた）。設定の修正で振る舞いの追加がないため仕様にしない。
@@ -51,6 +51,35 @@ BRW（branch-release-workflow。作業ブランチ運用を強制するフック
 - [x] bootstrap-update-commit -- ステージ済みの導入物の更新を commit する。
 - [x] discovery-notes-removal -- 作る決まりのない `.kiro/discovery-notes/` を削除し、取り決めと参照から外す（実装・設計に作る仕組みは無く、取り消す実装は不要）。
 
+## Phase 2: BRW の簡略化（2026-11-30 再入場）
+
+### 背景
+BRW はコード量（`scripts/` 約 1.4 万行、`tests/`・`evals/` 約 3 万行）と複雑さが大きく、エージェントも人間も運用の流れに迷う。迷った結果、決まりに従うためのコマンドのやり直しが起き、トークンも増える。原因として利用者が挙げたのは、拒否メッセージ・案内文、`SKILL.md` などの手順書、コマンドの数と引数、フックの判定の細かさ。
+
+### 方針（利用者の決定）
+- **Chosen**: 最小核の作り直し。cc-sdd-bootstrap の簡略化（重複の削除と役割分担の見直し、手順の英語化＝考えるのは英語、出力だけ日本語）と同じやり方を BRW に当てる。
+- **Rejected alternatives**: 段階削減（判定・案内文の重複が残り、混乱の根が残る）。別リポジトリでの新規作成（二重管理と移行コストが大きい）。
+- **削ってよい機能**: プレビュー・配備（Cloudflare 等）、ruleset 関連、再開・片付けなどの周辺の補助手順（`resume-record`・`carry`・`tidy`・`work-remainder`）。ただし、周辺手順は削る前に、核の振る舞いに必要かを設計で確かめる。
+- **Codex 対応**: 判定器・スクリプト・指示文は 1 本にそろえ、入口（Claude の skill の入れ方と Codex の skill の入れ方）の違いだけを残す。Claude 用フックと Codex 用 `guard` の二系統の維持はやめる。
+- **互換性**: 破壊的変更を許す。古い形は認識せず、新しい版への更新手順を 1 か所に書く。
+- **テスト**: 守る振る舞い（拒否・作成・公開・片付け）を先に決め、それを検証する少数のテストと評価ケースに作り直す。削る機能のテストは消す。
+- **brw-install-flow**: 作り直しの後に要否を判断する（保留）。
+
+### 共通の制約
+- 手順書と指示文は英語で書き、利用者に見せる出力は日本語にする。`.kiro/` 配下の仕様書は日本語のまま。
+- 保護ブランチ（`main`）には直接 commit・push せず、作業ブランチ → PR で入れる。
+- 各仕様の完了時点で、核の振る舞い（保護ブランチへの直接の commit・push の拒否、作成、公開、片付け）が動き続けること。途中の状態で壊れたまま残さない。
+
+### 境界の考え方
+- **Why this split**: 削除（独立した周辺機能）→ 核の再構成（判定器・コマンド・案内文）→ 文書と入口の統一 → 検証の作り直し、の順なら、各段階が前の結果だけを前提にでき、一度に全体を触らずに済む。
+- **Shared seams to watch**: 削除でコマンドの表面が変わるため、`brw-core-slim` と衝突しないよう、`brw-prune` は周辺機能の削除に限り、核のコマンドには触れない。`brw-core-slim` が決める「コマンドの一覧と案内文の形」を、`brw-entry-unify`（手順書）と `brw-test-rebuild`（検証）が参照する。
+
 ## Specs (dependency order)
-- [ ] brw-fresh-start -- create / resume の前に BRW の最新化を確認し、失敗時は中止する。最新化の確認は、他の製品でも使える汎用の仕組みとして作る。Dependencies: brw-branch-gate
-- [ ] brw-install-flow -- BRW の導入・更新（`brw setup` と、プラグイン自体の更新の後の案内）で導入先が変わるとき、実作業の前に `brw create` で作業ブランチを作り、導入・更新の変更を作業ブランチ → 分岐元への PR で入れる。導入先の `.gitignore` への `.worktree/` の追記は案内し、その commit に載せる。Dependencies: brw-branch-gate
+- [x] brw-fresh-start -- create / resume の前に BRW の最新化を確認し、失敗時は中止する。最新化の確認は、他の製品でも使える汎用の仕組みとして作る。Dependencies: brw-branch-gate
+- [ ] brw-prune -- プレビュー・配備（Cloudflare 等）・ruleset 関連の機能と、その試験・評価・資料を削除する。核のコマンドには触れない。Dependencies: none
+- [ ] brw-core-slim -- 判定器を 1 つにそろえ（フックと `guard` が同じ判定を呼ぶ）、コマンドの数と引数を減らし、拒否・案内の出力を「そのまま実行できる 1 コマンド」の形にそろえる。周辺の補助手順（`resume-record`・`carry`・`tidy`・`work-remainder`）は核に必要なものだけ残す。出力は日本語。Dependencies: brw-prune
+- [ ] brw-entry-unify -- `SKILL.md`・`AGENTS.md`・`references/`・フック／CLI の指示文を英語の手順に書き直して重複を削り、Claude と Codex で同じ内容を共有する。入口（skill の入れ方）の違いだけを残す。旧版からの移行手順を 1 か所に書く。Dependencies: brw-core-slim
+- [ ] brw-test-rebuild -- 守る振る舞い（拒否・作成・公開・片付け）を検証する少数のテストと評価ケースに作り直し、旧テストを置き換える。Dependencies: brw-core-slim, brw-entry-unify
+
+## Deferred
+- brw-install-flow -- BRW の導入・更新（`brw setup` と、プラグイン自体の更新の後の案内）で導入先が変わるとき、作業ブランチ → 分岐元への PR で入れる流れ。機能を足す仕様なので、簡略化の後に要否を判断する（利用者の決定）。仕様はまだ作っていない。
