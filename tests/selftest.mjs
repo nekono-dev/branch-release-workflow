@@ -8,10 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { autoApprovable, judgeCommand } from "../scripts/brw.mjs";
-import { deliveryOf, globToRegExp, loadConfig, normalizeConfig, parsePushBranches, resolveVars, undeclaredCiBranches, validateConfig } from "../scripts/lib.mjs";
-import * as deployCf from "../scripts/deploy/cloudflare-workers.mjs";
-import { getProvider, previewUrl } from "../scripts/providers/index.mjs";
-import * as cloudflare from "../scripts/providers/cloudflare-previews.mjs";
+import { globToRegExp, loadConfig, normalizeConfig, parsePushBranches, undeclaredCiBranches, validateConfig } from "../scripts/lib.mjs";
 import { runSupportChecks } from "./support/selftest-support.mjs";
 import { runEnforcementChecks } from "./enforcement.mjs";
 import { runBranchGateChecks } from "./branch-gate.mjs";
@@ -25,16 +22,11 @@ import { runDecisionChecks } from "./decision.mjs";
 import { runRemoteUrlChecks } from "./remote-url.mjs";
 import { runGithubWriteChecks } from "./github-write.mjs";
 import { runGithubClientChecks } from "./github-client.mjs";
-import { runGithubRulesetChecks } from "./github-ruleset.mjs";
 import { runWorkStateChecks } from "./work-state.mjs";
 import { runReadyChecks } from "./ready.mjs";
 import { runPublishPlanChecks } from "./publish-plan.mjs";
 import { runPublishPushChecks } from "./publish-push.mjs";
 import { runPublishPrChecks } from "./publish-pr.mjs";
-import { runRulesetChoiceChecks } from "./ruleset-choice.mjs";
-import { runRulesetPreflightChecks } from "./ruleset-preflight.mjs";
-import { runRulesetApplyChecks } from "./ruleset-apply.mjs";
-import { runRulesetInspectChecks } from "./ruleset-inspect.mjs";
 import { runAgentHookChecks } from "./agent-hooks.mjs";
 import { runAgentHookSessionChecks } from "./agent-hooks-session.mjs";
 import { runHookInstallChecks } from "./hook-install.mjs";
@@ -55,7 +47,6 @@ import { runStopObserveChecks } from "./stop-observe.mjs";
 import { runTtyObserveChecks } from "./tty-observe.mjs";
 import { runEnforceObserveChecks } from "./enforce-observe.mjs";
 import { runWorkRemainderChecks } from "./work-remainder.mjs";
-import { runIntegrationRulesetChecks } from "./integration-ruleset.mjs";
 import { runInstructionChecks } from "./instructions.mjs";
 import { runPrMergeChecks, runPrMergeCliChecks, runPrMergeReviewChecks } from "./pr-merge.mjs";
 import { runBaseSyncGitChecks } from "./base-sync-git.mjs";
@@ -118,7 +109,7 @@ const mkRepo = (branch, config, { register = true, settings } = {}) => {
   return d;
 };
 const run = (cwd, ...args) => spawnSync("node", [brw, ...args], { cwd, encoding: "utf8" });
-const cfg = { workBranches: ["dev/*"], protectedBranches: ["main", "develop"], namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$", preview: { provider: "url-template", urlTemplate: "https://{alias}.example.com" } };
+const cfg = { workBranches: ["dev/*"], protectedBranches: ["main", "develop"], namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$" };
 const d = (cmd, repo) => judgeCommand(cmd, repo).decision;
 
 const onMain = mkRepo("main", cfg);
@@ -376,18 +367,14 @@ for (let i = 0; i < 16; i++) judgeCommand("git commit -m x", onDev);
 eq("branch-guard/AC-6 判定 16 件が 10 秒以内", Date.now() - t0 <= 10_000, true);
 
 const imports = [];
-for (const dir of ["scripts", "scripts/providers"])
+for (const dir of ["scripts"])
   for (const f of readdirSync(join(root, dir)).filter((f) => f.endsWith(".mjs")))
     for (const m of readFileSync(join(root, dir, f), "utf8").matchAll(/from "([^"]+)"/g)) imports.push(m[1]);
 eq("branch-guard/AC-7 import は標準モジュールと相対パスのみ", imports.filter((m) => !m.startsWith("node:") && !m.startsWith(".")), []);
 
-// ---- preview ----
-eq("preview/AC-1 斜線をハイフンにした alias のURLを算出", previewUrl({ preview: cfg.preview }, "dev/foo-bar"), "https://dev-foo-bar.example.com");
-eq("preview/AC-2 provider none ではURLが無い", previewUrl({ preview: { provider: "none" } }, "dev/foo"), null);
-eq("preview/AC-2 provider none では後始末が無い", getProvider({ preview: { provider: "none" } }).cleanup({}, "dev/foo"), null);
 
 const wf = [{ file: "w", push: [{ glob: "release/**" }, { glob: "dev/**" }, { glob: "main" }] }];
-eq("preview/AC-3 宣言外の push 対象を警告", undeclaredCiBranches(cfg, wf), [{ file: "w", glob: "release/**" }]);
+eq("workflow/AC-3 宣言外の push 対象を警告", undeclaredCiBranches(cfg, wf), [{ file: "w", glob: "release/**" }]);
 eq("workflow: flow 形式", parsePushBranches('on:\n  push:\n    branches: ["dev/**", main]\n'), [{ glob: "dev/**" }, { glob: "main" }]);
 eq("workflow: block 形式", parsePushBranches("on:\n  push:\n    branches:\n      - 'dev/**'\n      - develop # コメント\n  pull_request:\n"), [{ glob: "dev/**" }, { glob: "develop" }]);
 eq("workflow: 全 push", parsePushBranches("on: [push, pull_request]\n"), [{ any: true }]);
@@ -396,183 +383,10 @@ eq("workflow: push 空指定は全ブランチ", parsePushBranches("on:\n  push:
 eq("glob: dev/* は dev/a/b に合わない", globToRegExp("dev/*").test("dev/a/b"), false);
 eq("glob: dev/** は dev/a/b に合う", globToRegExp("dev/**").test("dev/a/b"), true);
 
-const cf = mkdtempSync(join(tmpdir(), "brw-cf-"));
-writeFileSync(join(cf, "wrangler.jsonc"), '{ "name": "x" }');
-eq("preview/AC-4 有効化設定が無ければ誤りを報告", cloudflare.check(cf, { preview: {} }).some((f) => f.level === "error" && f.message.includes("previews_enabled")), true);
+// check --branches-only は preview を含まない宣言で通る（brw-prune 3.1）
+const brRepo = mkRepo("dev/foo", cfg);
+eq("workflow/AC-3 preview を含まない宣言で --branches-only の整合検査が通る", run(brRepo, "check", "--branches-only").status, 0);
 
-const withWf = mkRepo("dev/foo", { ...cfg, preview: { provider: "cloudflare-previews", urlTemplate: "https://{alias}.example.com" } });
-mkdirSync(join(withWf, ".github/workflows"), { recursive: true });
-writeFileSync(join(withWf, ".github/workflows/preview.yaml"), "name: keep\n");
-eq("preview/AC-5 既存の workflow は上書きせず終了コード 1", run(withWf, "gen-workflow", "--write").status, 1);
-eq("preview/AC-5 既存の workflow の内容は変わらない", readFileSync(join(withWf, ".github/workflows/preview.yaml"), "utf8"), "name: keep\n");
-eq("preview/AC-3 ブランチのみの整合検査は生成前の provider 設定を検査しない", run(withWf, "check", "--branches-only").status, 0);
-eq("preview/AC-3 全体の整合検査は provider の誤りを検出する", run(withWf, "check").status, 1);
-const stripCfg = { ...cfg, preview: { ...cfg.preview, provider: "cloudflare-previews", aliasStripPrefix: "dev/" } };
-eq("preview/AC-9 接頭辞を除いた alias のURLを算出", previewUrl(stripCfg, "dev/foo-bar"), "https://foo-bar.example.com");
-eq("preview/AC-9 後始末の名前も接頭辞を除く", getProvider(stripCfg).cleanup(stripCfg, "dev/foo-bar").args.at(-1), "foo-bar");
-eq("preview/AC-9 接頭辞が文字列でなければ不正", validateConfig({ ...cfg, preview: { ...cfg.preview, aliasStripPrefix: 1 } }).length, 1);
-const cl = run(withWf, "cleanup", "dev/foo");
-eq("preview/AC-6 実行指定なしはコマンドを表示するだけ", cl.status === 0 && cl.stdout.includes("wrangler preview delete -y --name dev-foo") && cl.stdout.includes("表示のみ"), true);
-
-// ---- preview: workers.dev 関連キー ----
-const withDomain = `{
-  // 名前
-  "name": "x",
-  "routes": [{ "pattern": "a.example.com", "custom_domain": true, "enabled": true, }],
-  "workers_dev": true, // 旧設定
-  "preview_urls": true,
-  "previews": { "workers_dev": true },
-}
-`;
-const noDomain = '{\n  "name": "x",\n  "routes": [{ "pattern": "a", "custom_domain": true, "enabled": false }],\n  "workers_dev": false\n}\n';
-const wcDir = mkdtempSync(join(tmpdir(), "brw-wc-"));
-const wcFile = join(wcDir, "wrangler.jsonc");
-writeFileSync(wcFile, withDomain);
-const wcShow = run(wcDir, "wrangler-config");
-eq("preview/AC-7 書き込み指定なしはファイルを変えない", readFileSync(wcFile, "utf8"), withDomain);
-eq("preview/AC-7 書き込み指定なしは変更後を標準出力へ出す", wcShow.stdout.includes('"preview_urls": false'), true);
-run(wcDir, "wrangler-config", "--write");
-eq("preview/AC-7 有効な独自ドメインがあれば両キーを false にし他は変えない", readFileSync(wcFile, "utf8"), withDomain.replace('"workers_dev": true,', '"workers_dev": false,').replace('"preview_urls": true,', '"preview_urls": false,'));
-eq("preview/AC-7 入れ子の previews 内のキーは変えない", readFileSync(wcFile, "utf8").includes('"previews": { "workers_dev": true }'), true);
-writeFileSync(wcFile, noDomain);
-run(wcDir, "wrangler-config", "--write");
-const wcOut = cloudflare.parseJsonc(readFileSync(wcFile, "utf8"));
-eq("preview/AC-7 有効な独自ドメインがなければ両方 true", [wcOut.workers_dev, wcOut.preview_urls], [true, true]);
-writeFileSync(wcFile, '{ "name": "x" }');
-run(wcDir, "wrangler-config", "--write");
-const wcAdded = cloudflare.parseJsonc(readFileSync(wcFile, "utf8"));
-eq("preview/AC-7 キーがなければ追加される", [wcAdded.name, wcAdded.workers_dev, wcAdded.preview_urls], ["x", true, true]);
-const wcDirty = (text) => { const w = mkdtempSync(join(tmpdir(), "brw-wc-")); writeFileSync(join(w, "wrangler.jsonc"), text); return cloudflare.check(w, { preview: {} }).filter((f) => f.level === "warn" && /workers_dev|preview_urls/.test(f.message)).length; };
-eq("preview/AC-8 有効な独自ドメインがあり workers_dev: true は警告", wcDirty(withDomain) >= 2, true);
-eq("preview/AC-8 無効な独自ドメインのみで workers_dev: false は警告", wcDirty(noDomain), 1);
-writeFileSync(wcFile, '{ "routes": [{ "pattern": "a", "custom_domain": true }] }');
-run(wcDir, "wrangler-config", "--write");
-const wcFalse = cloudflare.parseJsonc(readFileSync(wcFile, "utf8"));
-eq("preview/AC-7 有効な独自ドメインでキーがなければ false で追加される", [wcFalse.workers_dev, wcFalse.preview_urls], [false, false]);
-eq("preview/AC-8 有効な独自ドメインがありキーなしは警告しない", wcDirty('{ "routes": [{ "pattern": "a", "custom_domain": true }] }'), 0);
-
-
-// ---- preview: 配信方式とプレビュー先 ----
-eq("preview/AC-10 workers.dev のホスト名は workers.dev 配信", deliveryOf("https://{alias}-app.acct.workers.dev"), "workers-dev");
-eq("preview/AC-10 独自ドメインは独自ドメイン配信", deliveryOf("https://{alias}.example.com"), "custom-domain");
-eq("preview/AC-10 変数だけのホスト名は独自ドメイン配信", deliveryOf("https://{alias}.${SITE_HOST}"), "custom-domain");
-process.env.SITE_HOST = "example.com";
-eq("preview/AC-13 URL 雛形の変数を環境変数で解決", previewUrl({ preview: { provider: "url-template", urlTemplate: "https://{alias}.${SITE_HOST}" } }, "dev/foo"), "https://dev-foo.example.com");
-delete process.env.SITE_HOST;
-
-const tpl = `{
-  // テンプレート
-  "name": "app",
-  "main": "index.js",
-  "routes": [
-    { "pattern": "PLACEHOLDER", "custom_domain": true },
-    { "pattern": "ogp.example.com/*", "zone_name": "example.com" },
-  ],
-  "vars": { "A": "1" },
-}
-`;
-const dcfg = (over = {}, prevOver = {}) => ({
-  ...cfg,
-  protectedBranches: ["main", "develop", "release/**"],
-  aliasStripPrefix: undefined,
-  deploy: {
-    provider: "cloudflare-workers",
-    template: "config/wrangler.template.jsonc",
-    targets: {
-      production: { branches: ["release/**"], worker: "app", customDomain: "${SITE_HOST}" },
-      develop: { branches: ["develop"], worker: "app-develop", customDomain: "develop.${SITE_HOST}" },
-    },
-    ...over,
-  },
-  preview: { provider: "cloudflare-previews", target: "develop", urlTemplate: "https://{alias}.develop.${SITE_HOST}", aliasStripPrefix: "dev/", ...prevOver },
-});
-const mkDeployRepo = (config, files = {}) => {
-  const r = mkRepo("dev/foo", config);
-  mkdirSync(join(r, "config"), { recursive: true });
-  writeFileSync(join(r, "config/wrangler.template.jsonc"), tpl);
-  for (const [f, t] of Object.entries(files)) {
-    mkdirSync(dirname(join(r, f)), { recursive: true });
-    writeFileSync(join(r, f), t);
-  }
-  return r;
-};
-const errsOf = (c) => validateConfig(c).join("\n");
-const noTarget = dcfg(); delete noTarget.preview.target;
-eq("preview/AC-11 配備先があるのにプレビュー先が無いと誤り", /preview\.target/.test(errsOf(noTarget)), true);
-eq("preview/AC-11 宣言に無い配備先を指すと誤り", /preview\.target/.test(errsOf(dcfg({}, { target: "nope" }))), true);
-eq("preview/AC-11 正しい宣言は誤りなし", validateConfig(dcfg()), []);
-const clRepo = mkDeployRepo(dcfg());
-const clOut = run(clRepo, "cleanup", "dev/foo-bar");
-eq("preview/AC-11 後始末にプレビュー先の Worker 名が含まれる", clOut.stdout.includes("wrangler preview delete -y --worker-name app-develop --name foo-bar"), true);
-const clVar = mkDeployRepo(dcfg({ targets: { develop: { branches: ["develop"], worker: "${WORKER_X}" } } }));
-eq("preview/AC-11 Worker 名の変数が未解決なら後始末は終了コード 1", run(clVar, "cleanup", "dev/foo").status, 1);
-
-const chk = (config) => cloudflare.check(mkDeployRepo(config), normalizeConfig(config));
-const wdCfg = dcfg({ targets: { develop: { branches: ["develop"], worker: "app-develop" } } }, { urlTemplate: "https://{alias}-other.acct.workers.dev" });
-eq("preview/AC-12 workers.dev 配信で Worker 名が食い違うと警告", chk(wdCfg).some((f) => f.level === "warn" && f.message.includes("{alias}-app-develop.")), true);
-const cdNoDomain = dcfg({ targets: { develop: { branches: ["develop"], worker: "app-develop" } } });
-eq("preview/AC-12 独自ドメイン配信でプレビュー先に独自ドメインが無いと誤り", chk(cdNoDomain).some((f) => f.level === "error" && f.message.includes("customDomain")), true);
-const longCfg = { ...dcfg({ targets: { develop: { branches: ["develop"], worker: "a-very-long-worker-name-for-testing" } } }, { urlTemplate: "https://{alias}-a-very-long-worker-name-for-testing.acct.workers.dev" }), maxNameLength: 54 };
-eq("preview/AC-12 alias と Worker 名で 63 文字を超えうると警告", chk(longCfg).some((f) => f.level === "warn" && f.message.includes("63")), true);
-eq("preview/AC-12 整合する宣言では URL の警告が出ない", chk(dcfg()).filter((f) => /urlTemplate|63|customDomain/.test(f.message)), []);
-
-const wdRoot = mkdtempSync(join(tmpdir(), "brw-wd-"));
-writeFileSync(join(wdRoot, "wrangler.jsonc"), '{ "name": "x", "workers_dev": true, "preview_urls": false }');
-eq("preview/AC-4 workers.dev 配信で preview_urls が true でなければ誤り", cloudflare.check(wdRoot, { preview: { urlTemplate: "https://{alias}-x.a.workers.dev" } }).some((f) => f.level === "error" && f.message.includes("preview_urls")), true);
-const wdApplied = cloudflare.parseJsonc(cloudflare.applyWorkersDev('{ "routes": [{ "pattern": "a", "custom_domain": true }] }', "workers-dev").text);
-eq("preview/AC-7 workers.dev 配信では独自ドメインがあっても preview_urls は true", [wdApplied.workers_dev, wdApplied.preview_urls], [false, true]);
-
-// ---- deploy ----
-eq("deploy/AC-1 配備先が無いと誤り", /targets/.test(errsOf(dcfg({ targets: {} }))), true);
-eq("deploy/AC-1 ブランチが無い配備先は誤り", /branches/.test(errsOf(dcfg({ targets: { develop: { worker: "x" } } }))), true);
-eq("deploy/AC-1 不明な provider は誤り", /deploy\.provider/.test(errsOf(dcfg({ provider: "x" }))), true);
-eq("deploy/AC-1 不正な取得元は誤り", /brwSource/.test(errsOf(dcfg({ brwSource: { repository: "git@github.com:a/b.git" } }))), true);
-process.env.BRW_T_HOST = "h.example";
-eq("deploy/AC-2 環境変数があれば置き換わる", resolveVars("x.${BRW_T_HOST}", root), { value: "x.h.example", missing: [] });
-delete process.env.BRW_T_HOST;
-eq("deploy/AC-2 環境変数も GitHub Variables も無ければ未解決", resolveVars("x.${BRW_T_HOST}", root), { value: "x.${BRW_T_HOST}", missing: ["BRW_T_HOST"] });
-
-const rRepo = mkDeployRepo(dcfg());
-const renderOf = (repo, target, env = { SITE_HOST: "example.com" }) => {
-  const r = spawnSync("node", [brw, "render-wrangler", "--target", target], { cwd: repo, encoding: "utf8", env: { ...process.env, ...env } });
-  return r.status === 0 ? cloudflare.parseJsonc(r.stdout) : r;
-};
-const prod = renderOf(rRepo, "production");
-eq("deploy/AC-3 Worker 名が宣言の値になる", prod.name, "app");
-eq("deploy/AC-3 独自ドメインの route がある", prod.routes.find((x) => x.custom_domain), { pattern: "example.com", custom_domain: true });
-eq("deploy/AC-3 独自ドメインのある配備先は workers_dev / preview_urls が false", [prod.workers_dev, prod.preview_urls], [false, false]);
-const dev = renderOf(rRepo, "develop");
-eq("deploy/AC-4 独自ドメイン配信のプレビュー先は previews_enabled が付く", dev.routes.find((x) => x.custom_domain), { pattern: "develop.example.com", custom_domain: true, previews_enabled: true });
-eq("deploy/AC-4 プレビュー先には previews が置かれる", typeof dev.previews, "object");
-eq("deploy/AC-5 独自ドメインでない route は残る", dev.routes.some((x) => x.pattern === "ogp.example.com/*"), true);
-eq("deploy/AC-5 テンプレートの独自ドメインの route は置き換わる", dev.routes.some((x) => x.pattern === "PLACEHOLDER"), false);
-const wdRepo = mkDeployRepo(dcfg({ targets: { production: { branches: ["main"], worker: "app", customDomain: "example.com" }, develop: { branches: ["develop"], worker: "app-develop" } } }, { urlTemplate: "https://{alias}-app-develop.acct.workers.dev" }));
-const wdDev = renderOf(wdRepo, "develop");
-eq("deploy/AC-4 workers.dev 配信のプレビュー先は preview_urls が true、previews が置かれる", [wdDev.workers_dev, wdDev.preview_urls, typeof wdDev.previews, wdDev.routes?.some((x) => x.custom_domain) ?? false], [true, true, "object", false]);
-const missRun = spawnSync("node", [brw, "render-wrangler", "--target", "production", "--write"], { cwd: rRepo, encoding: "utf8", env: { ...process.env, SITE_HOST: "" } });
-eq("deploy/AC-6 未解決の変数があると終了コード 1 で生成先を書かない", [missRun.status, existsSync(join(rRepo, "wrangler.jsonc"))], [1, false]);
-const hookRepo = mkDeployRepo(dcfg({ renderHook: 'printf "%s %s" "$BRW_TARGET" "$BRW_OUTPUT" > hook.out; exit 3' }));
-const hookRun = spawnSync("node", [brw, "render-wrangler", "--target", "develop", "--write"], { cwd: hookRepo, encoding: "utf8", env: { ...process.env, SITE_HOST: "example.com" } });
-eq("deploy/AC-7 renderHook が失敗すると非ゼロで終わる", hookRun.status, 3);
-eq("deploy/AC-7 renderHook に配備先名と生成先が渡る", readFileSync(join(hookRepo, "hook.out"), "utf8"), `develop ${join(hookRepo, "wrangler.jsonc")}`);
-
-const wfText = run(rRepo, "gen-workflow", "deploy").stdout;
-eq("deploy/AC-8 全配備先のブランチが push の対象", wfText.includes("branches: ['release/**', 'develop']"), true);
-eq("deploy/AC-9 取得元の clone が含まれる", wfText.includes("fetch -q --depth 1 'https://github.com/nekono-dev/branch-release-workflow.git' 'main'"), true);
-eq("deploy/AC-9 宣言で参照する変数を渡す", wfText.includes("SITE_HOST: ${{ vars.SITE_HOST }}"), true);
-const pwText = run(rRepo, "gen-workflow", "preview").stdout;
-eq("preview/AC-11 プレビュー雛形にプレビュー先の生成手順が含まれる", pwText.includes('BRW_TARGET_NAME: develop') && pwText.includes("SITE_HOST: ${{ vars.SITE_HOST }}"), true);
-mkdirSync(join(rRepo, ".github/workflows"), { recursive: true });
-writeFileSync(join(rRepo, ".github/workflows/deploy.yaml"), "name: keep\n");
-eq("deploy/AC-8 既存の deploy.yaml は上書きしない", [run(rRepo, "gen-workflow", "deploy", "--write").status, readFileSync(join(rRepo, ".github/workflows/deploy.yaml"), "utf8")], [1, "name: keep\n"]);
-
-const ckCfg = dcfg({ targets: { develop: { branches: ["staging"], worker: "app-develop", customDomain: "develop.${SITE_HOST}" } } });
-const ckRepo = mkDeployRepo(ckCfg, { "wrangler.jsonc": "{}" });
-g(ckRepo, "add", "-f", "wrangler.jsonc");
-g(ckRepo, "commit", "-q", "-m", "生成物");
-const ck = deployCf.check(ckRepo, normalizeConfig(ckCfg));
-eq("deploy/AC-10 保護ブランチに無い配備先のブランチを警告", ck.some((f) => f.level === "warn" && f.message.includes("'staging'")), true);
-eq("deploy/AC-10 git に登録された生成先を警告", ck.some((f) => f.level === "warn" && f.message.includes("登録")), true);
 
 // ---- 宣言の互換読み込みとブランチ分類（brw-enforcement 1.1） ----
 import * as lib from "../scripts/lib.mjs";
@@ -634,7 +448,6 @@ await runRemoteUrlChecks(eq);
 
 // ---- GitHub クライアントの土台（brw-enforcement 3.1） ----
 await runGithubClientChecks(eq);
-await runGithubRulesetChecks(eq);
 
 // ---- 作業 ID と中断・再開の記録（brw-enforcement 4.1） ----
 await runWorkStateChecks(eq);
@@ -650,18 +463,6 @@ await runPublishPushChecks(eq);
 
 // ---- 完了公開の PR 再利用・作成（brw-enforcement 4.5） ----
 await runPublishPrChecks(eq);
-
-// ---- Ruleset の対象範囲と導入の選択の再利用（brw-enforcement 5.1） ----
-await runRulesetChoiceChecks(eq);
-
-// ---- Ruleset 導入の事前検査（brw-enforcement 5.2） ----
-await runRulesetPreflightChecks(eq);
-
-// ---- Ruleset の再利用と追加（brw-enforcement 5.3） ----
-await runRulesetApplyChecks(eq);
-
-// ---- 実効ルールと通常作業の権限の検査（brw-enforcement 5.4） ----
-await runRulesetInspectChecks(eq);
 
 // ---- フックの応答と公開計画の照合（brw-enforcement 6.1） ----
 await runAgentHookChecks(eq);
@@ -693,9 +494,6 @@ await runSetupCliChecks(eq);
 
 // ---- Git 操作と完了公開の統合・回帰（brw-enforcement 8.1） ----
 await runIntegrationPublishChecks(eq);
-
-// ---- Ruleset の導入・検査の契約（brw-enforcement 8.2） ----
-await runIntegrationRulesetChecks(eq);
 
 // ---- 統合と回帰（再開・終了時の検出・保護の除外・確認省略・保護向け PR の案内。brw-enforcement 19.1） ----
 await runIntegrationEnforcementChecks(eq);

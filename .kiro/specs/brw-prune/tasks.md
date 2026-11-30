@@ -59,7 +59,7 @@
   - _Requirements: 3.1, 6.1_
 
 - [ ] 3. 試験・評価・real-env の観測を整理する（削除するモジュールを参照しない状態にする）
-- [ ] 3.1 selftest の取り込み・走査・呼び出し・区切りを整理する
+- [x] 3.1 selftest の取り込み・走査・呼び出し・区切りを整理する
   - 取り込みのうち、削除対象（preview・deploy・providers・cloudflare・Ruleset 系）を外し、`deliveryOf`・`resolveVars` も外す。走査から `scripts/providers` を外す（完了の判定: selftest が削除対象のモジュールを import しない）
   - preview・deploy の節と、Ruleset の節と呼び出しを削除する。核の試験（389–398 行の `undeclaredCiBranches`・workflow・glob）と、666–667 行のフックの試験は残す（完了の判定: 残る試験の区切りに preview・deploy・Ruleset の語が無く、フックと workflow の試験が残る）
   - `check --branches-only` の試験は、preview を含まない宣言で作り直して残す。宣言のフィクスチャの `preview` を外す（完了の判定: `--branches-only` の試験が通る）
@@ -187,3 +187,4 @@
 - 2.1 以降、2.2・3.1・4.1 が済むまで `tests/selftest.mjs` は import の破損で通らない（想定どおり）。個別の試験（`node tests/<file>.mjs`）で確かめる。
 - ignored は DROPPED_KEYS の順（preview, deploy）で返る。
 - `tests/*.mjs` の多くは関数を export するだけで、単独で `node tests/<file>.mjs` を実行しても何も判定しない（空振りで終了コード 0）。確認は `tests/selftest.mjs` の呼び出し（`eq`）経由か、一時ランナーで行う。
+- 3.1 の後、`node tests/selftest.mjs` は `tests/setup-cli.mjs` の旧形式の Ruleset 試験（`choiceJson` の ENOENT）で中断する。3.3 の後でないと全体は最後まで走らない。
