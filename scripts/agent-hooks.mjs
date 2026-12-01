@@ -36,11 +36,7 @@ export function responseOf(host, event, d) {
   if (!d || d.verdict === "pass") return null;
   // 案内の書式（複数行）は、行を保つ（資格情報らしい値だけを伏せる）。それ以外は 1 行にする
   const reason = d.guided === true ? redactSecrets(d.reason) : PREFIX + sanitize(d.reason);
-  if (d.verdict === "rewrite") {
-    // 置き換えは Claude Code の PreToolUse だけ（入力を書き換えて許可する）。書き換え後は BRW 自身の CLI の呼び出しだけで、確認は求めない
-    if (host !== "claude" || event !== "PreToolUse" || typeof d.command !== "string") return null;
-    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: reason, updatedInput: { ...(d.toolInput ?? {}), command: d.command } } };
-  }
+  // 書き換え（updatedInput）は持たない（brw-core-slim 4.1・U5）。rewrite の判定は、ここで応答にしない（null）
   if (event === "PermissionRequest") {
     if (d.verdict === "deny") return { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: reason } } };
     if (d.verdict === "allow") return { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } };

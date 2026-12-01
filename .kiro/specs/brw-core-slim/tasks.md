@@ -66,7 +66,7 @@
   - _Requirements: 1.7_
 
 - [ ] 4. ホストの入口と guard を判定器に接続する
-- [ ] 4.1 `agent-hooks.mjs` には、ホストの入出力の変換だけを残す
+- [x] 4.1 `agent-hooks.mjs` には、ホストの入出力の変換だけを残す
   - 判定の本体の移動は 3.1 で済んでいる。ここでは、`agent-hooks.mjs` にホストの入出力の変換（`responseOf`・`HOST_EVENTS`）と PostToolUse・Stop だけが残り、規則を持たないことを確かめ、判定の呼び出しを `decide` の結果の受け取りに整える（完了の判定: `agent-hooks.mjs` が規則を持たず、判定の結果を decide から受け取る）
   - 素の作成以外に残っている書き換えの経路（`git switch <既存の開発ブランチ>` の再開への置き換え、`git branch <名前>`、`git worktree add -b` の置き換え。`branch-gate.mjs` の rewrite・`planResume`・`successText`、`agent-hooks.mjs` の `responseOf` の `updatedInput` の分岐、`gate-host-no-rewrite`）を削除し、設計 U5・C3 に合わせて、deny と 1 件の案内（再開は `brw resume <ブランチ>`、作成は `brw create <名前>`、取り出せないときは `brw check`）にする。応答に `updatedInput` を出す経路が残らないことを試験する（完了の判定: Claude と Codex の応答に書き換えの項目が無く、`responseOf` が `updatedInput` を持たない。再開・`git branch`・`git worktree add -b` の各入力が deny と 1 件の案内になる）
   - _Boundary: C3 ホストの入口_
@@ -288,3 +288,4 @@
 - 3.3 の記録: 実装は 3.1・3.2 で条件を満たしており、試験の追記のみ。レビューの指摘「旧置き場（`.claude/worktrees`）の worktree への path は 2 行目が `git worktree move` で `brw check` ではない」は、旧置き場専用の拒否（`gate-enter-legacy`）で移動手順を出す既存の規則のため範囲外とし、変更しない。
 - 3.4 の記録: 形を確定できない入力は、作業ディレクトリが宣言のある（壊れた宣言を含む）リポジトリのときだけ deny（`undecidableShape`）。JSON 不正・非オブジェクト・cwd 不明・宣言の無いリポジトリは、3.5 と enforcement 6.1 の契約どおり pass のまま。Git を起動できず `repoRoot` が null になる場合は未導入と区別できず pass になる（設計上の限界）。例外時の判定（`exceptionDecision`）は従来どおり形が不明なら deny。
 - 3.5 の記録: 実装は既に満たしており、試験のみ追加。要件 1.7 の「導入していない」は、プラグイン設定も宣言も無い状態（`unmanaged`）を指す。プラグイン設定だけがあり宣言が無い状態（`setup-only`）は導入の途中として従来どおり止める（`declaration-missing`、変更しない）。cwd 無し・存在しない cwd の git・gh は 3.4 の方針で deny のまま。`brw guard "<コマンド>"` が出す `[allow] ` は既存の固定された出力で、3.5 の「出力が無い」はフック経路を指す。
+- 4.1 の記録: 書き換え（再開・`git branch`・`git worktree add -b`）を廃止し、deny（`gate-resume`・`gate-branch-create`）と 1 件の案内にした。`git branch <名前>` の案内は `brw create <名前>`（ブランチだけを作る `--branch-only` は案内しない。利用者の判断が要るときは別途）。`tests/real-env/placement-e2e.mjs` の旧期待（`updatedInput`）は brw-test-rebuild で削除・統合される予定のため触らない。拒否の文面に残る旧語（「置き換えられません」など）の統一は 9.2 の案内の整理で行う。`proc` の期限の試験は負荷で一時的に落ちることがある（単独では通る）。

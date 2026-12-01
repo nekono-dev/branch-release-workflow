@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// ブランチ作成・再開のゲート（brw-branch-gate）。案内の書式（guidance）と、作成の置き換えの計画（planGate）を置く。
+// ブランチ作成・再開のゲート（brw-branch-gate）。案内の書式（guidance）と、作成・再開の拒否の計画（planGate）を置く。
 // planGate は git を呼ばない純粋な関数。git の状態は gatherFacts（呼び出し側が作る）から受け取る。
 // 外部依存なし（Node 標準ライブラリと内部モジュールのみ）。
 import { BRW_RUN } from "./brw-cmd.mjs";
@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { checkName, classifyBranch, configRel, currentBranch, enabledInRepo, git, loadConfig, redactSecrets, sanitize, worktrees } from "./lib.mjs";
 import { render } from "./guidance.mjs";
 import { hasParentSegment, legacyMoveGuidance, placementOf, placementPrefix, placementRoot, placementZone } from "./placement.mjs";
+const BRW_CLI = join(dirname(fileURLToPath(import.meta.url)), "brw.mjs");
 
 /**
  * 案内の文面を作る（brw-core-slim 2.2）。書式は共通の render（guidance.mjs）に任せ、3 行以内にする。
@@ -38,7 +39,6 @@ export function guidanceOf({ conclusion, commands, reason }) {
 // ---- 作成の置き換え（planGate） -----------------------------------------------
 
 // BRW の CLI（brw.mjs）の絶対パス。このファイルと同じ scripts/ にある
-const BRW_CLI = join(dirname(fileURLToPath(import.meta.url)), "brw.mjs");
 // 置き換えの組み立てに使ってよいブランチ名・パスの文字。これ以外は組み立てず、拒否の案内にする
 const SAFE_VALUE = /^[A-Za-z0-9._/-]+$/;
 // 案内の次に実行を直接の形にできないときに、理由の 1 行へ添える文（元の対象を確認していないことを示す）
@@ -143,11 +143,6 @@ export function gatherFacts(cwd) {
   };
 }
 
-// 置き換えの成功の表示（brw-core-slim 2.2・決定「成功・進捗は変えない」）。create・resume は実行済みのため、
-// 次に実行の行は出さず、見出しと結論・作業場所の 1 行だけにする（資格情報の伏せ字は sanitize が行う）
-const HEADING = "[branch-release-workflow]";
-const successText = (conclusion, reason) => [`${HEADING} ${sanitize(conclusion)}`, sanitize(reason ?? "")].filter((l) => l.trim() !== "").join("\n");
-
 // 拒否の結果。案内は共通の render の 3 行の形（補足は先頭の 1 行）。作業場所は案内に出さない
 const denied = (code, conclusion, commands, notes) => {
   const g = guidanceOf({ conclusion, commands, reason: notes[0] });
@@ -178,15 +173,13 @@ const legacyDeny = (dn, direct, main, branch, oldPath, command) => {
  * @typedef {string} GateDenyCode
  */
 
-// 作成の置き換え（rewrite）か拒否を決める本体。git は呼ばない
+// 作成・再開の拒否か通常の承認（pass）を決める本体。git は呼ばない（書き換えは行わない・brw-core-slim 4.1）
 function planCore({ command, op, config, facts, hasLeadingCd, unresolved, here }) {
   const branch = op.branch ?? null;
   const safe = (v) => typeof v === "string" && v !== "" && SAFE_VALUE.test(v);
   const name = safe(branch) ? branch : "<名前>";
   const main = facts?.mainRoot ?? "<本体>";
   const flags = op.branchOnly === true ? " --branch-only" : "";
-  // 操作の作業ディレクトリ（移動元の作業ツリー）。--carry の移動元と一致させるため、本体ではなくここへ移動してから実行する
-  const dir = facts?.cwd ?? main;
   // 案内の 2 行目に出してよい形か（brw-core-slim 3.2 追記）。
   // 単独の git 操作（先頭が git で、cd・git -C・複合・展開のない 1 件）で、今いる場所（here）と操作の対象（facts.cwd）が同じ実体のときだけ直接の形になる。
   // 対象を移す形（cd・-C）は、シェルでの意味を再現して確かめない。直接の形でなければ、案内は brw check の 1 件にする（要件 3.4）。
@@ -206,9 +199,6 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved, here }
   const cmd = (extra = "") => (creatable && direct ? `${BRW_RUN} create ${shellQuote(name)}${extra}${flags}` : `${BRW_RUN} check`);
   // 案内用の既存ブランチの再開（brw resume）の 1 件。直接の形のときだけ
   const guideResume = direct && safe(branch) ? `${BRW_RUN} resume ${shellQuote(branch)}` : `${BRW_RUN} check`;
-  // 実行用の置き換え（rewrite の command）。操作の対象へ移してから実行する（案内の文面には使わない）
-  const execCreate = `cd ${shellQuote(dir)} && node ${shellQuote(BRW_CLI)} create ${shellQuote(name)}${flags}`;
-  const execResume = `cd ${shellQuote(dir)} && node ${shellQuote(BRW_CLI)} resume ${shellQuote(branch)}`;
 
   if (!facts || !facts.mainRoot) return deny("gate-unresolved", "作業場所を確定できないため、置き換えられません", [cmd()], ["git の状態（本体の作業ツリー）を読めません。git リポジトリの中で実行してください。"]);
   if (unresolved.length > 0) return deny("gate-unresolved", "対象を確定できないため、置き換えられません", [cmd()], [`対象を確定できません: ${unresolved.join(" ")}`]);
@@ -250,14 +240,8 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved, here }
     }
     if (op.via === "worktree" && (op.path === undefined || op.path === null || resolve(op.path) !== resolve(wt)))
       return deny("gate-outside-placement", `作業場所（${op.path ?? "不明"}）は BRW の再開先（${wt}）ではないため、置き換えられません`, [guideResume], [`${BRW_RUN} resume は本体の .worktree/ の配下か、そのブランチの既存の worktree を使います。`]);
-    const notes = [
-      "既存の開発ブランチの再開として brw resume を実行します。リモートに更新があれば取り込みます。",
-      `作業場所をブランチの worktree（${wt}）に移しました。続けて、この worktree で作業してください。`,
-    ];
-    if (facts.trackedChanges > 0 || facts.untrackedChanges > 0) notes.push(`未コミットの変更（追跡済み ${facts.trackedChanges} 件・未追跡 ${facts.untrackedChanges} 件）は元の作業ツリー（${dir}）に残ります。`);
-    const conclusion = `ブランチ '${branch}' への切り替えを BRW の再開に置き換えました`;
-    const text = successText(conclusion, notes[1]);
-    return { verdict: "rewrite", command: `${execResume} && cd ${shellQuote(wt)} && printf '%s\\n' ${shellQuote(text)}`, reason: conclusion, notice: notes, createCommand: execResume, guideCommand: guideResume, direct, worktree: wt, branchOnly: false };
+    // 既存の開発ブランチへの切り替えは書き換えず拒否し、brw resume の 1 件を案内する（brw-core-slim 4.1）
+    return deny("gate-resume", `ブランチ '${branch}' への切り替えは、BRW の再開（brw resume）で行ってください`, [guideResume], ["brw resume は、リモートの更新を取り込み、作業場所（worktree）を用意します。"]);
   };
 
   // 指定の形（switch -c・checkout -b・branch・worktree add -b の各形だけを扱う）
@@ -374,58 +358,28 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved, here }
     return deny("gate-plain-create", `ブランチ '${branch}' の素の作成（git ${sub}）は、BRW の作成に置き換えず止めます`, [creatable && direct ? `${BRW_RUN} create ${branch}` : `${BRW_RUN} check`], ["作業場所と分岐元は BRW の作成が決めるため、次の 1 件で作ってください（書き換えは行いません）。"]);
   }
 
-  // 置き換え: brw create の実行、作業場所の移動、案内の表示をつないだコマンド（branch・worktree add -b の作成だけ）
-  const branchOnly = op.branchOnly === true;
-  const createCommand = execCreate;
-  const notes = [
-    // brw create は fetch 後の最新の origin/<分岐元> から作る。ローカルの分岐元が古くても、この点は元の git switch -c と違うので案内する
-    `分岐元は、brw create が選ぶ開始点（取得できた最新の origin/${base} の先端。取得できないときは、手元に残っている origin/${base}、無ければ手元の ${base}）から作ります。`,
-    branchOnly ? "ブランチだけを作りました。作業場所は移していません。" : `作業場所を新しい worktree（${wt}）に移しました。続けて、この worktree で作業してください。`,
-  ];
-  if (facts.untrackedChanges > 0) notes.push(`未追跡のファイル ${facts.untrackedChanges} 件は元の作業ツリー（${facts.cwd}）に残ります。`);
-  const startRef = facts.branchExists(base).origin ? `origin/${base}` : base;
-  if (!facts.declaredAt(startRef)) notes.push(branchOnly ? "宣言ファイルは分岐元に未登録です。この作業ブランチで commit して登録してください。" : "宣言ファイルは分岐元に未登録のため、brw create は未追跡の宣言ファイルを新しい worktree へ移します。この作業ブランチで commit して登録してください。");
-  // 開始点（brw create が選ぶ分岐元の先端）は、補足の 1 行に入らないため結論に畳む（要件 3.6）
-  const conclusion = `ブランチ '${branch}' の作成を BRW の作成に置き換えました（開始点は origin/${base} の先端。取得できないときは手元の ${base}）`;
-  const workdir = branchOnly ? null : wt;
-  const text = successText(conclusion, notes[1]);
-  const print = `printf '%s\\n' ${shellQuote(text)}`;
-  // branchOnly は作業場所を変えないようサブシェルで実行する（cd が呼び出し側に残らない）。それ以外は worktree へ移動してから案内を表示する
-  const replaced = branchOnly ? `( ${createCommand} && ${print} )` : `${createCommand} && cd ${shellQuote(wt)} && ${print}`;
-  return { verdict: "rewrite", command: replaced, reason: conclusion, notice: notes, createCommand, guideCommand: cmd(), direct, worktree: workdir, branchOnly };
+  // 作成（git branch・worktree add -b を含む）は書き換えず拒否し、brw create <名前> の 1 件を案内する（brw-core-slim 4.1）。
+  // 名前が規則に合い、対象が今いる場所と同じときだけ create の形を示し、それ以外は brw check の 1 件にする
+  return deny("gate-branch-create", `ブランチ '${branch}' の作成は、BRW の作成（brw create）で行ってください`, [creatable && direct ? `${BRW_RUN} create ${name}` : `${BRW_RUN} check`], ["作業場所と分岐元は BRW の作成が決めます。"]);
 }
 
 /**
- * 作成（kind: create の操作）を、置き換えか拒否に決める。副作用なし・git を呼ばない。
+ * 作成・再開の操作を、拒否（案内の 1 件付き）か通常の承認（pass）に決める。副作用なし・git を呼ばない。
+ * 書き換え（rewrite）は行わない（brw-core-slim 4.1）。判定はホストに依らず、Claude と Codex で同じ結果になる。
  * @param {object} input
- * @param {"claude"|"codex"} input.host 入口のホスト。置き換え（書き換え）は claude だけ
  * @param {string} input.command 元の Bash コマンド
  * @param {object} input.op operation-policy の分類結果（action・via・branch・path・start・branchOnly・cwd）
  * @param {object} input.config 正規化済みの宣言
  * @param {object|null} input.facts gatherFacts の結果（null は確定できない）
  * @param {boolean} [input.hasLeadingCd] 先頭が `cd <dir> &&` か
  * @param {string[]} [input.unresolved] 分類で確定できなかった理由
- * @param {string} [input.here] 今いる作業ディレクトリ（フックの cwd・guard の cwd）。操作の対象と違うときは、案内に対象の cd を含める
- * @returns {{verdict: "rewrite", command: string, reason: string, notice: string[]} | {verdict: "deny", code: string, reason: string}}
+ * @param {string} [input.here] 今いる作業ディレクトリ（フックの cwd・guard の cwd）。操作の対象と違うときは、案内を brw check の 1 件にする
+ * @returns {{verdict: "deny", code: string, reason: string, guided: true, guidance: object} | {verdict: "pass", code?: string, reason: string}}
  */
 export function planGate(input) {
-  const { host, op, facts } = input;
+  const { op, facts } = input;
   if (!op || op.kind !== "create") throw new Error("ゲートの計画には作成の操作（kind: create）が必要です");
-  const plan = planCore({ ...input, unresolved: input.unresolved ?? op.unresolved ?? [], facts: facts ?? null, hasLeadingCd: input.hasLeadingCd === true });
-  if (plan.verdict !== "rewrite" || host === "claude") return plan;
-  // 直接の形でないときは、対象を移す形を案内に出さず brw check の 1 件にする（要件 3.4・brw-core-slim 3.2 追記）
-  if (!plan.direct) return denied("gate-host-no-rewrite", `この環境（${host}）では操作を書き換えられないため、置き換えず拒否します`, [`${BRW_RUN} check`], [
-    `元の操作の対象は確認していないため、brw check で確かめてください。`,
-  ]);
-  // Claude Code 以外は入力を書き換えられない。同じ作成と作業場所の移動を、次のコマンドとして示す拒否にする（今いる場所で実行する形）
-  // branchOnly は作業場所を移さないので、案内を実行しても作業ディレクトリが変わらないようサブシェルで囲む（Claude の置き換えと同じ形）
-  const cmdText = plan.worktree
-    ? `${plan.guideCommand} && cd ${shellQuote(plan.worktree)}`
-    : plan.branchOnly ? `( ${plan.guideCommand} )` : plan.guideCommand;
-  return denied("gate-host-no-rewrite", `この環境（${host}）では操作を書き換えられないため、置き換えず拒否します`, [cmdText], [
-    "この環境では元の操作を BRW の手順に書き換えられません。次のコマンドを実行してください。",
-    "次のコマンドは、Claude Code で置き換えた場合と同じ作成と作業場所の移動を行います。",
-  ], plan.worktree);
+  return planCore({ ...input, unresolved: input.unresolved ?? op.unresolved ?? [], facts: facts ?? null, hasLeadingCd: input.hasLeadingCd === true });
 }
 
 // ---- EnterWorktree の判定（judgeEnterWorktree） ---------------------------------

@@ -99,9 +99,6 @@ const planOf = (command, { host = "claude", facts = factsOf(), hasLeadingCd = fa
   // here: 今いる場所（フックの cwd）。既定は本体。操作の対象（facts.cwd）と違うときや不明のときは、案内は brw check の 1 件になる
   return planGate({ host, command, toolInput: { command }, op, config: CONFIG, facts, hasLeadingCd, unresolved: op.unresolved, here });
 };
-// シェルを実行し、cd と node（brw の CLI）の引数を記録する関数に差し替えてから実行する。出力は cd・node の記録と printf の文面
-const SHADOW = "cd(){ printf '[CD]%s[/CD]' \"$1\"; }; node(){ printf '[NODE]'; for a in \"$@\"; do printf '[%s]' \"$a\"; done; printf '[/NODE]'; }; ";
-const runShadowed = (command) => execFileSync("bash", ["-c", SHADOW + command], { encoding: "utf8" });
 
 const runPlanGateChecks = async (eq) => {
   // ---- 素の作成（switch -c・checkout -b）は置き換えず拒否し、実行できる 1 件を案内する（brw-core-slim 3.2・U5） ----
@@ -132,7 +129,9 @@ const runPlanGateChecks = async (eq) => {
   mkdirSync(spaced, { recursive: true });
   const spacedPlan = planOf(`cd ${q(spaced)} && git switch -c dev/foo`, { facts: factsOf({ mainRoot: spaced, cwd: spaced }), hasLeadingCd: true });
   eq("brw-core-slim/3.2 空白を含む対象のパスも、対象を移す形を作らず brw check の 1 件", [spacedPlan.verdict, spacedPlan.reason.split("\n")[1]], ["deny", `次に実行: node ${q(BRW)} check`]);
-  eq("brw-branch-gate/1.1 worktree add -b で配置先の一致するパスは rewrite になる", planOf(`git worktree add -b dev/foo ${q(wt)} develop`).verdict, "rewrite");
+  // brw-core-slim 4.1: worktree add -b も書き換えず deny と brw create の 1 件（旧: rewrite）
+  const wtAddPlan = planOf(`git worktree add -b dev/foo ${q(wt)} develop`);
+  eq("brw-core-slim/4.1 worktree add -b で配置先の一致するパスは、書き換えず deny（brw create の 1 件）", [wtAddPlan.verdict, wtAddPlan.code, wtAddPlan.reason.split("\n")[1]], ["deny", "gate-branch-create", `次に実行: node ${q(BRW)} create dev/foo`]);
 
   // ---- 配置先の決まり（2026-11-28）: 旧置き場・生の `..`・判定できない配置先 ----
   const legacyWt = join(ROOT, ".claude", "worktrees", "dev-foo");
@@ -147,35 +146,22 @@ const runPlanGateChecks = async (eq) => {
   const symPlan = planOf("git switch -c dev/foo", { facts: factsOf({ mainRoot: symRoot, cwd: symRoot }) });
   eq("brw-branch-gate/5.1 配置先（.worktree）がシンボリックリンクのときは判定できないため、作らずに止める", [symPlan.verdict, symPlan.code], ["deny", "gate-unresolved"]);
 
+  // brw-core-slim 4.1: git branch（--branch-only の作成）も書き換えず deny。案内は brw create <名前> の 1 件（作業場所は移さない形の案内は出さない）
   const branchOnly = planOf("git branch dev/foo");
-  eq("brw-branch-gate/1.2 git branch は --branch-only の作成になり、作業場所を移さない", [
-    branchOnly.verdict, branchOnly.command.startsWith(`( cd ${q(ROOT)} && node ${q(BRW)} create 'dev/foo' --branch-only && printf `), branchOnly.command.endsWith(" )"), branchOnly.command.includes(".claude/worktrees/dev-foo"),
-  ], ["rewrite", true, true, false]);
-  eq("brw-branch-gate/1.2 --branch-only の実行では作業場所が移らない", runShadowed(branchOnly.command).startsWith(
-    `[CD]${ROOT}[/CD][NODE][${BRW}][create][dev/foo][--branch-only][/NODE][branch-release-workflow] `,
-  ), true);
+  eq("brw-core-slim/4.1 git branch は書き換えず deny になり、2 行目は brw create <名前> の 1 件", [
+    branchOnly.verdict, branchOnly.code, branchOnly.reason.split("\n")[1],
+  ], ["deny", "gate-branch-create", `次に実行: node ${q(BRW)} create dev/foo`]);
+  eq("brw-core-slim/4.1 git branch の案内は、作業場所の移動（cd）や --branch-only の形を含まない", [branchOnly.reason.includes(" cd "), branchOnly.reason.includes("--branch-only")], [false, false]);
 
-  // ---- 指摘の修正の試験（実際のシェルで動きを確かめる） ----
-  // branchOnly はサブシェルで実行し、作業ディレクトリを変えない（操作の作業ディレクトリ SUB から、起点 ROOT で実行しても ROOT のまま）
-  const realRun = (command, start) => execFileSync("bash", ["-c", `node(){ printf '[NODE %s]' "$PWD"; }; ${command}; printf '[AFTER %s]' "$PWD"`], { cwd: start, encoding: "utf8" });
+  // 対象が今いる場所と違う git branch（cd 付き）は、対象を移す形を作らず brw check の 1 件（旧: サブシェルの branchOnly の書き換え）
   const subBranchOnly = planOf(`cd ${q(SUB)} && git branch dev/foo`, { facts: factsOf({ cwd: SUB }), hasLeadingCd: true });
-  eq("brw-branch-gate/1.2 branchOnly は cd 付きのサブシェルで実行され、実行後の作業ディレクトリが元のまま", (() => {
-    const out = realRun(subBranchOnly.command, ROOT);
-    return [out.includes(`[NODE ${SUB}]`), out.endsWith(`[AFTER ${ROOT}]`)];
-  })(), [true, true]);
-  // Codex 向けの拒否の案内: branchOnly は作業場所を移さないため、案内を実行しても作業ディレクトリが変わらない形（サブシェル）にする
-  // 同じ場所の branchOnly は、サブシェルで囲んだ cd なしの形（案内を実行しても作業ディレクトリは変わらない）
+  eq("brw-core-slim/4.1 cd 付きの git branch は対象を移す形を作らず、deny と brw check の 1 件", [subBranchOnly.verdict, subBranchOnly.reason.split("\n")[1]], ["deny", `次に実行: node ${q(BRW)} check`]);
+  // Codex の案内は Claude と同じ（書き換えの有無で案内を変えない）
   const codexBranchOnly = planOf("git branch dev/foo", { host: "codex" });
-  eq("brw-branch-gate/1.5 Codex の branchOnly 拒否の次のコマンドは、サブシェルで囲まれた cd なしの形", codexBranchOnly.reason.includes(`次に実行: ( node ${q(BRW)} create 'dev/foo' --branch-only )`), true);
-  eq("brw-branch-gate/1.5 Codex の branchOnly 拒否の案内を実行しても、作業ディレクトリは元のまま", (() => {
-    const cmd = codexBranchOnly.reason.split("\n")[1].replace(/^次に実行: /, "");
-    const out = realRun(cmd, ROOT);
-    return [out.includes(`[NODE ${ROOT}]`), out.endsWith(`[AFTER ${ROOT}]`)];
-  })(), [true, true]);
+  eq("brw-core-slim/4.1 Codex の git branch の拒否は、Claude と同じ理由・同じ 2 行目", [codexBranchOnly.verdict, codexBranchOnly.reason === branchOnly.reason], ["deny", true]);
   // 対象が今いる場所と違う branchOnly（cd 付き）の Codex の拒否は、対象を移す形を作らず brw check の 1 件
   const codexSubBranchOnly = planOf(`cd ${q(SUB)} && git branch dev/foo`, { host: "codex", facts: factsOf({ cwd: SUB }), hasLeadingCd: true });
   eq("brw-branch-gate/1.5 Codex の cd 付き branchOnly 拒否は brw check の 1 件", codexSubBranchOnly.reason.split("\n")[1], `次に実行: node ${q(BRW)} check`);
-  // Codex 向けの作業場所を移す形（branchOnly 以外）は、従来どおり cd で移る形のまま
   // Codex でも素の作成は同じ 2 行目の案内（書き換えない・3.2 と U5 の同値）
   const codexSwitch = planOf("git switch -c dev/foo", { host: "codex" });
   eq("brw-core-slim/3.2 Codex の素の作成も Claude と同じ deny・同じ 2 行目（create dev/foo）", [codexSwitch.verdict, codexSwitch.code, codexSwitch.reason.split("\n")[1]], ["deny", "gate-plain-create", `次に実行: node ${q(BRW)} create dev/foo`]);
@@ -183,7 +169,7 @@ const runPlanGateChecks = async (eq) => {
   const subPlan = planOf(`cd ${q(SUB)} && git switch -c dev/foo`, { facts: factsOf({ cwd: SUB }), hasLeadingCd: true });
   eq("brw-core-slim/3.2 操作の対象が今いる場所と違うときは、対象を移す形を作らず brw check の 1 件", [subPlan.verdict, subPlan.reason.split("\n")[1]], ["deny", `次に実行: node ${q(BRW)} check`]);
   // branchOnly は追跡済みの変更があっても作業ツリーに触れないので置き換える
-  eq("brw-branch-gate/1.8 git branch は追跡済みの変更があっても置き換える（拒否しない）", planOf("git branch dev/foo", { facts: factsOf({ trackedChanges: 2 }) }).verdict, "rewrite");
+  eq("brw-core-slim/4.1 git branch は追跡済みの変更があっても、書き換えず deny（作業ツリーには触れないが、作成は brw create の 1 件）", planOf("git branch dev/foo", { facts: factsOf({ trackedChanges: 2 }) }).verdict, "deny");
   // 追跡済みの変更の拒否の案内は、操作の作業ディレクトリでの --carry の形
   const dirtySub = planOf("git switch -c dev/foo", { facts: factsOf({ cwd: SUB, trackedChanges: 2 }) });
   eq("brw-branch-gate/1.8 追跡済みの変更の拒否の案内は、同じ作業ディレクトリでの --carry を示す", dirtySub.reason.split("\n")[1].includes("--carry"), false);
@@ -270,29 +256,29 @@ const runPlanGateChecks = async (eq) => {
   ], [false, false]);
   eq("brw-core-slim/3.2 連携 worktree から操作する素の作成の案内も、同じ 2 行目（create dev/foo）で、作業場所の移動を含まない", [linkedPlan.reason.split("\n")[1], linkedPlan.reason.includes("worktree へ移")], [`次に実行: node ${q(BRW)} create dev/foo`, false]);
 
-  // ---- 既存の開発ブランチの再開（brw resume への置き換え） ----
+  // ---- 既存の開発ブランチの再開（brw-core-slim 4.1: 書き換えず deny と brw resume の 1 件。旧: brw resume への置き換え） ----
   const resumeOp = (branch, over = {}) => ({ kind: "create", action: "resume", via: "switch", branch, start: null, branchOnly: false, cwd: ROOT, unresolved: [], ...over });
   const resumePlan = (command, op, { host = "claude", facts = factsOf({ branchExists: () => ({ local: true, origin: false }) }) } = {}) =>
     planGate({ host, command, toolInput: { command }, op, config: CONFIG, facts, hasLeadingCd: false, unresolved: op.unresolved, here: facts.cwd });
   const rwt = wtOf(ROOT, "dev/bar");
+  const RESUME_LINE = `次に実行: node ${q(BRW)} resume 'dev/bar'`;
   const rp = resumePlan("git switch dev/bar", resumeOp("dev/bar"));
-  eq("brw-branch-gate/3.1 既存の開発ブランチへの切り替えは brw resume への置き換えになる", [rp.verdict, rp.command.startsWith(
-    `cd ${q(ROOT)} && node ${q(BRW)} resume 'dev/bar' && cd ${q(rwt)} && printf '%s\\n' `)], ["rewrite", true]);
-  eq("brw-branch-gate/3.1 置き換えの実行は、本体・brw resume の引数・worktree の順になる", runShadowed(rp.command).startsWith(
-    `[CD]${ROOT}[/CD][NODE][${BRW}][resume][dev/bar][/NODE][CD]${rwt}[/CD][branch-release-workflow] `), true);
-  eq("brw-branch-gate/3.1 リモートにだけあるブランチの切り替えも再開になる", resumePlan("git switch dev/bar", { ...resumeOp("dev/bar"), action: "create" }, { facts: factsOf({ branchExists: () => ({ local: false, origin: true }) }) }).verdict, "rewrite");
-  eq("brw-branch-gate/3.1 checkout の切り替えも再開になる", resumePlan("git checkout dev/bar", resumeOp("dev/bar", { via: "checkout" })).verdict, "rewrite");
+  eq("brw-core-slim/4.1 既存の開発ブランチへの切り替えは書き換えず deny になり、2 行目は brw resume の 1 件", [rp.verdict, rp.code, rp.reason.split("\n")[1]], ["deny", "gate-resume", RESUME_LINE]);
+  eq("brw-core-slim/4.1 リモートにだけあるブランチの切り替えも、書き換えず deny（brw resume の 1 件）", (() => {
+    const d = resumePlan("git switch dev/bar", { ...resumeOp("dev/bar"), action: "create" }, { facts: factsOf({ branchExists: () => ({ local: false, origin: true }) }) });
+    return [d.verdict, d.reason.split("\n")[1]];
+  })(), ["deny", RESUME_LINE]);
+  eq("brw-core-slim/4.1 checkout の切り替えも、書き換えず deny（brw resume の 1 件）", resumePlan("git checkout dev/bar", resumeOp("dev/bar", { via: "checkout" })).verdict, "deny");
   const used = resumePlan("git switch dev/bar", resumeOp("dev/bar"), { facts: factsOf({ branchExists: () => ({ local: true, origin: false }), worktreeOf: () => "/elsewhere/dev-bar" }) });
-  eq("brw-branch-gate/3.1 既にそのブランチの worktree があるときは、その場所へ移る", [used.verdict, used.worktree], ["rewrite", "/elsewhere/dev-bar"]);
-  eq("brw-branch-gate/3.1 置き換えの案内は固定の書式で、作業場所と未コミットの変更の残り先を含む", (() => {
+  eq("brw-core-slim/4.1 既にそのブランチの worktree があっても、その場所へ移さず deny（brw resume の 1 件）", [used.verdict, used.code, used.reason.split("\n")[1]], ["deny", "gate-resume", RESUME_LINE]);
+  eq("brw-core-slim/4.1 再開の拒否は固定の書式（3 行以内・特定の呼び出し側の語を含まない）で出る", (() => {
     const d = resumePlan("git switch dev/bar", resumeOp("dev/bar"), { facts: factsOf({ branchExists: () => ({ local: true, origin: false }), trackedChanges: 2, untrackedChanges: 1 }) });
-    const text = runShadowed(d.command);
-    return [!text.includes("次に実行:"), text.includes(rwt), CALLER_WORDS.test(text)];
+    return [d.reason.split("\n").length <= 3, d.reason.split("\n")[0].startsWith("[branch-release-workflow] "), CALLER_WORDS.test(d.reason)];
   })(), [true, true, false]);
-  eq("brw-branch-gate/1.5 worktree add <配置先> <既存ブランチ> は配置先が再開先と一致するときだけ置き換える", [
+  eq("brw-branch-gate/1.5 worktree add <配置先> <既存ブランチ> は、書き換えず deny（再開先と一致しても brw resume の 1 件）。配置先が外なら gate-outside-placement", [
     resumePlan(`git worktree add ${rwt} dev/bar`, resumeOp("dev/bar", { via: "worktree", path: rwt })).verdict,
     resumePlan("git worktree add /elsewhere/x dev/bar", resumeOp("dev/bar", { via: "worktree", path: "/elsewhere/x" })).code,
-  ], ["rewrite", "gate-outside-placement"]);
+  ], ["deny", "gate-outside-placement"]);
   // 旧置き場の worktree は、再開の再利用・path のどちらでも専用の拒否にする（2026-11-28 の更新）
   const legacyRes = join(ROOT, ".claude", "worktrees", "dev-bar");
   eq("brw-branch-gate/1.5 再開先の既存 worktree が旧置き場なら gate-legacy-placement で拒否する", (() => {
@@ -318,10 +304,10 @@ const runPlanGateChecks = async (eq) => {
     resumePlan("git switch dev/bar", resumeOp("dev/bar", { unresolved: ["切り替え先 'dev/bar' が既存のブランチと確認できません。"] })).code,
   ], ["gate-unresolved", "gate-unresolved"]);
   eq("brw-branch-gate/3.1 本体で使用中のブランチは再開に置き換えず拒否する", resumePlan("git switch dev/bar", resumeOp("dev/bar"), { facts: factsOf({ branchExists: () => ({ local: true, origin: false }), mainBranch: "dev/bar" }) }).code, "gate-action-unsupported");
-  eq("brw-branch-gate/1.6 codex では書き換えず、再開と作業場所の移動を次のコマンドとして示す拒否にする", (() => {
+  eq("brw-core-slim/4.1 codex の再開も Claude と同じ deny（gate-resume）で、2 行目は brw resume の 1 件", (() => {
     const d = resumePlan("git switch dev/bar", resumeOp("dev/bar"), { host: "codex" });
-    return [d.verdict, d.code, d.reason.includes(`node ${q(BRW)} resume 'dev/bar' && cd ${q(rwt)}`)];
-  })(), ["deny", "gate-host-no-rewrite", true]);
+    return [d.verdict, d.code, d.reason.split("\n")[1]];
+  })(), ["deny", "gate-resume", RESUME_LINE]);
   eq("brw-branch-gate/3.2 codex でも保護ブランチへの切り替えは通常の承認に任せる", resumePlan("git switch main", resumeOp("main"), { host: "codex" }).verdict, "pass");
   eq("brw-branch-gate/3.1 記号を含む切り替え先と、他のコマンドとの組み合わせは置き換えない", [
     resumePlan("git switch dev/bar", resumeOp("dev/$x")).code,
@@ -460,16 +446,38 @@ const runPlanGateChecks = async (eq) => {
   const rwResp = responseOf("claude", "PreToolUse", rw);
   eq("brw-core-slim/3.2 Claude Code は素の作成を deny にし、応答に書き換えの項目（updatedInput）を含めない", [rw.verdict, rwResp.hookSpecificOutput.permissionDecision, "updatedInput" in rwResp.hookSpecificOutput], ["deny", "deny", false]);
   eq("brw-core-slim/3.2 Claude Code の案内の 2 行目は、実在する名前の brw create", rwResp.hookSpecificOutput.permissionDecisionReason.split("\n")[1], `次に実行: node ${q(BRW)} create dev/foo`);
-  // 書き換えの項目を保つ確認は、残る書き換え（既存の開発ブランチへの切り替え = resume）で行う
+  // 既存の開発ブランチへの切り替えは、説明・タイムアウトを含む入力でも書き換えず deny（brw-core-slim 4.1。旧: updatedInput で書き換え）
   const keep = decideHook("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: "git switch dev/existing", description: "作る", timeout: 5000 }, cwd: hr });
-  eq("brw-branch-gate/1.1 書き換えは元の tool_input の他の項目（説明・タイムアウト）を保つ", (({ description, timeout }) => [description, timeout])(responseOf("claude", "PreToolUse", keep).hookSpecificOutput.updatedInput), ["作る", 5000]);
+  eq("brw-core-slim/4.1 既存の開発ブランチへの切り替えは、説明・タイムアウトを含む入力でも deny で、書き換えの項目を持たない", [keep.verdict, responseOf("claude", "PreToolUse", keep).hookSpecificOutput.permissionDecision, "updatedInput" in responseOf("claude", "PreToolUse", keep).hookSpecificOutput], ["deny", "deny", false]);
   const cx = bash("codex", "git switch -c dev/foo");
   const cxResp = responseOf("codex", "PreToolUse", cx);
   eq("brw-core-slim/3.2 Codex も同じ入力を deny にし、応答に書き換えの項目を含めない（Codex の応答は PreToolUse の deny）", [cx.verdict, cx.code, cxResp.hookSpecificOutput.permissionDecision, cxResp.hookSpecificOutput.permissionDecisionReason.includes("次に実行: "), "updatedInput" in cxResp.hookSpecificOutput], ["deny", "gate-plain-create", "deny", true, false]);
   eq("brw-branch-gate/4.2 拒否の応答は、案内の 3 行の書式（見出し・次に実行・理由）を改行ごと保つ", cxResp.hookSpecificOutput.permissionDecisionReason.split("\n").slice(0, 3).map((l) => l.split(" ")[0]), ["[branch-release-workflow]", "次に実行:", "理由:"]);
   eq("brw-branch-gate/1.6 Codex の PermissionRequest でも、書き換えず拒否を返す", responseOf("codex", "PermissionRequest", cx).hookSpecificOutput.decision.behavior, "deny");
+  // ---- brw-core-slim 4.1: 素の作成以外の書き換え（再開・git branch・worktree add -b）は廃止し、deny と 1 件の案内にする ----
+  // 応答に書き換えの項目（updatedInput）が無いことを、Claude と Codex の両方で確かめる
+  const noUpdated = (resp) => !("updatedInput" in resp.hookSpecificOutput);
+  const rsClaude = bash("claude", "git switch dev/existing");
+  const rsClaudeResp = responseOf("claude", "PreToolUse", rsClaude);
+  eq("brw-core-slim/4.1 既存の開発ブランチへの git switch は deny になり、応答に updatedInput を含めない", [rsClaude.verdict, rsClaudeResp.hookSpecificOutput.permissionDecision, noUpdated(rsClaudeResp)], ["deny", "deny", true]);
+  eq("brw-core-slim/4.1 再開の案内の 2 行目は、実在するブランチの brw resume の 1 件", rsClaudeResp.hookSpecificOutput.permissionDecisionReason.split("\n")[1], `次に実行: node ${q(BRW)} resume 'dev/existing'`);
+  const gbClaude = bash("claude", "git branch dev/foo");
+  const gbClaudeResp = responseOf("claude", "PreToolUse", gbClaude);
+  eq("brw-core-slim/4.1 git branch は deny になり、応答に updatedInput を含めない", [gbClaude.verdict, gbClaudeResp.hookSpecificOutput.permissionDecision, noUpdated(gbClaudeResp)], ["deny", "deny", true]);
+  eq("brw-core-slim/4.1 git branch の案内の 2 行目は brw create <名前> の 1 件", gbClaudeResp.hookSpecificOutput.permissionDecisionReason.split("\n")[1], `次に実行: node ${q(BRW)} create dev/foo`);
+  const wbClaude = bash("claude", `git worktree add -b dev/foo ${q(hwt)} develop`);
+  const wbClaudeResp = responseOf("claude", "PreToolUse", wbClaude);
+  eq("brw-core-slim/4.1 worktree add -b は deny になり、応答に updatedInput を含めない", [wbClaude.verdict, wbClaudeResp.hookSpecificOutput.permissionDecision, noUpdated(wbClaudeResp)], ["deny", "deny", true]);
+  eq("brw-core-slim/4.1 worktree add -b の案内の 2 行目は brw create <名前> の 1 件", wbClaudeResp.hookSpecificOutput.permissionDecisionReason.split("\n")[1], `次に実行: node ${q(BRW)} create dev/foo`);
+  const rsCodex = responseOf("codex", "PreToolUse", bash("codex", "git switch dev/existing"));
+  const gbCodex = responseOf("codex", "PreToolUse", bash("codex", "git branch dev/foo"));
+  eq("brw-core-slim/4.1 Codex の再開と git branch も deny で、応答に updatedInput を含めない", [rsCodex.hookSpecificOutput.permissionDecision, noUpdated(rsCodex), gbCodex.hookSpecificOutput.permissionDecision, noUpdated(gbCodex)], ["deny", true, "deny", true]);
+  eq("brw-core-slim/4.1 Codex の再開の案内の 2 行目は brw resume の 1 件", rsCodex.hookSpecificOutput.permissionDecisionReason.split("\n")[1], `次に実行: node ${q(BRW)} resume 'dev/existing'`);
+  // 書き換えの判定を応答に変換する経路が無い（responseOf は rewrite を応答にしない）
+  eq("brw-core-slim/4.1 rewrite の判定は応答にしない（updatedInput を出す経路が無い）", responseOf("claude", "PreToolUse", { verdict: "rewrite", command: "node x", reason: "r", toolInput: {} }), null);
+
   const rs = bash("claude", "git switch dev/existing");
-  eq("brw-branch-gate/3.1 既存の開発ブランチへの切り替えは、brw resume への書き換えになる", [rs.verdict, responseOf("claude", "PreToolUse", rs).hookSpecificOutput.updatedInput.command.includes(`resume 'dev/existing'`)], ["rewrite", true]);
+  eq("brw-core-slim/4.1 既存の開発ブランチへの切り替えは、brw resume の 1 件の deny になる（書き換えない）", [rs.verdict, rs.code], ["deny", "gate-resume"]);
   eq("brw-branch-gate/3.2 保護ブランチへの切り替えは、書き換えも拒否もせず通常の承認に任せる", [bash("claude", "git switch main").verdict, responseOf("claude", "PreToolUse", bash("claude", "git switch main"))], ["pass", null]);
   const un = bash("claude", 'git switch -c "$X"');
   eq("brw-branch-gate/4.2 対象を確定できない拒否にも、案内の見出しと次のコマンドの行を付ける", [un.verdict, responseOf("claude", "PreToolUse", un).hookSpecificOutput.permissionDecisionReason.split("\n")[1]?.startsWith("次に実行: "), responseOf("claude", "PreToolUse", un).hookSpecificOutput.permissionDecisionReason.includes("次に実行: ")], ["deny", true, true]);
