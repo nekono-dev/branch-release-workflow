@@ -129,7 +129,7 @@
   - _Boundary: C5 CLI の表面_
   - _Requirements: 4.3_
 
-- [ ] 5.5 `setup --migrate` と `--keep-confirm` を削除する
+- [x] 5.5 `setup --migrate` と `--keep-confirm` を削除する
   - `setup-cli.mjs` の `runMigrate` と引数を削除する（完了の判定: `setup --migrate` が使い方の誤りになる）
   - _Boundary: C5 CLI の表面_
   - _Requirements: 4.6_
@@ -144,6 +144,7 @@
 - [ ] 6.2 旧パスだけの宣言を拒否し、直接の実行も止める
   - `legacyOnlyDeclaration(root)` を作り、旧パスだけの宣言では Git・GitHub の書き込みを deny にする（完了の判定: 旧パスだけのリポジトリで commit・push が deny になり、`check` の 1 件が出る）
   - `create`・`resume`・`pr`・`work ready`・`finish` は、副作用の前にこの検査を呼ぶ。真のときは何も作らず終了コード 1 にする（完了の判定: 旧パスだけの状態で各コマンドを実行しても、ブランチ・worktree・状態ファイル・remote への書き込みが無い）
+  - `brw check` が、旧パスだけの宣言を検出して、新しい形への更新手順（旧パスの宣言を新しいパスへ移す方法。`setup` の注意文の案内先）を示す。`setup` の旧パス注意文（`scripts/setup-cli.mjs`）が指す先をここで実在させる（完了の判定: 旧パスだけのリポジトリで `brw check` が更新手順を出し、`setup` の注意文の案内と一致する）
   - _Boundary: C9 宣言_
   - _Requirements: 5.6, 1.7_
 
@@ -303,3 +304,4 @@
 - 5.2 の記録: `create --branch-only`・`finish --merged` を削除（使い方の誤り、終了コード 2）。`--base` は共通の `baseValueOf` で全件を副作用の前に検査する（値の欠落・空文字・`--` 始まり・異なる値の重複は終了コード 2）。`work list` を新設（この worktree の作業状態ファイルを読み、作業 ID・ブランチ・作成時刻・完了の申告の有無を出す。ID は自動選択しない）。`finish --merged` の一括片付けは無くなり、`brw finish <ブランチ>` を 1 件ずつ実行する（設計の削除の表どおり）。残件: SKILL.md の `--branch-only`・`--merged` の記述と `evals/cleans-up-merged-worktree/graders/01-check.md`（brw-entry-unify・brw-test-rebuild で書き換え）。
 - 5.3 の記録: `work pause --work <id> --reason <理由>` を追加（旧 `pause` と同じ `cmdPause` を呼ぶ）。`work` の usage は start|resume|restrict|ready|pause|list の 6 件。最上位の `pause` と `work plan` は 5.1 で削除する（暫定で残す）。5.1 で、`publish-cli.mjs:395` の `brw pause` の案内と、旧入口を呼ぶ試験（`tests/publish-cli.mjs` の 157・159・421 行、`tests/integration-publish.mjs:219`）を `work pause` へ向け直す。
 - 5.1 の記録: 最上位は guard・create・finish・resume・pr・check・setup・work・pr-merge の 9 件。削除した `hook`・`merge`・`pr-template`・`publish`・`pause` と `work plan` は終了コード 2 と代わりの 1 行を返す（ディスパッチ・削除案内の表とも `Object.hasOwn` で自分のプロパティだけを見る）。案内の参照は `pr --template`・`pr --dry-run`・`pr --confirmed`・`work pause`・素の `git merge` に差し替えた。承認の全文は `brw pr --confirmed --work <id>`。`ALT_SYNC`・`ALT_PULL_PLAIN` の名前のプレースホルダは除いた。残件（5.1 のレビューの提案）: `pr-flow.mjs` の完了申告不足時の補足と `decide.mjs` の `pr-merge` 拒否時の補足に、山括弧入りの実行例が残る（9.2 の案内の整理で具体的な文章にする）。`decide.mjs` の `publishCall`・`PUBLISH_OPTS` と試験専用の実行口 `tests/support/publish-stage-runner.mjs` は 10.1 で撤去する。
+- 5.5 の記録: `setup --migrate`・`--keep-confirm` と `runMigrate`・`migrationOf`・`show`・`KEEP_CONFIRM` を削除（`setup` は引数を取らず、渡すと終了コード 2）。旧パス移行の試験 4 件は、`runMigrate` の動作だけを固定していたため削除した。`setup` の旧パス注意文は `brw check` を指す。`check` が旧パスの更新手順を出すのは 6.2（担当を追記）。README.md:18、references/setup.md:139・140・144、references/config.md:20・44 に `setup --migrate` の記述が残る（brw-entry-unify が書き換える）。

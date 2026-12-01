@@ -1,20 +1,19 @@
-// 導入（フックの登録と宣言の移行）と状態の表示の CLI（brw-prune 2.3）: `brw setup`・`brw setup --migrate`。
-// 実処理は hook-install（登録）・hook-diagnose（稼働の診断）に任せる。ここでは宣言の移行、結果の表示、終了コードを扱う。
+// 導入（フックの登録）と状態の表示の CLI（brw-prune 2.3）: `brw setup`。
+// 実処理は hook-install（登録）・hook-diagnose（稼働の診断）に任せる。ここでは結果の表示と終了コードを扱う。
 // 終了コード: 0 完了・問題なし、1 誤り・設定のずれ・衝突（直す必要がある）、2 使い方の誤り。
 // GitHub へは通信しない。
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONFIG_REL, LEGACY_CONFIG_REL, loadConfig, repoRoot, validateConfig } from "./lib.mjs";
+import { CONFIG_REL, LEGACY_CONFIG_REL, loadConfig, repoRoot } from "./lib.mjs";
 import { checkClaudeHooks, installCodexHooks } from "./hook-install.mjs";
 import { diagnoseHooks } from "./hook-diagnose.mjs";
 import { renderMessage } from "./guidance.mjs";
 
 const BRW_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-// --keep-confirm で明示的に確認を求める項目（移行時に autoApprove を false にする）
-const KEEP_CONFIRM = { push: ["push"], pullRequest: ["pullRequest"], all: ["push", "pullRequest"] };
-const USAGE = "使い方: brw setup | brw setup --migrate [--keep-confirm push|pullRequest|all]";
+// 引数は取らない。移行（--migrate・--keep-confirm）は削除した（brw-core-slim U2）
+const USAGE = "使い方: brw setup";
 
 const consoleIo = { out: (s) => console.log(s), err: (s) => console.error(s) };
 
@@ -38,21 +37,9 @@ const usage = (io, msg) => {
   return 2;
 };
 
-/** 引数を読む。誤りは error を返す。 */
+/** 引数を読む。引数は無い（`brw setup` だけ）。ある場合は誤りを error で返す。 */
 export function parseSetupArgs(args) {
-  const o = { migrate: false, keepConfirm: undefined };
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === "--migrate") {
-      o.migrate = true;
-    } else if (a === "--keep-confirm") {
-      const v = args[++i];
-      if (typeof v !== "string" || !Object.hasOwn(KEEP_CONFIRM, v)) return { error: true };
-      o.keepConfirm = v;
-    } else return { error: true };
-  }
-  if (o.keepConfirm !== undefined && !o.migrate) return { error: true };
-  return o;
+  return args.length === 0 ? {} : { error: true };
 }
 
 // ---- フック ----
@@ -85,72 +72,6 @@ function installHooks(d, root) {
   return code;
 }
 
-// ---- 移行 ----
-
-const show = (v) => (v === undefined ? "未指定" : JSON.stringify(v));
-
-/**
- * 旧パスの宣言の移行計画を作る（書き込みはしない）。
- * 明示の制限（false など）は保つ。未指定の確認省略は新しい既定値（有効）になるため、変更点として示す。
- */
-export function migrationOf(root, keepConfirm) {
-  const legacyPath = join(root, LEGACY_CONFIG_REL);
-  const newPath = join(root, CONFIG_REL);
-  if (!existsSync(legacyPath)) return { status: "none" };
-  let raw;
-  try {
-    raw = JSON.parse(readFileSync(legacyPath, "utf8"));
-  } catch (e) {
-    return { status: "invalid", error: `${LEGACY_CONFIG_REL} の JSON が不正です: ${e.message}` };
-  }
-  const errors = validateConfig(raw);
-  if (errors.length) return { status: "invalid", error: `${LEGACY_CONFIG_REL} が不正です: ${errors.join("、")}` };
-  if (existsSync(newPath)) {
-    let cur;
-    try { cur = JSON.parse(readFileSync(newPath, "utf8")); } catch { cur = undefined; }
-    return { status: JSON.stringify(cur) === JSON.stringify(raw) ? "identical" : "conflict" };
-  }
-  const keys = keepConfirm ? KEEP_CONFIRM[keepConfirm] : [];
-  const next = structuredClone(raw);
-  if (keys.length) next.autoApprove = { ...(raw.autoApprove ?? {}), ...Object.fromEntries(keys.map((k) => [k, false])) };
-  const changes = [`宣言の場所: ${LEGACY_CONFIG_REL} → ${CONFIG_REL}`];
-  const notes = [];
-  for (const k of ["push", "pullRequest"]) {
-    const before = raw.autoApprove?.[k];
-    const after = keys.includes(k) ? false : before;
-    if (after !== before) changes.push(`autoApprove.${k}: ${show(before)} → ${show(after)}（確認を求める）`);
-    if (after === undefined) notes.push(`autoApprove.${k} は未指定のままです。新しい既定値では確認を省きます（旧版は確認を求めていました）。従来どおり確認を求めるなら --keep-confirm ${k === "push" ? "push" : "pullRequest"} を指定してください。`);
-  }
-  return { status: "ready", legacyPath, newPath, text: `${JSON.stringify(next, null, 2)}\n`, changes, notes };
-}
-
-function runMigrate(d, root, o) {
-  const m = migrationOf(root, o.keepConfirm);
-  switch (m.status) {
-    case "none": d.io.out("旧パスの宣言はありません。移行は不要です。"); return 0;
-    case "invalid": d.io.err(renderMessage(m.error)); return 1;
-    case "identical":
-      d.io.out(`${CONFIG_REL} が旧パスの宣言と同じ内容で既にあります。旧パス ${LEGACY_CONFIG_REL} は参照されないため、不要なら git rm で削除してください。`);
-      return 0;
-    case "conflict":
-      d.io.err(renderMessage(`${CONFIG_REL} と ${LEGACY_CONFIG_REL} の内容が違うため、移行を止めました（上書きしません）。\nどちらを使うか決めて、片方を直してください。`));
-      return 1;
-    default: break;
-  }
-  d.io.out("移行の差分（書き込む前の内容）:");
-  for (const c of m.changes) d.io.out(`  - ${c}`);
-  for (const n of m.notes) d.io.out(`  注意: ${n}`);
-  try {
-    writeFileSync(m.newPath, m.text, { flag: "wx" });
-  } catch (e) {
-    d.io.err(renderMessage(e.code === "EEXIST" ? `${CONFIG_REL} が既にあるため上書きしません。` : `${CONFIG_REL} を書けません: ${e.message}`));
-    return 1;
-  }
-  d.io.out(`作成しました: ${CONFIG_REL}（旧パス ${LEGACY_CONFIG_REL} は残しています。内容を確認して commit したあと、旧パスを git rm してください）。`);
-  d.io.out("注意: 新しい宣言は commit するまで CI やほかの clone からは見えません。");
-  return 0;
-}
-
 // ---- 入口 ----
 
 /** `brw setup` を実行する。終了コードを返す。 */
@@ -160,7 +81,6 @@ export async function runSetup(args = [], deps = {}) {
   if (o.error) return usage(d.io, USAGE);
   const root = repoRoot(d.cwd);
   if (!root) return usage(d.io, "git リポジトリ内で実行してください。");
-  if (o.migrate) return runMigrate(d, root, o);
 
   const loaded = loadConfig(root);
   if (loaded.error) {
@@ -171,7 +91,7 @@ export async function runSetup(args = [], deps = {}) {
     d.io.err(renderMessage(`宣言ファイル ${CONFIG_REL} がありません。\n先に宣言を作って commit してください。`, `git add ${CONFIG_REL}`));
     return 1;
   }
-  if (loaded.legacy) d.io.out(`注意: 旧パス ${LEGACY_CONFIG_REL} の宣言を使っています。新しいパスへの移行は brw setup --migrate で行えます（変更点を表示してから書き込みます）。`);
+  if (loaded.legacy) d.io.out(`注意: 旧パス ${LEGACY_CONFIG_REL} の宣言を使っています。新しいパスへの移し方は brw check の案内で確かめてください。`);
 
   const code = installHooks(d, root);
   if (code === 0) d.io.out("導入を完了しました。");

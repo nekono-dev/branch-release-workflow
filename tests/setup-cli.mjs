@@ -1,9 +1,9 @@
 // 導入・移行と使い方の誤りの契約テスト（brw-prune 3.3）。selftest.mjs から呼ばれる。
-// 残す振る舞い: フックの導入と再導入、フックの状態の表示、--migrate、--ruleset の使い方の誤り（終了コード 2）、--branches-only の表示。
+// 残す振る舞い: フックの導入と再導入、フックの状態の表示、--ruleset・--migrate・--keep-confirm の使い方の誤り（終了コード 2）、--branches-only の表示。
 // 一時リポジトリだけを使い、GitHub へは通信しない。CODEX_HOME は空の一時ディレクトリへ向ける。利用者の ~/.codex・~/.claude には触れない。
 import { brwEntry } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,41 +65,12 @@ export const runSetupCliChecks = async (eq) => {
     return;
   }
 
-  // ---- 旧パスの宣言の移行（明示時のみ書き換え、旧パスは残す） ----
+  // ---- 旧パスの宣言（移行は削除した。旧パスの扱いは brw-core-slim 6.x が担当） ----
   {
     const r = mkRepoWithRemote({ branch: "dev/foo", config: CONFIG, configPath: LEGACY });
     try {
       const plain = await setupRun(r.dir, []);
-      eq("setup/7.3 旧パスの宣言だけでは、通常の setup は新しいパスへ書かず --migrate を案内する", [existsSync(join(r.dir, ROOT_CONFIG)), plain.text.includes("--migrate")], [false, true]);
-      const m = await setupRun(r.dir, ["--migrate"]);
-      const moved = existsSync(join(r.dir, ROOT_CONFIG)) ? JSON.parse(readFileSync(join(r.dir, ROOT_CONFIG), "utf8")) : null;
-      eq("setup/7.3 --migrate は旧パスと同じ内容を新しいパスへ書き、旧パスは残す（autoApprove は未指定のまま）", [m.code, moved, existsSync(join(r.dir, LEGACY))], [0, CONFIG, true]);
-    } finally { r.cleanup(); }
-  }
-  {
-    const r = mkRepoWithRemote({ branch: "dev/foo", config: { ...CONFIG, autoApprove: { push: false } }, configPath: LEGACY });
-    try {
-      const m = await setupRun(r.dir, ["--migrate", "--keep-confirm", "pullRequest"]);
-      const moved = JSON.parse(readFileSync(join(r.dir, ROOT_CONFIG), "utf8"));
-      eq("setup/7.3 移行では旧宣言の明示的な false を維持し、--keep-confirm で指定した項目を明示的に無効化する", [m.code, moved.autoApprove], [0, { push: false, pullRequest: false }]);
-    } finally { r.cleanup(); }
-  }
-  {
-    const r = mkRepoWithRemote({ branch: "dev/foo", config: CONFIG, configPath: LEGACY });
-    try {
-      writeFileSync(join(r.dir, ROOT_CONFIG), JSON.stringify({ ...CONFIG, baseBranch: "main" }));
-      const m = await setupRun(r.dir, ["--migrate"]);
-      eq("setup/7.3 新旧の宣言が食い違うときは上書きせず、利用者に決めてもらう（終了コード 1）", [m.code, JSON.parse(readFileSync(join(r.dir, ROOT_CONFIG), "utf8")).baseBranch], [1, "main"]);
-    } finally { r.cleanup(); }
-  }
-  {
-    // 移行の書き込みは排他（wx）。既存の項目（ここでは壊れた symlink）を上書きも辿りもしない
-    const r = mkRepoWithRemote({ branch: "dev/foo", config: CONFIG, configPath: LEGACY });
-    try {
-      const target = join(r.dir, "elsewhere.json");
-      symlinkSync(target, join(r.dir, ROOT_CONFIG));
-      const m = await setupRun(r.dir, ["--migrate"]);
-      eq("setup/7.3 移行は既存の項目（symlink）を上書きせず、リンク先を作らず終了コード 1", [m.code, existsSync(target), existsSync(join(r.dir, LEGACY))], [1, false, true]);
+      eq("setup/7.3 旧パスの宣言だけでは、通常の setup は新しいパスへ書かず、brw check の案内を出す", [existsSync(join(r.dir, ROOT_CONFIG)), plain.text.includes("brw check")], [false, true]);
     } finally { r.cleanup(); }
   }
   {
@@ -107,11 +78,16 @@ export const runSetupCliChecks = async (eq) => {
     const e = ghEnv("github.com", "only-one-token", { BRW_TEST_TOKEN_A: "a-token", BRW_TEST_TOKEN_B: "b-token", PATH: "/usr/bin" });
     eq("setup/7.3 子の gh の環境には BRW_ の変数を残さず、引数の 1 つだけを GH_TOKEN に渡す", [e.BRW_TEST_TOKEN_A, e.BRW_TEST_TOKEN_B, e.GH_TOKEN, e.PATH], [undefined, undefined, "only-one-token", "/usr/bin"]);
   }
+  // ---- 削除したオプションは使い方の誤り（終了コード 2。1 行の案内。新しいパスへ書かない） ----
   {
     const r = mkRepoWithRemote({ branch: "dev/foo", config: CONFIG, configPath: LEGACY });
     try {
-      const bad = await setupRun(r.dir, ["--keep-confirm", "push"]);
-      eq("setup/7.3 --keep-confirm は --migrate と一緒にだけ使える（使い方の誤り 2）", bad.code, 2);
+      const mig = await setupRun(r.dir, ["--migrate"]);
+      eq("setup/7.3 setup --migrate は使い方の誤り（終了コード 2）で、案内は 1 行、新しいパスへ書かない", [mig.code, mig.err.split("\n").length, existsSync(join(r.dir, ROOT_CONFIG))], [2, 1, false]);
+      const kc = await setupRun(r.dir, ["--migrate", "--keep-confirm", "push"]);
+      eq("setup/7.3 setup --migrate --keep-confirm push は使い方の誤り（終了コード 2）", kc.code, 2);
+      const alone = await setupRun(r.dir, ["--keep-confirm", "push"]);
+      eq("setup/7.3 setup --keep-confirm は単独でも使い方の誤り（終了コード 2）", alone.code, 2);
     } finally { r.cleanup(); }
   }
 
@@ -163,6 +139,8 @@ export const runSetupCliChecks = async (eq) => {
       const s = spawnSync("node", [BRW, "setup"], { cwd: r.dir, env, encoding: "utf8" });
       eq("setup/7.3 brw setup は非対話でフックを導入し、終了コード 0 で、Ruleset の案内を出さない（実際の CLI の配線）", [s.status, (s.stdout + s.stderr).includes("--ruleset")], [0, false]);
       const u = spawnSync("node", [BRW, "setup", "--ruleset", "on"], { cwd: r.dir, env, encoding: "utf8" });
+      const m = spawnSync("node", [BRW, "setup", "--migrate"], { cwd: r.dir, env, encoding: "utf8" });
+      eq("setup/7.3 brw setup --migrate は削除済みの使い方の誤り（終了コード 2）", m.status, 2);
       eq("setup/7.3 brw setup --ruleset on は使い方の誤り（終了コード 2）", u.status, 2);
       const c = spawnSync("node", [BRW, "check", "--ruleset"], { cwd: r.dir, env, encoding: "utf8" });
       eq("check/7.3 brw check --ruleset は使い方の誤り（終了コード 2）", c.status, 2);

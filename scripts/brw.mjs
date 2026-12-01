@@ -17,8 +17,7 @@
 //   pr-merge <PR 番号>         取り込み先が恒常的な分岐元の PR を、利用者の端末で確認してから squash でマージする（エージェントからは実行できない）。終了コード: 0 マージ済み、1 実行せず・失敗、2 使い方
 //   check [--branches-only]    宣言・workflow の整合検査と、読み捨てた項目の注意を出す。続けてフックの稼働を経路ごとに表示する（--branches-only は宣言と分岐の整合だけを見る）
 //                              終了コード: 0 問題なし、1 宣言・整合の誤り（フックの状態と読み捨ての注意は終了コードに含めない）
-//   setup                      導入: フックを登録する
-//   setup --migrate [--keep-confirm push|pullRequest|all]   旧パス .claude/branch-release-workflow.json の宣言を新しいパスへ移行する（明示時のみ書き込み。旧パスは残す）
+//   setup                      導入: フックを登録する（引数は取らない）
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
