@@ -598,7 +598,7 @@ b"`), dir), null);
     // 計画の push の OID が準備時の head と違う計画は、書き込みの形が正しくないので確認を省略しない
     const file = publish.stateFileOf(dir);
     const s = JSON.parse(readFileSync(file, "utf8"));
-    s.works[id].plan.writes[0].oid = "a".repeat(40);
+    s.plans.find((p) => p.status === "valid").writes[0].oid = "a".repeat(40);
     writeFileSync(file, JSON.stringify(s));
     eq("enforcement/6.1 計画の push の OID が準備時の head と違うと、確認を省略しない", preOf("claude", publishCmd(id, plan.planId, `--title "${TITLE}"`), dir), null);
   });

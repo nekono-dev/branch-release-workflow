@@ -146,7 +146,7 @@ export const runIntegrationPublishChecks = async (eq) => {
     const rd = brw(repo, ["work", "ready", "--work", id, "--completion", DONE, "--verification", VERIFY, ...extra], { gh });
     if (rd.status !== 0) return { ready: rd, plan: null, planId: undefined };
     const pl = brw(repo, ["pr", "--dry-run", "--work", id], { gh });
-    return { ready: rd, plan: pl, planId: pl.stdout.match(/計画 ID: (p-[0-9a-f]+)/)?.[1] };
+    return { ready: rd, plan: pl, planId: pl.stdout.match(/計画 ID: ([0-9a-f]{16})/)?.[1] };
   };
   const workOf = (repo, id) => publish.readWork(repo.dir, id).work ?? {};
   const commitFile = (repo, name, text) => {

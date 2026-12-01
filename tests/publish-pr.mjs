@@ -123,7 +123,7 @@ export const runPublishPrChecks = async (eq) => {
       eq("enforcement/4.5 開発間の完了で作業の状態を published にし、PR の結果を残さない", [workOf(dir, id).status, workOf(dir, id).results.pr ?? null], ["published", null]);
     });
     await scenario({ recorded: "dev/parent", push: false }, async ({ dir, id }) => {
-      const x = await runPublishPr(dir, id, { planId: publish.readWork(dir, id).work.plan.planId, repository: REPO });
+      const x = await runPublishPr(dir, id, { planId: publish.currentPlan(dir, id).plan.planId, repository: REPO });
       eq("enforcement/4.5 遠隔に準備時の OID が無ければ、開発間でも完了せず remote-mismatch で止める", [x.ok, x.error?.code], [false, "remote-mismatch"]);
       eq("enforcement/4.5 止めた場合は作業を published にしない", workOf(dir, id).status, "ready");
     });

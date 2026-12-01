@@ -110,7 +110,7 @@ const publishCmd = (dir, args, gh, extra) => call(cli.runPublish, dir, args, gh,
 /** 利用者が自分の端末で実行した相当（TTY）。 */
 const TTY = { tty: true };
 
-const workOf = (d, id) => publish.readWork(d, id).work ?? {};
+const workOf = (d, id) => ({ ...(publish.readWork(d, id).work ?? {}), plan: publish.currentPlan(d, id).plan ?? undefined });
 const stateText = (d) => (existsSync(publish.stateFileOf(d)) ? readFileSync(publish.stateFileOf(d), "utf8") : "");
 /** 作業を開始し（brw.mjs の work start）、作業 ID を返す。 */
 const startId = (dir) => brwRun(dir, ["work", "start"]).stdout.trim();
@@ -119,7 +119,7 @@ const readyAndPlan = async (dir, id, gh) => {
   const rd = await work(dir, ["ready", "--work", id, "--completion", DONE, "--verification", VERIFY], gh);
   if (rd.code !== 0) return undefined; // 準備に失敗したら計画は無い（各検査が失敗として数える）
   const pl = await plan(dir, ["--work", id], gh);
-  return pl.code === 0 ? pl.out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1] : undefined;
+  return pl.code === 0 ? pl.out.match(/計画 ID: ([0-9a-f]{16})/)?.[1] : undefined;
 };
 
 export const runPublishCliChecks = async (eq) => {
@@ -303,7 +303,7 @@ export const runPublishCliChecks = async (eq) => {
       await readyAndPlan(r.dir, id, gh);
       publish.setRestrictions(r.dir, id, { noPush: true });
       // 禁止を追加したら計画は失効するので、取り直してから公開する
-      const pid = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1];
+      const pid = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: ([0-9a-f]{16})/)?.[1];
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid]);
       eq("enforcement/7.2 push が禁止されていれば公開せず、禁止を結果として報告する", [x.code, workOf(r.dir, id).results?.push?.outcome, workOf(r.dir, id).status], [1, "prohibited", "ready"]);
     });
@@ -313,7 +313,7 @@ export const runPublishCliChecks = async (eq) => {
       const pid = await readyAndPlan(r.dir, id, gh);
       publish.setRestrictions(r.dir, id, { noPr: true });
       // 禁止を追加したら計画は失効するので、取り直してから公開する
-      const pid2 = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1];
+      const pid2 = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: ([0-9a-f]{16})/)?.[1];
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid2, "--title", "変更"], gh);
       eq("enforcement/7.2 PR 作成だけが禁止なら push は完了し、PR は作らず、公開済みにしない", [x.code, gh.fake.writeCount, workOf(r.dir, id).results?.push?.outcome, workOf(r.dir, id).results?.pr?.outcome, workOf(r.dir, id).status], [1, 0, "success", "prohibited", "pushed"]);
     });
@@ -378,7 +378,7 @@ export const runPublishCliChecks = async (eq) => {
       const gh = github();
       const pid = await readyAndPlan(r.dir, id, gh);
       publish.setRestrictions(r.dir, id, { noPush: true });
-      const pid2 = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1];
+      const pid2 = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: ([0-9a-f]{16})/)?.[1];
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid2, "--confirmed"], undefined, TTY);
       eq("enforcement/7.2 push の禁止は利用者の端末の --confirmed でも迂回できない", [x.code, gitOut(r.dir, "ls-remote", "origin", "refs/heads/dev/foo").length > 0, workOf(r.dir, id).results?.push?.outcome, workOf(r.dir, id).status], [1, false, "prohibited", "ready"]);
       void pid;
@@ -388,7 +388,7 @@ export const runPublishCliChecks = async (eq) => {
       const gh = github({ routes: { [POST]: { status: 201, body: PR(gitOut(r.dir, "rev-parse", "HEAD")) } } });
       const pid = await readyAndPlan(r.dir, id, gh);
       publish.setRestrictions(r.dir, id, { noPr: true });
-      const pid2 = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1];
+      const pid2 = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: ([0-9a-f]{16})/)?.[1];
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid2, "--title", "変更", "--confirmed"], gh, TTY);
       eq("enforcement/7.2 PR 作成の禁止は利用者の端末の --confirmed でも迂回できず、PR を作らない", [x.code, gh.fake.writeCount, workOf(r.dir, id).results?.pr?.outcome, workOf(r.dir, id).status], [1, 0, "prohibited", "pushed"]);
       // 案内の補足に山括弧のプレースホルダを実行例として残さない（そのまま実行すると文字列「<理由>」が記録されるため）

@@ -82,13 +82,15 @@ export function load(file) {
   try {
     text = readFileSync(file, "utf8");
   } catch (e) {
-    if (e.code === "ENOENT") return { state: { version: STATE_VERSION, worktreeId: worktreeIdOf(file), current: null, works: {} } };
+    if (e.code === "ENOENT") return { state: { version: STATE_VERSION, worktreeId: worktreeIdOf(file), current: null, works: {}, plans: [] } };
     return { error: `作業状態を読めません: ${e.code ?? e.message}` };
   }
   try {
     const s = JSON.parse(text);
     if (s?.version !== STATE_VERSION || typeof s.works !== "object" || s.works === null || Array.isArray(s.works)) throw new Error("形式が違います");
-    return { state: { ...s, current: typeof s.current === "string" ? s.current : null } };
+    // 計画の配列は作業の記録とは別の項目。無い状態（計画を持つ前に作られた記録）は空として扱う
+    if (s.plans !== undefined && !Array.isArray(s.plans)) throw new Error("計画の形式が違います");
+    return { state: { ...s, current: typeof s.current === "string" ? s.current : null, plans: Array.isArray(s.plans) ? s.plans : [] } };
   } catch (e) {
     return { error: `作業状態が壊れています（${e.message}）。作業の禁止は維持されたものとして扱います。状態ファイルを確認してください: ${file}` };
   }
@@ -165,7 +167,9 @@ export function removeWorkRecordAt(file, workId, { lockWaitMs = 3000 } = {}) {
     if (error) return fail("conflict", error);
     delete state.works[workId];
     if (state.current === workId) state.current = null;
-    if (Object.keys(state.works).length > 0) {
+    // この作業の計画も一緒に取り除く（分岐元の計画は作業に属さないので残す）
+    state.plans = state.plans.filter((p) => p.workId !== workId);
+    if (Object.keys(state.works).length > 0 || state.plans.length > 0) {
       save(file, state);
       return { ok: true, removedFile: false };
     }
@@ -512,6 +516,125 @@ function workGitState(cwd, state, w) {
   return { ok: true, branch, head, root };
 }
 
+// ---- 計画の保存と照合項目（brw-core-slim 8.1・U1） ----
+
+/** 計画の状態。有効（承認を待つ）・使用済み（8.3 が消費した）。新しい計画を作ると、同じ作業の有効な計画は取り除く。 */
+export const PLAN_VALID = "valid";
+export const PLAN_CONSUMED = "consumed";
+
+const sha256Hex = (text) => createHash("sha256").update(text).digest("hex");
+
+/**
+ * push 先の URL を正規化する（照合と計画 ID に使う）。`git remote get-url --push` の値をそのまま渡す。
+ * 次の規則で userinfo（`user@` など）を扱う。
+ * - コロンを含む userinfo（`user:password@`）は資格情報として常に除く
+ * - http・https の userinfo（トークンだけの `token@` を含む）は資格情報として常に除く
+ * - ssh・git+ssh のスキーム、または scp 形式（[user@]host:path）で、コロンを含まない userinfo（ユーザー名）は残す。
+ *   ssh の接続先（`ssh -G` の User・Match user）はユーザー名で変わりうるため、計画 ID に反映する
+ * ホストは小文字にし、ポートとパスは残す（ポートが違えば別の URL）。scp 形式は ssh://[user@]host/path に直す。
+ */
+export function normalizePushUrl(raw) {
+  const s = String(raw ?? "").trim();
+  const sshLike = (scheme) => scheme === "ssh" || scheme === "git+ssh";
+  let m = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^/]*)(\/.*)?$/.exec(s);
+  if (m) {
+    const [, scheme0, authority, path = ""] = m;
+    const scheme = scheme0.toLowerCase();
+    const at = authority.lastIndexOf("@");
+    const userinfo = at >= 0 ? authority.slice(0, at) : null;
+    const hostport = authority.slice(at + 1).toLowerCase();
+    const keepUser = userinfo !== null && !userinfo.includes(":") && sshLike(scheme);
+    return `${scheme}://${keepUser ? `${userinfo}@` : ""}${hostport}${path.replace(/\/+$/, "")}`;
+  }
+  // scp 形式: [user@]host:path。userinfo にコロンがあれば資格情報として除く
+  m = /^(?:([^@/]*)@)?([^:/@]+):(.*)$/.exec(s);
+  if (m) {
+    const [, user, host, path] = m;
+    const keepUser = user !== undefined && !user.includes(":") && user !== "";
+    return `ssh://${keepUser ? `${user}@` : ""}${host.toLowerCase()}/${path.replace(/^\/+/, "").replace(/\/+$/, "")}`;
+  }
+  return s;
+}
+
+/**
+ * 照合項目を作る（計画 ID の 10 項目）。値は次のとおり。
+ * - pushUrl: 正規化した push 先 URL の SHA-256（原文と資格情報は残さない）
+ * - title: 前後の空白を除いた題名の SHA-256（題名が無ければ null）
+ * - bodySha256: 本文の SHA-256（本文が無ければ空文字列の SHA-256）
+ * 値が無い項目は null。createdAt などの時刻は入れない。分岐元の経路は作業 ID を持たないので workId は null。
+ */
+export function planItemsOf({ workId, branch, headSha, pushUrl, pushBranch, repoId, base, targetClass, title, body }) {
+  return {
+    workId: workId ?? null,
+    branch: branch ?? null,
+    headSha: headSha ?? null,
+    pushUrl: pushUrl === undefined || pushUrl === null ? null : sha256Hex(normalizePushUrl(pushUrl)),
+    pushBranch: pushBranch ?? null,
+    repoId: repoId ?? null,
+    base: base ?? null,
+    targetClass: targetClass ?? null,
+    title: typeof title === "string" ? sha256Hex(title.trim()) : null,
+    bodySha256: sha256Hex(typeof body === "string" ? body : ""),
+  };
+}
+
+/** 計画 ID: 照合項目を辞書順のキーの正規化 JSON にし、その SHA-256 の先頭 16 桁。同じ内容は同じ ID になる。 */
+export const planIdOf = (items) => {
+  const canonical = Object.fromEntries(Object.keys(items).sort().map((k) => [k, items[k] ?? null]));
+  return sha256Hex(JSON.stringify(canonical)).slice(0, 16);
+};
+
+/** 作業（分岐元は null）の計画 ID に一致する有効な計画を 1 件引く。無ければ null。 */
+export function validPlanOf(state, workId, planId) {
+  return (state.plans ?? []).find((p) => p.status === PLAN_VALID && p.workId === workId && p.planId === planId) ?? null;
+}
+
+/** 作業の有効な計画（最新の 1 件）を引く。無ければ null。 */
+const currentPlanIn = (state, workId) => (state.plans ?? []).find((p) => p.status === PLAN_VALID && p.workId === workId) ?? null;
+
+/**
+ * 計画を保存する。同じ作業・同じブランチの有効な計画は取り除き、新しい 1 件だけを有効にする。
+ * 使用済みの計画は履歴として残す（同じ計画 ID を再び使わせないため）。
+ */
+function storePlan(state, plan, at) {
+  state.plans = state.plans.filter((p) => !(p.status === PLAN_VALID && p.workId === plan.workId && p.branch === plan.branch));
+  const stored = { ...plan, status: PLAN_VALID, issuedAt: at };
+  state.plans.push(stored);
+  return stored;
+}
+
+/** この作業の有効な計画を読む（読み取りのみ）。無ければ plan: null。 */
+export function currentPlan(cwd, workId) {
+  const bad = idError(workId);
+  if (bad) return bad;
+  const file = stateFileOf(cwd);
+  if (!file) return fail("invalidInput", "Git リポジトリの中で実行してください。");
+  const { state, error } = load(file);
+  if (error) return fail("conflict", error);
+  return { ok: true, plan: currentPlanIn(state, workId) };
+}
+
+/**
+ * 分岐元からの PR の計画を保存する（作業の記録は作らない。作業 ID は null で、分岐元の名前で同じ計画を置き換える）。
+ * 通信も遠隔の書き換えもしない。
+ */
+export function issueBasePlan(cwd, { branch, headSha, pushUrl, pushBranch, repoId, base, targetClass, title, body, writes = [], lockWaitMs } = {}) {
+  const items = planItemsOf({ workId: null, branch, headSha, pushUrl, pushBranch, repoId, base, targetClass, title, body });
+  const plan = { planId: planIdOf(items), workId: null, branch, items, headOid: headSha, repositoryId: repoId, writes };
+  return update(cwd, (state) => ({ ok: true, plan: storePlan(state, plan, now()) }), { lockWaitMs });
+}
+
+/** 分岐元からの PR の有効な計画を、計画 ID で確かめる（読み取りのみ）。一致する有効な計画が無ければ plan-not-found。 */
+export function findBasePlan(cwd, { branch, planId }) {
+  const file = stateFileOf(cwd);
+  if (!file) return fail("invalidInput", "Git リポジトリの中で実行してください。");
+  const { state, error } = load(file);
+  if (error) return fail("conflict", error);
+  const plan = validPlanOf(state, null, planId);
+  if (!plan || plan.branch !== branch) return failC("conflict", "plan-not-found", "この分岐元の有効な計画ではありません。brw pr --dry-run で計画をし直してください。");
+  return { ok: true, plan };
+}
+
 /**
  * 公開計画を発行する。準備済み（または push 成功後の途中）の作業について、許可された書き込みだけを計画として保存する。
  * 照合: 作業 ID・worktree・状態・ブランチ・HEAD（準備時の head OID）・未コミットの有無・対象リポジトリ ID・push 先の GitHub 対象・
@@ -526,7 +649,7 @@ function workGitState(cwd, state, w) {
  * @param {object} [existing] findOpenPull の結果（{ok, pull}）
  * @returns {{ok: true, plan: object, excluded: object[], reuse: object|null} | {ok: false, error: object}}
  */
-export function issuePlan(cwd, workId, { repository, existing, lockWaitMs } = {}) {
+export function issuePlan(cwd, workId, { repository, existing, lockWaitMs, title, body } = {}) {
   const bad = idError(workId);
   if (bad) return bad;
   if (!repository || typeof repository !== "object" || !Number.isSafeInteger(repository.id) || repository.id <= 0 || !NAME_PART.test(repository.owner ?? "") || !NAME_PART.test(repository.name ?? ""))
@@ -595,18 +718,33 @@ export function issuePlan(cwd, workId, { repository, existing, lockWaitMs } = {}
       }
     }
 
+    // 照合項目から計画 ID を作る（createdAt は入れない。同じ内容は同じ ID）
+    const items = planItemsOf({
+      workId,
+      branch: g.branch,
+      headSha: g.head,
+      pushUrl: destUrl,
+      pushBranch: g.branch,
+      repoId: repository.id,
+      base,
+      targetClass: kind,
+      title,
+      body,
+    });
     const at = now();
     const plan = {
-      planId: `p-${randomBytes(8).toString("hex")}`,
-      issuedAt: at,
+      planId: planIdOf(items),
+      workId,
+      branch: g.branch,
+      items,
       headOid: g.head,
       repositoryId: repository.id,
       versions: versionsOf(cwd, g.root, w),
       writes,
     };
-    w.plan = plan;
+    const stored = storePlan(state, plan, at);
     w.updatedAt = at;
-    return { ok: true, plan, excluded, reuse };
+    return { ok: true, plan: stored, excluded, reuse };
   }, { lockWaitMs });
 }
 
@@ -633,16 +771,17 @@ export function checkPlan(cwd, workId, planId) {
 export function verifyPlan(cwd, state, workId, planId) {
   const w = state.works[workId];
   if (!w) return fail("invalidInput", `作業 ${workId} はこの worktree に記録がありません。`);
-  if (!w.plan || typeof planId !== "string" || w.plan.planId !== planId)
+  const plan = typeof planId === "string" ? validPlanOf(state, workId, planId) : null;
+  if (!plan)
     return failC("conflict", "plan-not-found", "この作業の有効な計画ではありません。公開の計画をし直してください。");
   const g = workGitState(cwd, state, w);
   if (!g.ok) return g;
   const current = versionsOf(cwd, g.root, w);
-  const stored = w.plan.versions ?? {};
+  const stored = plan.versions ?? {};
   for (const k of ["declaration", "restrictions", "ready", "destination"]) {
     if (current[k] !== stored[k]) return failC("conflict", `${k}-changed`, `計画の発行後に${({ declaration: "宣言", restrictions: "作業の禁止", ready: "公開の準備", destination: "push 先" })[k]}が変わったため、計画は失効しました。計画をし直してください。`);
   }
-  return { ok: true, w, g, plan: w.plan };
+  return { ok: true, w, g, plan };
 }
 
 // ---- push の実行と照合（4.4） ----

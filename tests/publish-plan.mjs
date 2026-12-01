@@ -43,8 +43,43 @@ const withReady = (opts, fn) => {
 
 const stateText = (d) => readFileSync(publish.stateFileOf(d), "utf8");
 const writesOf = (x) => (x.plan?.writes ?? []).map((w) => w.operation);
+// 作業の有効な計画（状態の plans から最新の 1 件）
+const planOf = (d, id) => publish.currentPlan(d, id).plan;
+const validCount = (d) => JSON.parse(readFileSync(publish.stateFileOf(d), "utf8")).plans.filter((p) => p.status === "valid").length;
 
 export const runPublishPlanChecks = async (eq) => {
+  // ---- 計画 ID の照合項目（brw-core-slim 8.1・U1）: 純粋な計算の確認 ----
+  const IN = { workId: "w-a-00000000", branch: "dev/a", headSha: "a".repeat(40), pushUrl: "https://github.com/acme/app.git", pushBranch: "dev/a", repoId: 4242, base: "develop", targetClass: "base", title: "題名", body: "本文" };
+  const CHANGE = { workId: "w-b-00000000", branch: "dev/b", headSha: "b".repeat(40), pushUrl: "https://github.com/acme/other.git", pushBranch: "dev/b", repoId: 1, base: "main", targetClass: "protected", title: "別の題名", body: "別の本文" };
+  const idOf = (over, extra = {}) => publish.planIdOf(publish.planItemsOf({ ...IN, ...over, ...extra }));
+  const changedKeys = Object.keys(CHANGE).filter((k) => idOf({ [k]: CHANGE[k] }) === idOf({}));
+  eq("enforcement/8.1 照合項目 10 個のそれぞれを 1 つだけ変えると計画 ID が変わる", [Object.keys(CHANGE).length, changedKeys], [10, []]);
+  eq("enforcement/8.1 createdAt（時刻）だけが違う計画は同じ計画 ID になる", idOf({}, { createdAt: "2020-01-01T00:00:00.000Z" }) === idOf({}), true);
+  eq("enforcement/8.1 ポートだけが違う push 先（:22 と :443）は別の計画 ID になる", [idOf({ pushUrl: "ssh://git@github.com:22/acme/repo" }) === idOf({ pushUrl: "ssh://git@github.com:443/acme/repo" })], [false]);
+  {
+    const withCred = idOf({ pushUrl: "https://user:ghp_SECRET123@github.com/acme/app.git" });
+    const items = JSON.stringify(publish.planItemsOf({ ...IN, pushUrl: "https://user:ghp_SECRET123@github.com/acme/app.git" }));
+    eq("enforcement/8.1 資格情報を含む push 先は、資格情報を除いて正規化した ID になり、照合項目に資格情報が残らない", [withCred === idOf({ pushUrl: "https://github.com/acme/app.git" }), items.includes("ghp_SECRET123"), items.includes("user:")], [true, false, false]);
+  }
+  // ssh のユーザー名は接続先を変えうるので計画 ID に反映する。https の userinfo（token）とコロンを含む userinfo は除く
+  eq("enforcement/8.1 ssh のユーザー名だけが違う push 先は別の計画 ID になる", idOf({ pushUrl: "alice@alias:acme/repo" }) === idOf({ pushUrl: "bob@alias:acme/repo" }), false);
+  eq("enforcement/8.1 https の userinfo（トークンだけ）は計画 ID に入らない", idOf({ pushUrl: "https://ghp_TOKEN1234@github.com/acme/app.git" }) === idOf({ pushUrl: "https://github.com/acme/app.git" }), true);
+  {
+    const items = JSON.stringify(publish.planItemsOf({ ...IN, pushUrl: "ssh://carol:pw123@github.com/acme/app" }));
+    eq("enforcement/8.1 コロンを含む userinfo（パスワード）は計画 ID に入らず、照合項目にも残らない", [idOf({ pushUrl: "ssh://carol:pw123@github.com/acme/app" }) === idOf({ pushUrl: "ssh://github.com/acme/app" }), items.includes("pw123"), items.includes("carol")], [true, false, false]);
+  }
+  {
+    // 実際の作業の計画: push 先を資格情報つきに変えたら、計画は作らず、状態に資格情報は残らない
+    const d0 = setup({ recorded: "dev/parent" });
+    const started = publish.startWork(d0.dir, { sessionId: "s1" });
+    const id0 = started.work.workId;
+    markReady(d0.dir, id0);
+    gitOut(d0.dir, "remote", "set-url", "--push", "origin", "https://user:ghp_SECRET123@github.com/acme/app.git");
+    const r0 = issuePlan(d0.dir, id0, { repository: REPO });
+    const text0 = stateText(d0.dir);
+    eq("enforcement/8.1 資格情報を含む push 先では計画を作らず、状態ファイルに資格情報を残さない", [r0.ok, text0.includes("ghp_SECRET123"), text0.includes("user:")], [false, false, false]);
+    d0.cleanup();
+  }
   // ---- 発行: 開発間の取り込みは push だけを計画する ----
   withReady({ recorded: "dev/parent" }, (d, id) => {
     const x = issuePlan(d, id, { repository: REPO });
@@ -56,12 +91,14 @@ export const runPublishPlanChecks = async (eq) => {
       oid: gitOut(d, "rev-parse", "HEAD"),
     });
     eq("enforcement/4.3 計画は作業 ID・head OID・対象リポジトリ ID と版を持ち、作業状態に関連付けて保存する", (() => {
-      const w = publish.readWork(d, id).work;
-      return [w.plan?.planId === x.plan?.planId, typeof x.plan?.planId, w.plan?.headOid === gitOut(d, "rev-parse", "HEAD"), w.plan?.repositoryId, Object.keys(w.plan?.versions ?? {}).sort()];
+      const w = planOf(d, id);
+      return [w?.planId === x.plan?.planId, typeof x.plan?.planId, w?.headOid === gitOut(d, "rev-parse", "HEAD"), w?.repositoryId, Object.keys(w?.versions ?? {}).sort()];
     })(), [true, "string", true, 4242, ["declaration", "destination", "ready", "restrictions"]]);
     eq("enforcement/4.3 計画の記録は決まった項目だけで、URL・PR のタイトルや本文・資格情報を含まない", (() => {
-      const text = JSON.stringify(publish.readWork(d, id).work.plan ?? null) ?? "";
-      return [text.includes("https://"), text.includes("ghp_"), text.includes("title"), text.includes("body")];
+      // 項目名（titleSha256・bodySha256）は照合項目の名前なので、判定は題名・本文の原文と URL・資格情報の有無で行う（8.1）
+      issuePlan(d, id, { repository: REPO, title: "題名ABC", body: "本文XYZ" });
+      const text = JSON.stringify(planOf(d, id) ?? null) ?? "";
+      return [text.includes("https://"), text.includes("ghp_"), text.includes("題名ABC"), text.includes("本文XYZ")];
     })(), [false, false, false, false]);
   });
 
@@ -121,7 +158,7 @@ export const runPublishPlanChecks = async (eq) => {
   withReady({}, (d, id) => {
     writeFileSync(join(d, "untracked.txt"), "未コミット");
     eq("enforcement/4.3 未コミットの変更があれば計画しない", issuePlan(d, id, { repository: REPO, existing: PULL() }).error?.code, "uncommitted");
-    eq("enforcement/4.3 計画を拒否しても状態を変えない", [publish.readWork(d, id).work.plan ?? null, publish.readWork(d, id).work.status], [null, "ready"]);
+    eq("enforcement/4.3 計画を拒否しても状態を変えない", [planOf(d, id) ?? null, publish.readWork(d, id).work.status], [null, "ready"]);
   });
   withReady({}, (d, id) => {
     publish.pauseWork(d, id, "追加の指示待ち");
@@ -143,7 +180,9 @@ export const runPublishPlanChecks = async (eq) => {
 
     const y = issuePlan(d, id, { repository: REPO });
     eq("enforcement/4.3 禁止を反映して再計画すると、新しい計画は有効になる", [y.ok, checkPlan(d, id, y.plan?.planId).ok], [true, true]);
-    eq("enforcement/4.3 再計画で作られた前の計画 ID は使えない", checkPlan(d, id, x.plan?.planId).error?.code, "plan-not-found");
+    eq("enforcement/8.1 同じ内容の再計画は同じ計画 ID になり、有効な計画は 1 件のままになる", [x.plan?.planId === y.plan?.planId, validCount(d)], [true, 1]);
+    const z = issuePlan(d, id, { repository: REPO, title: "題名を変えた計画" });
+    eq("enforcement/8.1 内容（題名）が変わった再計画は別の計画 ID になり、前の計画 ID は使えない", [z.plan?.planId !== y.plan?.planId, checkPlan(d, id, y.plan?.planId).error?.code], [true, "plan-not-found"]);
   });
   withReady({ recorded: "dev/parent" }, (d, id) => {
     const x = issuePlan(d, id, { repository: REPO });
@@ -175,7 +214,8 @@ export const runPublishPlanChecks = async (eq) => {
     const x = issuePlan(d, id, { repository: REPO });
     const f = publish.stateFileOf(d);
     const s = JSON.parse(readFileSync(f, "utf8"));
-    if (s.works[id].plan?.versions) s.works[id].plan.versions.declaration = "0".repeat(64);
+    const pl = s.plans.find((p) => p.status === "valid");
+    if (pl?.versions) pl.versions.declaration = "0".repeat(64);
     writeFileSync(f, JSON.stringify(s));
     eq("enforcement/4.3 宣言の版が計画と違えば計画は失効する", checkPlan(d, id, x.plan?.planId).error?.code, "declaration-changed");
   });

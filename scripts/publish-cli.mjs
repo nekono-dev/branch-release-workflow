@@ -273,9 +273,16 @@ const EXCLUDED = (x) => (x.approval === "prohibited" ? "禁止されている"
         : String(x.code));
 
 async function cmdPlan(args, d) {
-  const p = parseArgs(args, ["--work"]);
+  const p = parseArgs(args, ["--work", "--title", "--body-file"]);
   const id = workIdOf(p.opts ?? {});
-  if (p.error || p.pos.length || !id) return usage(d.io, "使い方: brw pr --dry-run --work <作業 ID>");
+  if (p.error || p.pos.length || !id) return usage(d.io, "使い方: brw pr --dry-run --work <作業 ID> [--title <タイトル>] [--body-file <ファイル>]");
+  // 題名と本文は計画の照合項目に入る（同じ内容なら同じ計画 ID）。本文は読めなければ計画を作らない
+  let body;
+  if (p.opts["--body-file"] !== undefined) {
+    const b = readBody(d.cwd, p.opts["--body-file"]);
+    if (b.error) return usage(d.io, b.error);
+    body = b.text;
+  }
   const w = publish.readWork(d.cwd, id);
   if (!w.ok) return fail(d.io, w.error.message);
   if (!w.work.ready) return fail(d.io, "準備済みの記録がありません。先に brw work ready を実行してください。");
@@ -287,7 +294,7 @@ async function cmdPlan(args, d) {
   const existing = ready.publication === "pr"
     ? await existingFor(session, repoRes.repo, w.work.branch, ready.integration.ref, ready.headOid)
     : undefined;
-  const r = publish.issuePlan(d.cwd, id, { repository: repoRes.repo, existing });
+  const r = publish.issuePlan(d.cwd, id, { repository: repoRes.repo, existing, title: p.opts["--title"], body });
   if (!r.ok) return fail(d.io, r.error.message);
   const { plan } = r;
   d.io.out(`計画 ID: ${plan.planId}`);

@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitOut, mkRepoWithRemote } from "./support/git-fixture.mjs";
+import { load, stateFileOf } from "../scripts/publish.mjs";
 import { hookInput } from "./support/hook-fixtures.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -336,7 +337,13 @@ export const runIntegrationBasePrChecks = async (eq) => {
       const before = snapshotOf(r);
       const res = brw(r, ["pr", "--title", TITLE], { gh: ghCfg({ [POST]: created(PR(before.head)) }) });
       eq("integration/8.1 承認が必要: PR を作らず、終了コード 1 で、--confirmed つきの全文を案内する", [res.status, res.stderr.includes("PR 作成には通常の承認が必要です"), res.stderr.includes(`brw pr --title '${TITLE}'`), res.stderr.includes("--confirmed")], [1, true, true, true]);
-      eq("integration/8.1 承認が必要: PR の作成の要求が 0 件、書き込み 0 件、実行の前後で全体の状態が同じ", [postsOf(r).length, writesOf(r), snapshotOf(r)], [0, 0, before]);
+      // 状態ファイルは計画の保存（brw-core-slim 8.1）だけが変わる。それ以外（HEAD・ref・worktree・PR の要求）は変わらない
+      const { stateFile: _beforeState, ...beforeRest } = before;
+      const { stateFile: afterState, ...afterRest } = snapshotOf(r);
+      eq("integration/8.1 承認が必要: PR の作成の要求が 0 件、書き込み 0 件、状態ファイル以外の全体の状態が同じ", [postsOf(r).length, writesOf(r), afterRest], [0, 0, beforeRest]);
+      // 承認の案内の前に、分岐元の有効な計画が 1 件保存されている（状態ファイルの plans を読む）
+      const planCount = (() => { const f = stateFileOf(r.dir); const { state, error } = load(f); return error ? -1 : state.plans.filter((x) => x.status === "valid" && x.workId === null).length; })();
+      eq("integration/8.1 承認が必要: 承認の案内の前に計画を保存する（分岐元の有効な計画 1 件）", [afterState, planCount], [true, 1]);
       writeFileSync(r.sshLog, "");
       writeFileSync(r.ghLog, "");
       const beforeConfirmed = snapshotOf(r);

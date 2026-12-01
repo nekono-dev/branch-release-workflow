@@ -81,11 +81,11 @@ export const runPrEntryChecks = async (eq) => {
       const id = await startAndReady(t);
       eq("brw-core-slim/4.3 試験の前提: 作業を開始し、完了を申告できる", id !== null, true);
       const d1 = await run(t, ["--dry-run"]);
-      const plan1 = publish.readWork(t.wt, id).work?.plan?.planId;
+      const plan1 = publish.currentPlan(t.wt, id).plan?.planId;
       eq("brw-core-slim/4.3 pr --dry-run は計画 ID と計画を表示し、3 行の案内で止まる（終了コード 0）", [d1.code, d1.out.includes("計画 ID: "), endsWithGuidance(d1.out), d1.out.includes(`pr --confirmed --work ${id}`)], [0, true, true, true]);
       eq("brw-core-slim/4.3 pr --dry-run は push・PR を行わず、ブランチも遠隔も変えない", [t.fake.writeCount, remoteHas(t), branchExists(t), existsSync(t.wt), typeof plan1], [0, false, true, true, "string"]);
       const d2 = await run(t, ["--dry-run"]);
-      const plan2 = publish.readWork(t.wt, id).work?.plan?.planId;
+      const plan2 = publish.currentPlan(t.wt, id).plan?.planId;
       eq("brw-core-slim/4.3 同じ引数で pr --dry-run を再実行しても、作業は 1 件のままで、書き込みは 0", [d2.code, Object.keys(publish.load(publish.stateFileOf(t.wt)).state.works).length, t.fake.writeCount, typeof plan2], [0, 1, 0, "string"]);
       t.cleanup();
     }

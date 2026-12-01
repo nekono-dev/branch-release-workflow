@@ -15,14 +15,16 @@ import { countDiff, resolveTarget, syncBase } from "./base-sync.mjs";
 import { createOrReusePr } from "./publish-pr.mjs";
 import { defaultSession, readBody } from "./publish-cli.mjs";
 import { githubRepoOf, unknownDestinationText } from "./remote-url.mjs";
-import { remoteNameOf } from "./publish.mjs";
+import { findBasePlan, issueBasePlan, planIdOf, planItemsOf, remoteNameOf } from "./publish.mjs";
 import { bodyPathOf, UNFILLED_MARK } from "./pr-template.mjs";
+import { renderApproval } from "./guidance.mjs";
 
 const consoleIo = { out: (s) => console.log(s), err: (s) => console.error(s) };
 const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 // pr-flow.mjs の VALUED・FLAGS と同じ形（7.4 で振り分けるため、ここでは取り込まない）
 const VALUED = ["--title", "--body-file", "--completion", "--verification", "--target", "--work"];
-const FLAGS = ["--failed", "--confirmed"];
+// --dry-run は計画の保存と表示だけ（brw-core-slim 8.1）。取り込み・PR は行わない
+const FLAGS = ["--failed", "--confirmed", "--dry-run"];
 // 分岐元からの PR では使わない申告（受け取るが無視し、その旨を示す）
 const IGNORED = ["--completion", "--verification", "--failed"];
 
@@ -52,12 +54,12 @@ function parse(args) {
   return { o };
 }
 
-/** 再実行のためのコマンド（利用者の端末での --confirmed を含める）。タイトル・本文ファイル・作成先は解決後の値を使う。 */
-function rerunLine({ title, bodyFile, target }) {
+/** 再実行のためのコマンド。末尾の flag（既定は利用者の端末での --confirmed）を付ける。タイトル・本文ファイル・作成先は解決後の値を使う。 */
+function rerunLine({ title, bodyFile, target }, flag = "--confirmed") {
   let s = "brw pr";
   if (title !== undefined) s += ` --title ${shq(title)}`;
   s += ` --body-file ${shq(bodyFile)} --target ${shq(target)}`;
-  return `${s} --confirmed`;
+  return `${s} ${flag}`;
 }
 
 /**
@@ -103,6 +105,10 @@ export async function runBasePr(args, deps = {}, ctx = {}) {
   const o = p.o;
   if (o["--work"] !== undefined) {
     d.io.err("エラー: --work は分岐元からの PR では使えません（作業の記録を作らないため）。");
+    return 2;
+  }
+  if (o["--dry-run"] === true && o["--confirmed"] === true) {
+    d.io.err("エラー: --dry-run と --confirmed は同時に使えません。");
     return 2;
   }
   // --confirmed は利用者が自分の端末で実行したときだけ有効。端末でなければ何も行わず（通信・fetch も含めて）拒否する
@@ -173,9 +179,39 @@ export async function runBasePr(args, deps = {}, ctx = {}) {
   if (!confirmedTarget.ok) return stop("repo", `GitHub で対象リポジトリ ${gh.owner}/${gh.name} を確認できませんでした。`, "認証と権限を確認して、もう一度 brw pr を実行してください。");
   const repo = { id: confirmedTarget.target.repositoryId, owner: gh.owner, name: gh.name };
 
-  // 9. PR の作成（既存の PR があれば再利用。作成の直前に承認の判定を行う）
+  // 8.5 計画（brw-core-slim 8.1）: 照合項目から計画 ID を作る。分岐元は作業の記録を持たないので、計画は状態ファイルに分岐元の名前で保存する
   const title = o["--title"];
   const confirmed = o["--confirmed"] === true;
+  const planInput = {
+    branch,
+    headSha: headOid,
+    pushUrl,
+    pushBranch: branch,
+    repoId: repo.id,
+    base: target,
+    targetClass: classifyBranch(config, target),
+    title,
+    body,
+  };
+  const planId = planIdOf(planItemsOf({ workId: null, ...planInput }));
+  const dryLine = rerunLine({ title, bodyFile, target }, "--dry-run");
+
+  // --dry-run: 計画を保存して表示するだけ。PR は作らない（遠隔への書き込みは 0）
+  if (o["--dry-run"] === true) {
+    const saved = issueBasePlan(d.cwd, { ...planInput, writes: [{ operation: "pr", base: target, head: branch, repositoryId: repo.id }] });
+    if (!saved.ok) return stop("plan", saved.error.message, "作業状態を確かめて、もう一度 brw pr --dry-run を実行してください。");
+    d.io.out(`計画 ID: ${saved.plan.planId}`);
+    d.io.out(`  実行する: PR 作成（${branch} → ${target}）`);
+    d.io.err(renderApproval({ line: "公開の計画を保存しました（PR はまだ作っていません）。", reason: "利用者が自分の端末で実行します（エージェントは --confirmed を付けない）。", command: rerunLine({ title, bodyFile, target }) }));
+    return 0;
+  }
+  // --confirmed: 保存済みの有効な計画（計画 ID が一致するもの）が無ければ、PR を作らず止める（保存計画の無い承認は実行しない）
+  if (confirmed) {
+    const found = findBasePlan(d.cwd, { branch, planId });
+    if (!found.ok) return stop("plan", "この分岐元の PR に有効な計画がありません。承認の前に計画を作ってください。", `先に ${dryLine} を実行して計画を作り、表示された --confirmed の 1 件を利用者が自分の端末で実行してください。`);
+  }
+
+  // 9. PR の作成（既存の PR があれば再利用。作成の直前に承認の判定を行う）
   const beforeCreate = () => {
     if (title === undefined) return { ok: false, kind: "invalidInput", code: "pr-title-required", message: "新規の PR を作るにはタイトルが必要です。" };
     return judgeCreate({ cwd: d.cwd, repo, target, branch, title, confirmed });
@@ -190,6 +226,9 @@ export async function runBasePr(args, deps = {}, ctx = {}) {
     return 0;
   }
   if (made.kind === "needsApproval") {
+    // 承認の案内の前に、同じ内容の計画を保存する（--confirmed は保存済みの計画だけを使う。遠隔への書き込みはしない）
+    const saved = issueBasePlan(d.cwd, { ...planInput, writes: [{ operation: "pr", base: target, head: branch, repositoryId: repo.id }] });
+    if (!saved.ok) return stop("plan", saved.error.message, "作業状態を確かめて、もう一度 brw pr を実行してください。");
     d.io.err("PR 作成には通常の承認が必要です。承認はエージェントが代行できません。利用者が自分の端末で、この worktree の中から次のコマンドを実行してください（エージェントは --confirmed を付けない）:");
     d.io.err(`  ${rerunLine({ title, bodyFile, target })}`);
     return 1;

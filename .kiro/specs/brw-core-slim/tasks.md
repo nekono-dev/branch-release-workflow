@@ -161,7 +161,7 @@
   - _Requirements: 1.4, 7.1_
 
 - [ ] 8. 公開の計画と承認の照合（U1）
-- [ ] 8.1 計画の保存と、照合項目の作成
+- [x] 8.1 計画の保存と、照合項目の作成
   - `pr --dry-run` で計画を作り、作業状態ファイルの `plans` に保存する。照合項目（workId・branch・headSha・pushUrl・pushBranch・repoId・base・targetClass・title・bodySha256）から計画 ID を作る。createdAt は照合しない（完了の判定: 同じ内容の計画は同じ ID になり、createdAt だけが違う計画は一致する）
   - remote への書き込みは行わない（完了の判定: dry-run の前後で remote の ref が変わらない）
   - 恒常的な分岐元（`baseBranches`）の PR の経路（`base-pr.mjs`）も、同じ `pr --dry-run`・`--confirmed` の計画と照合を通す。5.4 の時点では分岐元の経路は `--dry-run` を受け付けず使い方の誤り（終了コード 2）になる（`--template` は雛形を出す）ため、この項で分岐元の計画の保存・照合・消費を実装する（完了の判定: 分岐元から `pr --dry-run` で計画が作られ、`--confirmed` が保存済みの計画を照合してから PR を作る。保存計画の無い承認は実行されない）
@@ -309,3 +309,4 @@
 - 6.2 の記録: 旧パス（`.claude/branch-release-workflow.json`）は読まない（`configRel` は常に新しいパス）。旧パスだけのリポジトリ（`legacyOnlyDeclaration`）では、Git・GitHub の書き込みを `legacy-declaration` で deny、`create`・`resume`（引数なしの一覧を含む）・`pr`・`work start`・`work ready`・`finish`・`pr-merge` は副作用の前に止めて終了コード 1、`check` は更新手順（`git mv .claude/branch-release-workflow.json .branch-release-workflow.json`）を 1 件示す。読み取りは通る。`setup` は旧パスだけのとき導入（フック登録）を行わず終了コード 1。`work pause`・`work resume`・`work restrict`・`work list` は宣言を読まず作業状態だけを扱うため検査しない（Git・GitHub への書き込みではない）。旧パスで導入済みの利用者は、新しいパスへ移すまで書き込みが止まる（移行手順書は brw-entry-unify で整合させる）。残件: 旧パスだけの回帰試験にブランチ作成・worktree 作成・PR 作成・log・diff・fetch・`pr-merge` を個別に足す（11.x の非回帰の試験で扱う）。
 - 7.1 の記録: `create` の実装は 5.2 の整理で既に `create <名前> [--base <ブランチ>] [--carry]`・配置先 `<本体>/.worktree/`・`--carry` の移動を満たしていた。不足していた「`--base` 省略は宣言の baseBranch から、`--base` はその値から分岐する」の直接の試験を足した。提案（任意）: 宣言値を別名にして HEAD・宣言値・明示指定をそれぞれ異なるコミットにする（固定値・HEAD の誤実装も検出）。
 - 7.2 の記録: `resume` の順序は既に設計どおり（旧パス検査 → 引数解析 → 最新化 → ブランチ判定 → fetch → worktree 作成）。不足していた試験（最新化の失敗時に作業場所・参照が作られないこと、保護ブランチの判定より前に最新化が止まること、知らせが先に出ること）を足した。提案（任意）: 試験の `dev/undeclared-zz` は宣言の `dev/*` に一致するため、宣言外の名前（例 `feature/zz`）にすると説明どおりのケースになる。出力順の検査は標準出力と標準エラーを同じストリームにまとめると直接検証できる。
+- 8.1 の記録: 計画は状態ファイル直下の `plans` 配列に保存する（分岐元の計画は作業 ID を持たないため作業 ID は null。同じ作業・ブランチの有効な計画は 1 件。旧い `work.plan` は読まない）。計画 ID は 10 項目（workId・branch・headSha・pushUrl・pushBranch・repoId・base・targetClass・title・bodySha256）の辞書順キーの正規化 JSON（欠落は null）の SHA-256 の先頭 16 桁。pushUrl・title は原文を状態に残さないため SHA-256 で保存する。pushUrl は `git remote get-url --push` の値を `normalizePushUrl` で正規化（http・https の userinfo とコロンを含む userinfo は除く、ssh のユーザー名は残す、scp 形式は `ssh://` に直す、ポートは残す）。分岐元の経路（`base-pr.mjs`）にも `--dry-run` と計画の保存を入れ、承認が要る経路は案内の前に計画を保存する。分岐元の `--dry-run` は fetch とローカルの fast-forward を行う（remote への書き込みなし）。残件: 題名・本文ファイル無しの dry-run の計画に、後で題名・本文を変えて `--confirmed` しても止まらない（8.2 の再計算と比較で閉じる）、`consumed` への遷移（8.3）、分岐元の autoApprove の経路（8.5）。URL の `.git` 接尾辞・パスの大文字小文字は別 ID になりうる（許容）。

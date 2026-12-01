@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGitHubSession } from "../scripts/github-client.mjs";
+import * as publish from "../scripts/publish.mjs";
 import { loadConfig } from "../scripts/lib.mjs";
 import { UNFILLED_MARK } from "../scripts/pr-template.mjs";
 import { createFakeGitHub } from "./support/fake-github.mjs";
@@ -251,6 +252,12 @@ export const runBasePrChecks = async (eq) => {
       const x = await run(s, { args: ARGS(s), gh });
       const line = `brw pr --title '${TITLE}' --body-file '${s.body}' --target 'main' --confirmed`;
       eq("brw-pr-handoff/7.3 g 承認が必要なら PR を作らず、--confirmed の全文を案内して終了コード 1", [x.code, gh.fake.writeCount, x.err.includes(line)], [1, 0, true]);
+      // brw-core-slim 8.1: 承認の案内の前に計画が保存され、案内された --confirmed を端末で実行すると、保存計画が見つかって PR を作成する
+      const savedPlans = publish.load(publish.stateFileOf(s.w)).state.plans.filter((p) => p.status === "valid" && p.workId === null && p.branch === "develop").length;
+      const oid = refOf(s, "refs/heads/develop");
+      const gh2 = github({ routes: { [POST]: { status: 201, body: PR(oid) } } });
+      const conf = await run(s, { args: [...ARGS(s), "--confirmed"], gh: gh2, stdinIsTTY: true });
+      eq("brw-core-slim/8.1 承認が必要な分岐元は、案内の前に計画を保存し、案内された --confirmed で PR を作成する", [savedPlans, conf.code, conf.out.includes(`PR を作成しました: ${PR_URL}`), gh2.fake.writeCount], [1, 0, true, 1]);
     } finally { s.restore(); }
   }
 
@@ -262,6 +269,11 @@ export const runBasePrChecks = async (eq) => {
       const gh = github({ routes: { [POST]: { status: 201, body: PR(oid) } } });
       const refused = await run(s, { args: [...ARGS(s), "--confirmed"], gh, stdinIsTTY: false });
       eq("brw-pr-handoff/7.3 h --confirmed が端末でなければ、通信・fetch の前に拒否して終了コード 1（書き込み 0・通信 0・ssh 0）", [refused.code, gh.fake.writeCount, gh.fake.requests.length, sshLines(s).length], [1, 0, 0, 0]);
+      // brw-core-slim 8.1: 保存された計画が無い承認は、端末でも PR を作らない
+      const noPlan = await run(s, { args: [...ARGS(s), "--confirmed"], gh, stdinIsTTY: true });
+      eq("brw-core-slim/8.1 保存計画の無い --confirmed は端末でも PR を作らず、pr --dry-run を案内する（書き込み 0）", [noPlan.code, noPlan.err.includes("--dry-run"), gh.fake.writeCount], [1, true, 0]);
+      const planned = await run(s, { args: [...ARGS(s), "--dry-run"], gh, stdinIsTTY: false });
+      eq("brw-core-slim/8.1 分岐元の --dry-run は計画 ID を出し、PR を作らない（書き込み 0）", [planned.code, planned.out.split("\n").some((l) => l.startsWith("計画 ID: ")), gh.fake.writeCount], [0, true, 0]);
       const allowed = await run(s, { args: [...ARGS(s), "--confirmed"], gh, stdinIsTTY: true });
       eq("brw-pr-handoff/7.3 h --confirmed が端末なら承認済みとして作成する（書き込み 1）", [allowed.code, allowed.out.includes(`PR を作成しました: ${PR_URL}`), gh.fake.writeCount], [0, true, 1]);
     } finally { s.restore(); }

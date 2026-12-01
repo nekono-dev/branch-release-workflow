@@ -134,17 +134,18 @@ export async function runPr(args, deps = {}) {
   }
 
   let workId = work?.workId;
-  // --dry-run: 公開の計画を作って保存し、表示するだけ。準備・別コミット・push・PR・片付けは行わない（brw-core-slim 5.4・U1）
-  if (o["--dry-run"] === true) return dryRun({ d, work, workId });
-  if (work && work.status === "published") return finishUp({ d, config, main, others, branch, workId, o, prOut: null });
-
-  // 3. 本文の確認: 取り込み先が保護対象（PR を作りうる）のとき、記入済みの本文ファイルが無ければ副作用の前に止める
+  // 取り込み先と本文（保護対象への PR のときだけ使う）。計画の作成と公開で同じ値を使う
   const target = o["--target"] ?? branchBase(d.cwd, config, branch);
   const mayCreatePr = classifyBranch(config, target) !== "development";
   const bodyFile = o["--body-file"] ?? bodyPathOf(main.path, branch);
+  // --dry-run: 公開の計画を作って保存し、表示するだけ。準備・別コミット・push・PR・片付けは行わない（brw-core-slim 5.4・U1）
+  if (o["--dry-run"] === true) return dryRun({ d, work, workId, o, mayCreatePr, bodyFile });
+  if (work && work.status === "published") return finishUp({ d, config, main, others, branch, workId, o, prOut: null });
+
+  // 3. 本文の確認: 取り込み先が保護対象（PR を作りうる）のとき、記入済みの本文ファイルが無ければ副作用の前に止める
   if (mayCreatePr) {
-    if (!existsSync(bodyFile)) return stop("body", `PR の本文ファイルがありません（${bodyFile}）。`, "先に brw pr --template を実行して本文の雛形と記入指示を得て、本文を書いてから、もう一度 brw pr を実行してください。");
-    if (readFileSync(bodyFile, "utf8").includes(UNFILLED_MARK)) return stop("body", `PR の本文ファイルが未記入です（先頭の「未記入」の印が残っています: ${bodyFile}）。`, "本文を書き終えて、先頭の印の行を削除してから、もう一度 brw pr を実行してください。");
+    const bp = bodyProblem(bodyFile);
+    if (bp) return stop("body", bp.message, bp.retry);
   }
   // 公開（7）: 計画 ID で実行する。承認が要るのに --confirmed が無いときは、利用者の端末で実行する 1 件を案内して止まる
   const publishNow = async (planId) => {
@@ -171,11 +172,12 @@ export async function runPr(args, deps = {}) {
 
   // --confirmed（利用者の端末での承認）: 準備・計画を作り直さず、--dry-run で保存した計画だけを使う。照合は公開の実行時に行う（U1）
   if (o["--confirmed"] === true) {
-    if (!work || !work.plan) {
+    const cur = work ? publish.currentPlan(d.cwd, work.workId) : null;
+    if (!cur?.plan) {
       d.io.err(renderMessage("この作業に有効な公開の計画がありません。", `${BRW_RUN} pr --dry-run`));
       return 1;
     }
-    return publishNow(work.plan.planId);
+    return publishNow(cur.plan.planId);
   }
 
   const needDeclaration = () => stop("ready", "--completion（完了の申告）と --verification（検証の要約）が必要です。", "例: brw pr --title '<タイトル>' --completion '<何を完了したか>' --verification '<何をどう確かめたか>'");
@@ -225,7 +227,7 @@ export async function runPr(args, deps = {}) {
 
   // 6. 計画
   // 計画は --dry-run と同じ内部関数で作る（外部のコマンドに依存しない）。案内は出さない（pr が次の操作を決める）
-  const plan = await capture(runPlan, ["--work", workId], d);
+  const plan = await capture(runPlan, planArgsOf(workId, o, mayCreatePr, bodyFile), d);
   if (plan.code !== 0) return stop("plan", plan.text.trim());
   const planId = /計画 ID: (\S+)/.exec(plan.text)?.[1];
   if (!planId) return stop("plan", "公開の計画の ID を読み取れませんでした。");
@@ -234,11 +236,27 @@ export async function runPr(args, deps = {}) {
   return publishNow(planId);
 }
 
+/** 本文ファイルの確認（保護対象への PR のとき）。問題があれば理由と次の手順を返す。無ければ null。 */
+function bodyProblem(bodyFile) {
+  if (!existsSync(bodyFile)) return { message: `PR の本文ファイルがありません（${bodyFile}）。`, retry: "先に brw pr --template を実行して本文の雛形と記入指示を得て、本文を書いてから、もう一度 brw pr を実行してください。" };
+  if (readFileSync(bodyFile, "utf8").includes(UNFILLED_MARK)) return { message: `PR の本文ファイルが未記入です（先頭の「未記入」の印が残っています: ${bodyFile}）。`, retry: "本文を書き終えて、先頭の印の行を削除してから、もう一度 brw pr を実行してください。" };
+  return null;
+}
+
+/** 計画の作成に渡す引数。題名と本文は計画の照合項目になるため、公開の実行と同じ値を渡す。 */
+function planArgsOf(workId, o, mayCreatePr, bodyFile) {
+  const a = ["--work", workId];
+  if (o["--title"] !== undefined) a.push("--title", o["--title"]);
+  // 本文ファイルが無ければ、本文の照合項目は空（SHA-256 の空文字列）として計画する。公開の実行時は本文の確認で止まる
+  if (mayCreatePr && existsSync(bodyFile)) a.push("--body-file", bodyFile);
+  return a;
+}
+
 /**
  * `pr --dry-run`: 公開の計画を作って保存し、表示する。push・PR・準備・片付けは行わない（brw-core-slim 5.4・U1）。
  * 計画は作業ごとに最新の 1 件だけを残す。同じ引数で再実行しても作業は増えず、遠隔は変わらない。
  */
-async function dryRun({ d, work, workId }) {
+async function dryRun({ d, work, workId, o, mayCreatePr, bodyFile }) {
   if (!work) {
     d.io.err(renderMessage("この worktree に計画を作る作業がありません。\n先に brw work start で作業を始め、brw work ready で完了を申告してください。", `${BRW_RUN} work start`));
     return 1;
@@ -247,10 +265,12 @@ async function dryRun({ d, work, workId }) {
     d.io.err(renderMessage("この作業は公開済みのため、計画は作りません。", `${BRW_RUN} pr`));
     return 1;
   }
-  const plan = await capture(runPlan, ["--work", workId], d);
+  // 準備の記録が無ければ、計画の作成（runPlan）が案内する。本文が無いときは本文の照合項目を空として計画する（公開の前に本文は確かめられる）
+  if (!work.ready) return (d.io.err(renderMessage("準備済みの記録がありません。先に brw work ready を実行してください。", `${BRW_RUN} work ready`)), 1);
+  const plan = await capture(runPlan, planArgsOf(workId, o, mayCreatePr, bodyFile), d);
   if (plan.code !== 0) return stopPlan(d, plan.text.trim());
   for (const line of plan.out) d.io.out(line);
-  const writes = publish.readWork(d.cwd, workId).work?.plan?.writes?.length ?? 0;
+  const writes = publish.currentPlan(d.cwd, workId).plan?.writes?.length ?? 0;
   d.io.out(writes > 0
     ? renderApproval({ line: "公開の計画を保存しました（push・PR はまだ行っていません）。", reason: "利用者が自分の端末で実行します（エージェントは --confirmed を付けない）。", command: `${BRW_RUN} pr --confirmed --work ${workId}` })
     : renderMessage("この計画では実行する書き込みがありません（禁止・承認の対象外などのため）。"));
