@@ -212,4 +212,27 @@ export const runCliSurfaceChecks = async (eq) => {
       t.cleanup();
     }
   }
+
+  // ---- create の分岐元（brw-core-slim 7.1）: --base 省略は宣言の baseBranch から、--base <ブランチ> はその値から分岐する ----
+  // 現在の HEAD（other）は baseBranch（develop）と違うコミットにして、既定の分岐元が HEAD ではないことを確かめる
+  {
+    const t = mkRepo();
+    try {
+      const rev = (ref) => execFileSync("git", ["rev-parse", ref], { cwd: t.dir, encoding: "utf8" }).trim();
+      g(t.dir, "checkout", "-q", "-b", "other", "develop");
+      commitOne(t.dir, "other");
+      const otherOid = rev("HEAD");
+      const developOid = rev("develop");
+      const dflt = run(t.dir, "create", "based");
+      eq("cli-surface/7.1 create <名前>（--base 省略）は宣言の baseBranch（develop）から分岐する",
+        [dflt.status, rev("refs/heads/dev/based") === developOid, execFileSync("git", ["rev-parse", "HEAD"], { cwd: join(t.dir, ".worktree", "dev-based"), encoding: "utf8" }).trim() === developOid],
+        [0, true, true]);
+      const explicit = run(t.dir, "create", "fromother", "--base", "other");
+      eq("cli-surface/7.1 create <名前> --base other は other から分岐する（baseBranch ではない）",
+        [explicit.status, rev("refs/heads/dev/fromother") === otherOid, execFileSync("git", ["rev-parse", "HEAD"], { cwd: join(t.dir, ".worktree", "dev-fromother"), encoding: "utf8" }).trim() === otherOid],
+        [0, true, true]);
+    } finally {
+      t.cleanup();
+    }
+  }
 };

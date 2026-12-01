@@ -149,7 +149,7 @@
   - _Requirements: 5.6, 1.7_
 
 - [ ] 7. 作成と再開を整える
-- [ ] 7.1 `create` の引数を整え、持ち越しを残す
+- [x] 7.1 `create` の引数を整え、持ち越しを残す
   - `create <名前> [--base <ブランチ>] [--carry]` の形にする。分岐元の既定は宣言の `baseBranch`（完了の判定: `--base` を省くと `baseBranch` から分岐し、`--carry` で未コミットの変更が移る）
   - 配置先は `<本体>/.worktree/` にする（完了の判定: 作成された worktree の場所が配置先になる）
   - _Boundary: C6 作成・再開_
@@ -307,3 +307,4 @@
 - 5.5 の記録: `setup --migrate`・`--keep-confirm` と `runMigrate`・`migrationOf`・`show`・`KEEP_CONFIRM` を削除（`setup` は引数を取らず、渡すと終了コード 2）。旧パス移行の試験 4 件は、`runMigrate` の動作だけを固定していたため削除した。`setup` の旧パス注意文は `brw check` を指す。`check` が旧パスの更新手順を出すのは 6.2（担当を追記）。README.md:18、references/setup.md:139・140・144、references/config.md:20・44 に `setup --migrate` の記述が残る（brw-entry-unify が書き換える）。
 - 6.1 の記録: 認識する項目は 9 件（`protectedBranches`・`baseBranch`・`baseBranches`・`workBranches`・`namePattern`・`maxNameLength`・`autoApprove`・`afterPublish.cleanup`・`pullRequest.language`）。認識しない項目は、未知の上位キーも `autoApprove`・`afterPublish`・`pullRequest` の未知の下位キーも、不正にせず判定・既定値・案内にも使わない（`normalizeConfig` の結果にも残さない）。`ignored`・`DROPPED_KEYS` と `check` の注意の 1 行を削除した。決定: (1) 誤記した下位キー（`autoApprove.pushs`・`afterPublish.cleanups` など）は「キーが無い」のと同じ扱いで既定値になる（要件 5.2 の帰結。新しい危険は増えない）。(2) `autoApprove` の未知の下位キー（例: `merge`）も無視する。(3) `maxNameLength` は 1 以上の整数に限る（下限を新設。上限は設けない）。(4) 値が不正な認識項目は、複数あっても理由を 1 行にまとめて示す（「、」連結）。
 - 6.2 の記録: 旧パス（`.claude/branch-release-workflow.json`）は読まない（`configRel` は常に新しいパス）。旧パスだけのリポジトリ（`legacyOnlyDeclaration`）では、Git・GitHub の書き込みを `legacy-declaration` で deny、`create`・`resume`（引数なしの一覧を含む）・`pr`・`work start`・`work ready`・`finish`・`pr-merge` は副作用の前に止めて終了コード 1、`check` は更新手順（`git mv .claude/branch-release-workflow.json .branch-release-workflow.json`）を 1 件示す。読み取りは通る。`setup` は旧パスだけのとき導入（フック登録）を行わず終了コード 1。`work pause`・`work resume`・`work restrict`・`work list` は宣言を読まず作業状態だけを扱うため検査しない（Git・GitHub への書き込みではない）。旧パスで導入済みの利用者は、新しいパスへ移すまで書き込みが止まる（移行手順書は brw-entry-unify で整合させる）。残件: 旧パスだけの回帰試験にブランチ作成・worktree 作成・PR 作成・log・diff・fetch・`pr-merge` を個別に足す（11.x の非回帰の試験で扱う）。
+- 7.1 の記録: `create` の実装は 5.2 の整理で既に `create <名前> [--base <ブランチ>] [--carry]`・配置先 `<本体>/.worktree/`・`--carry` の移動を満たしていた。不足していた「`--base` 省略は宣言の baseBranch から、`--base` はその値から分岐する」の直接の試験を足した。提案（任意）: 宣言値を別名にして HEAD・宣言値・明示指定をそれぞれ異なるコミットにする（固定値・HEAD の誤実装も検出）。
