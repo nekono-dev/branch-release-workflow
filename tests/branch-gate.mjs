@@ -383,6 +383,16 @@ const runPlanGateChecks = async (eq) => {
   eq("brw-branch-gate/2.3 宣言の開発ブランチでない worktree・detached HEAD・一覧に無い場所・本体への path は拒否する", [
     enter({ path: undeclWt }).code, enter({ path: detachedWt }).code, enter({ path: join(er, ".worktree", "nothing") }).code, enter({ path: er }).code,
   ], ["gate-enter-path", "gate-enter-path", "gate-enter-path", "gate-enter-path"]);
+  // brw-core-slim 3.3: 検証できない移動（宣言外のブランチ・detached HEAD・一覧に無い場所・本体への path）は、どれも deny で、2 行目は brw check の 1 件（resume のプレースホルダにしない）
+  eq("brw-core-slim/3.3 (d) 検証できない移動は deny で、次に実行は brw check の 1 件", [enter({ path: undeclWt }), enter({ path: detachedWt }), enter({ path: join(er, ".worktree", "nothing") }), enter({ path: er })].map((d) => [
+    d.verdict, d.code, d.reason.split("\n")[1] === `次に実行: node ${q(BRW)} check`,
+  ]), [
+    ["deny", "gate-enter-path", true], ["deny", "gate-enter-path", true], ["deny", "gate-enter-path", true], ["deny", "gate-enter-path", true],
+  ]);
+  eq("brw-core-slim/3.3 (a)(c) 新規の作成（name）は deny、次に実行は brw create の 1 件、配置先の外（本体の外）への path は deny で brw check の 1 件", [
+    enter({ name: "dev/bar" }).verdict, enter({ name: "dev/bar" }).code, /^次に実行: .*\bcreate 'dev\/bar'$/.test(enter({ name: "dev/bar" }).reason.split("\n")[1] ?? ""),
+    enter({ path: outWt }).verdict, enter({ path: outWt }).code, enter({ path: outWt }).reason.split("\n")[1] === `次に実行: node ${q(BRW)} check`,
+  ], ["deny", "gate-enter-name", true, "deny", "gate-enter-path", true]);
   eq("brw-branch-gate/2.4 name と path の両方・型の不正・空文字は、対象を確定できず止める", [
     enter({ name: "dev/a", path: inWt }).code, enter({ path: 5 }).code, enter({ name: ["x"] }).code, enter({ path: "" }).code, enter({ name: "a\nb" }).code,
   ], ["gate-enter-unresolved", "gate-enter-unresolved", "gate-enter-unresolved", "gate-enter-unresolved", "gate-enter-unresolved"]);

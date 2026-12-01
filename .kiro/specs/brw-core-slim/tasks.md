@@ -49,7 +49,7 @@
   - _Boundary: C1 判定器_
   - _Requirements: 1.2, 3.2, 3.4_
 
-- [ ] 3.3 `EnterWorktree` の判定を、新規と既存で分ける
+- [x] 3.3 `EnterWorktree` の判定を、新規と既存で分ける
   - 新しい worktree の作成は deny にし、`brw create` の 1 件を案内する（完了の判定: 新規の作成が deny になる）
   - 配置先（`<本体>/.worktree/` の配下）にあり、宣言の開発ブランチとして検証できた既存の worktree への移動は allow にする。検証できない移動は deny にし、`brw check` の 1 件を示す（完了の判定: 既存の検証済み worktree への移動が allow になり、配置先の外への移動が deny になる）
   - _Boundary: C1 判定器_
@@ -285,3 +285,4 @@
 - 3.2 の記録（2026-12-01）: 素の `git switch -c`・`git checkout -b` は両入口で deny（コード `gate-plain-create`）にした。素の作成以外の書き換え（再開・`git branch`・`git worktree add -b`）は 3.2 の範囲外で、4.1 に廃止を追記した。独立レビュー（Codex）の指摘: 拒否の案内が、対象のディレクトリ（`cd <dir> &&`・`git -C <dir>`）を落とすと、別の場所で実行されうる。
 - 3.2 の追記（2026-12-01）: 独立レビュー（Codex）が 3 回続けて、案内の対象ディレクトリの食い違い（対象を落とす／`..` とシンボリックリンク／伏せ字／`CDPATH`）を別々に指摘した。原因調査の結論: 「元のコマンドの `cd`・`-C` のシェルでの意味を再現して対象を確定する」方針が原因で、例外を足しても収束しない。対象を移す構文は再現せず `brw check` にする方針に直す（要件 3.4 の範囲内。人間の判断は不要）。`targetMatches`・`targetVerified` の再現処理は整理する。
 - 3.2 の完了の記録（2026-12-01）: 独立レビュー 8 回（Codex）と原因調査 1 回を経た。教訓: (1) 案内の「対象ディレクトリ」を、元のコマンドの `cd`・`git -C` の意味を再現して確定する方針は収束しない。対象を移す構文は `brw check` にする。(2) `brw guard` は、フックと別の判定の入口（`denyOfCommand`）を持つため、フックだけを直すと抜けが出る。実装者が `env -C /other git switch -c` が `guard` を通る既存の不具合を見つけて直した。`guard` を `decide` に接続する 4.3 で、判定の入口を 1 つにする。4.3 の試験に、次の入力を入れること: `env -C /other git --work-tree /other switch -c dev/foo`・`env -C /other git --git-dir /other/.git switch -c dev/foo`・`git -c core.x=1 --work-tree /x checkout -b dev/foo`・`sudo git --work-tree /x switch -c dev/foo`、止めてはいけない入力 `git branch --list`・`git checkout main -- file`・`git worktree list`・`git switch dev/foo`。暫定の過剰拒否（`env -C /tmp git log --grep switch` が `guard` で止まる）は、4.3 の統一で解消を確認する。
+- 3.3 の記録: 実装は 3.1・3.2 で条件を満たしており、試験の追記のみ。レビューの指摘「旧置き場（`.claude/worktrees`）の worktree への path は 2 行目が `git worktree move` で `brw check` ではない」は、旧置き場専用の拒否（`gate-enter-legacy`）で移動手順を出す既存の規則のため範囲外とし、変更しない。
