@@ -61,26 +61,32 @@ export function globToRegExp(glob) {
 
 export const matchesAny = (globs, branch) => globs.some((g) => globToRegExp(g).test(branch));
 
-// 削除された機能（プレビュー・配備）の項目。検証せず、判定・既定値・案内に使わず、読み捨てる
-export const DROPPED_KEYS = ["preview", "deploy"];
+// 認識する宣言の項目（要件 5.3）。これ以外の項目（削除された機能の項目・旧い形）は黙って無視する（判定・既定値・案内に使わない）
+export const RECOGNIZED_KEYS = ["workBranches", "protectedBranches", "baseBranch", "baseBranches", "namePattern", "maxNameLength", "autoApprove", "afterPublish", "pullRequest"];
+// 認識する下位の項目（入れ子の項目）。これ以外の下位キーも黙って無視する
+const AUTO_APPROVE_KEYS = ["push", "pullRequest", "commit"];
+const AFTER_PUBLISH_KEYS = ["cleanup"];
+const PULL_REQUEST_KEYS = ["language"];
+const isPlainObject = (o) => typeof o === "object" && o !== null && !Array.isArray(o);
+// オブジェクトから、指定したキーだけを取り出す（存在するものだけ）
+const pickKeys = (o, keys) => Object.fromEntries(keys.filter((k) => k in o).map((k) => [k, o[k]]));
 
 // 宣言ファイルを読み込む。無ければ { config: null }、不正なら { error } を返す。
-// ignored は生の宣言にあった読み捨ての項目名（無ければ空配列）
+// error は 1 行（理由が複数あるときは「、」で連ねる）
 export function loadConfig(root) {
   const rel = configRel(root);
   const path = join(root, rel);
   const legacy = rel === LEGACY_CONFIG_REL;
-  if (!existsSync(path)) return { config: null, path, legacy, ignored: [] };
+  if (!existsSync(path)) return { config: null, path, legacy };
   let raw;
   try {
     raw = JSON.parse(readFileSync(path, "utf8"));
   } catch (e) {
-    return { error: `${rel} の JSON が不正です: ${e.message}`, path, legacy, ignored: [] };
+    return { error: `${rel} の JSON が不正です: ${e.message}`, path, legacy };
   }
-  const ignored = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? DROPPED_KEYS.filter((k) => k in raw) : [];
   const errors = validateConfig(raw);
-  if (errors.length) return { error: `${rel} が不正です:\n- ${errors.join("\n- ")}`, path, legacy, ignored };
-  return { config: normalizeConfig(raw), path, legacy, ignored };
+  if (errors.length) return { error: `${rel} が不正です: ${errors.join("、")}`, path, legacy };
+  return { config: normalizeConfig(raw), path, legacy };
 }
 
 export const PR_LANGUAGES = ["ja", "en"];
@@ -105,13 +111,15 @@ export function validateConfig(c) {
       errs.push("namePattern が正規表現として不正です");
     }
   }
-  if (c.maxNameLength !== undefined && !Number.isInteger(c.maxNameLength)) errs.push("maxNameLength は整数にしてください");
+  // 命名の上限文字数は 1 以上の整数（既存の上限は無い。使用箇所は命名の検査と表示だけ）
+  if (c.maxNameLength !== undefined && (!Number.isInteger(c.maxNameLength) || c.maxNameLength < 1)) errs.push("maxNameLength は 1 以上の整数にしてください");
+  // 認識しない項目（下位も含む）は不正にせず、判定に使わない（要件 5.2）
   if (c.autoApprove !== undefined) {
     const a = c.autoApprove;
     if (typeof a !== "object" || a === null || Array.isArray(a)) errs.push("autoApprove はオブジェクトにしてください（push・pullRequest・commit）");
     else for (const [k, v] of Object.entries(a)) {
-      if (!["push", "pullRequest", "commit"].includes(k)) errs.push(`autoApprove.${k} は未知のキーです（push・pullRequest・commit）`);
-      else if (typeof v !== "boolean") errs.push(`autoApprove.${k} は true / false にしてください`);
+      if (!AUTO_APPROVE_KEYS.includes(k)) continue;
+      if (typeof v !== "boolean") errs.push(`autoApprove.${k} は true / false にしてください`);
     }
   }
   // PR 作成後の片付け（brw-pr-handoff）。省略は有効、false の明示だけが無効
@@ -119,8 +127,8 @@ export function validateConfig(c) {
     const a = c.afterPublish;
     if (typeof a !== "object" || a === null || Array.isArray(a)) errs.push("afterPublish はオブジェクトにしてください（cleanup）");
     else for (const [k, v] of Object.entries(a)) {
-      if (k !== "cleanup") errs.push(`afterPublish.${k} は未知のキーです（cleanup）`);
-      else if (typeof v !== "boolean") errs.push("afterPublish.cleanup は true / false にしてください");
+      if (!AFTER_PUBLISH_KEYS.includes(k)) continue;
+      if (typeof v !== "boolean") errs.push("afterPublish.cleanup は true / false にしてください");
     }
   }
   // PR 本文の言語。省略は日本語
@@ -128,16 +136,18 @@ export function validateConfig(c) {
     const a = c.pullRequest;
     if (typeof a !== "object" || a === null || Array.isArray(a)) errs.push("pullRequest はオブジェクトにしてください（language）");
     else for (const [k, v] of Object.entries(a)) {
-      if (k !== "language") errs.push(`pullRequest.${k} は未知のキーです（language）`);
-      else if (!PR_LANGUAGES.includes(v)) errs.push(`pullRequest.language は ${PR_LANGUAGES.join(" / ")} のいずれかにしてください`);
+      if (!PULL_REQUEST_KEYS.includes(k)) continue;
+      if (!PR_LANGUAGES.includes(v)) errs.push(`pullRequest.language は ${PR_LANGUAGES.join(" / ")} のいずれかにしてください`);
     }
   }
   return errs;
 }
 
 export function normalizeConfig(c) {
-  // 読み捨ての項目は展開（...c）の前に除く。残すと結果に届いてしまう
-  const kept = Object.fromEntries(Object.entries(c).filter(([k]) => !DROPPED_KEYS.includes(k)));
+  // 認識する項目だけを取り出す。認識しない項目は展開（...kept）の前に除き、結果にも判定にも残さない
+  const kept = Object.fromEntries(RECOGNIZED_KEYS.filter((k) => k in c).map((k) => [k, c[k]]));
+  // 確認省略は認識する下位キー（push・pullRequest・commit）だけを残す。未知の下位キーは結果から落とす（6.1）
+  if (isPlainObject(kept.autoApprove)) kept.autoApprove = pickKeys(kept.autoApprove, AUTO_APPROVE_KEYS);
   // 片付けは省略時に有効（false の明示だけが無効）、PR 本文の言語は省略時に日本語
   const afterPublish = { cleanup: c.afterPublish?.cleanup !== false };
   const pullRequest = { language: c.pullRequest?.language ?? "ja" };

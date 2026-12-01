@@ -92,15 +92,15 @@ export const runPruneCliChecks = async (eq) => {
       eq("prune/5.2 brw resume は成功し、出力にプレビューの語が無い", [rs.status, PREVIEW_WORDS.filter((w) => rs.stdout.includes(w) || rs.stderr.includes(w))], [0, []]);
     });
 
-    // ---- 3. check は配備・provider の検査を出さず、読み捨ての注意を 1 行だけ出す（終了コードは 0 のまま） ----
+    // ---- 3. check は配備・provider の検査を出さず、旧い項目の通知も出さない（終了コードは 0 のまま）（6.1） ----
     withDevelop(WITH, (r) => {
       const ck = brw(r.dir, ["check"]);
       const out = ck.stdout + ck.stderr;
       const DEPLOY_WORDS = ["配備", "provider", "wrangler"];
       eq("prune/5.2 brw check の出力に配備・provider・wrangler の語が無い", DEPLOY_WORDS.filter((w) => out.includes(w)), []);
       const warns = ck.stdout.split("\n").filter((l) => l.startsWith("WARN "));
-      eq("prune/5.2 preview・deploy を含む宣言で、check の読み捨ての注意が 1 行だけ出て、項目名を「、」で連ねる", [warns.length, warns[0]?.includes("preview、deploy")], [1, true]);
-      eq("prune/5.2 読み捨ての注意があっても brw check の終了コードは 0", ck.status, 0);
+      eq("prune/6.1 preview・deploy を含む宣言でも check に旧い項目の注意（WARN）が出ない", [warns.length, out.includes("preview"), out.includes("読み捨")], [0, false, false]);
+      eq("prune/6.1 旧い項目を含む宣言でも brw check の終了コードは 0", ck.status, 0);
     });
 
     // ---- 4. setup は GitHub へ通信しない（偽 gh の要求が 0 回） ----

@@ -345,19 +345,21 @@ const autoCfg = { ...cfg, workBranches: ["develop", "dev/*"], protectedBranches:
 eq("brw-pr-handoff/5.1 宣言ファイルは、片付けの有効・無効を表す設定（afterPublish.cleanup）を持てる", [validateConfig({ ...autoCfg, afterPublish: { cleanup: false } }), validateConfig({ ...autoCfg, afterPublish: { cleanup: true } })], [[], []]);
 eq("brw-pr-handoff/5.2 片付けの設定が省略された宣言は有効として読まれ、false の明示だけが無効になる", [normalizeConfig(autoCfg).afterPublish.cleanup, normalizeConfig({ ...autoCfg, afterPublish: {} }).afterPublish.cleanup, normalizeConfig({ ...autoCfg, afterPublish: { cleanup: true } }).afterPublish.cleanup, normalizeConfig({ ...autoCfg, afterPublish: { cleanup: false } }).afterPublish.cleanup], [true, true, true, false]);
 eq("brw-pr-handoff/5.4 設定の無い既存の宣言も検証を通り、片付け有効・日本語で読まれる", [validateConfig(autoCfg), normalizeConfig(autoCfg).pullRequest.language], [[], "ja"]);
-eq("brw-pr-handoff/5.6 片付けの設定の型違い・未知のキー・オブジェクト以外は宣言の不正として報告する", [
+// 6.1: 認識しない下位キー（cleanups）は黙って無視する。型違い・オブジェクト以外は宣言の不正
+eq("brw-pr-handoff/5.6 片付けの設定の型違い・オブジェクト以外は宣言の不正として報告し、未知のキーは無視する（6.1）", [
   validateConfig({ ...autoCfg, afterPublish: { cleanup: "yes" } }).length, validateConfig({ ...autoCfg, afterPublish: { cleanups: true } }).length,
   validateConfig({ ...autoCfg, afterPublish: true }).length, validateConfig({ ...autoCfg, afterPublish: null }).length, validateConfig({ ...autoCfg, afterPublish: [] }).length,
-], [1, 1, 1, 1, 1]);
+], [1, 0, 1, 1, 1]);
 eq("brw-pr-handoff/5.7 本文の言語は ja・en だけを受け付け、省略は ja になる", [
   validateConfig({ ...autoCfg, pullRequest: { language: "en" } }), normalizeConfig({ ...autoCfg, pullRequest: { language: "en" } }).pullRequest.language,
   validateConfig({ ...autoCfg, pullRequest: { language: "fr" } }).length, validateConfig({ ...autoCfg, pullRequest: { lang: "ja" } }).length, validateConfig({ ...autoCfg, pullRequest: "ja" }).length,
-], [[], "en", 1, 1, 1]);
+], [[], "en", 1, 0, 1]);
 eq("brw-pr-handoff/5.3 導入の記入例は片付けを有効にする既定値を持ち、検証を通る", (() => { const ex = JSON.parse(readFileSync(new URL("../assets/config.example.json", import.meta.url), "utf8")); return [ex.afterPublish, ex.pullRequest, validateConfig(ex)]; })(), [{ cleanup: true }, { language: "ja" }, []]);
-eq("branch-guard/AC-14 autoApprove の値が真偽値でない・未知のキーなら不正", [validateConfig({ ...autoCfg, autoApprove: { push: "yes" } }).length, validateConfig({ ...autoCfg, autoApprove: { merge: true } }).length, validateConfig({ ...autoCfg, autoApprove: true }).length], [1, 1, 1]);
+// 6.1: autoApprove の認識しない下位キー（merge）は黙って無視する。値の型違いとオブジェクト以外は不正のまま
+eq("branch-guard/AC-14 autoApprove の値が真偽値でない・オブジェクト以外なら不正（未知のキーは無視する）", [validateConfig({ ...autoCfg, autoApprove: { push: "yes" } }).length, validateConfig({ ...autoCfg, autoApprove: { merge: true } }).length, validateConfig({ ...autoCfg, autoApprove: true }).length], [1, 0, 1]);
 // 要件 2.14, 2.16: commit の項目は省略・true・false を受け付け、型違いは不正。未知のキーのエラー文言は commit を含む
 eq("enforcement/2.14 autoApprove.commit は省略・true・false を受け付け、型違いは不正", [validateConfig(autoCfg), validateConfig({ ...autoCfg, autoApprove: { commit: true } }), validateConfig({ ...autoCfg, autoApprove: { commit: false } }), validateConfig({ ...autoCfg, autoApprove: { commit: "yes" } }).length], [[], [], [], 1]);
-eq("enforcement/2.14 autoApprove の未知のキーのエラー文言は commit を含む項目名を示す", [validateConfig({ ...autoCfg, autoApprove: { merge: true } })[0].includes("（push・pullRequest・commit）"), validateConfig({ ...autoCfg, autoApprove: "on" })[0].includes("（push・pullRequest・commit）")], [true, true]);
+eq("enforcement/2.14 autoApprove がオブジェクト以外のときのエラー文言は commit を含む項目名を示す", [validateConfig({ ...autoCfg, autoApprove: "on" })[0].includes("（push・pullRequest・commit）")], [true]);
 const onDevAuto = mkRepo("dev/feat", autoCfg);
 // 旧経路の PR の確認省略は廃止した（PR の作成は brw pr の計画経路で判定する）。ここでは省かれない（allow にならない）ことを判定の結果で確かめる
 eq("branch-guard/AC-15 切り出し元以外・取り込み先の省略・保護ブランチからの PR は allow にならない", [

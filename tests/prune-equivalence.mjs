@@ -4,16 +4,19 @@
 // 公開の計画は scripts/publish.mjs の issuePlan を直接呼ぶ（publish-plan.mjs と同じ方法）。
 import { brwEntry } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { decide } from "../scripts/decide.mjs";
 import { checkName, classifyBranch, judgeBranch, loadConfig, normalizeConfig, validateConfig, worktrees } from "../scripts/lib.mjs";
 import * as publish from "../scripts/publish.mjs";
 import { gitOut, mkRepoWithRemote } from "./support/git-fixture.mjs";
 
 const BRW = brwEntry();
-const BASE = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop" };
+// 宣言の読み込みを行う lib.mjs の場所（削除した仕組みが残っていないことを読んで確かめる）
+const LIB_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "scripts");
+const BASE ={ workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop" };
 // 削除済みの項目を含む宣言。値の型は不正でもよい（読み捨てるため検証されない）
 const WITH = { ...BASE, preview: "x", deploy: 1 };
 const WITHOUT = { ...BASE };
@@ -133,12 +136,10 @@ export const runPruneEquivalenceChecks = async (eq) => {
   eq("prune/5.1 normalizeConfig の結果は preview・deploy を持たない", ["preview" in nWith, "deploy" in nWith], [false, false]);
   eq("prune/5.1 normalizeConfig の結果は、含まない宣言と同じになる", nWith, nWithout);
 
-  // loadConfig: 宣言ファイルを読む。preview・deploy を含むときだけ ignored に出る
+  // loadConfig: 宣言ファイルを読む。読み捨ての仕組み（ignored）は持たず、旧い項目を含んでも含まなくても結果は同じ（6.1）
   const lw = withRepo({ config: WITH }, (r) => loadConfig(r.dir));
   const lo = withRepo({ config: WITHOUT }, (r) => loadConfig(r.dir));
-  eq("prune/5.1 loadConfig は preview を含む宣言で ignored に preview を返す", lw.ignored.includes("preview"), true);
-  eq("prune/5.1 loadConfig は preview・deploy を含む宣言で ignored を宣言の順に返す", lw.ignored, ["preview", "deploy"]);
-  eq("prune/5.3 loadConfig は preview・deploy を含まない宣言で ignored が空の配列", lo.ignored, []);
+  eq("prune/6.1 loadConfig の結果に ignored を持たない（読み捨ての仕組みを削除した）", ["ignored" in lw, "ignored" in lo], [false, false]);
   eq("prune/5.1 loadConfig の読み込み結果（エラーと config）は 2 通りで一致する", [lw.error ?? null, lw.config], [lo.error ?? null, lo.config]);
 
   // ---- 5.2: 判定の関数は preview の有無で変わらない ----
@@ -171,9 +172,57 @@ export const runPruneEquivalenceChecks = async (eq) => {
     { ok: false, code: "pr-unconfirmed", writes: [] },
   ]);
 
-  // ---- 5.3: preview を含む宣言だけ WARN を 1 行出し、終了コードは変えない ----
+  // ---- 6.1: 旧い項目を含む宣言の check は通知を出さず、終了コードは 0（旧い項目の通知は持たない） ----
   const cW = checkWarnOf(WITH);
   const cO = checkWarnOf(WITHOUT);
-  eq("prune/5.3 preview・deploy を含む宣言で WARN が 1 行出て、終了コードは 0", [cW.status, cW.warns.length, cW.warns[0]?.includes("preview"), cW.warns[0]?.includes("deploy")], [0, 1, true, true]);
-  eq("prune/5.3 preview・deploy を含まない宣言では WARN を出さず、終了コードは 0", [cO.status, cO.warns.length], [0, 0]);
+  eq("prune/6.1 preview・deploy を含む宣言でも check に WARN が出ず、終了コードは 0", [cW.status, cW.warns.length], [0, 0]);
+  eq("prune/6.1 preview・deploy を含まない宣言でも check に WARN が出ず、終了コードは 0", [cO.status, cO.warns.length], [0, 0]);
+
+  // ---- 6.1: 認識しない項目は黙って無視する。値が不正な項目は判定を止め、理由を 1 行で示す ----
+  const OLD_KEYS = { ...BASE, preview: { enabled: true }, deploy: "x", ruleset: { name: "r" } };
+  eq("prune/6.1 認識しない項目（preview・deploy・ruleset）を含んでも宣言は不正にならない", validateConfig(OLD_KEYS), []);
+  eq("prune/6.1 認識しない項目は結果（normalizeConfig）に残らない", (() => { const n = normalizeConfig(OLD_KEYS); return ["preview", "deploy", "ruleset"].map((k) => k in n); })(), [false, false, false]);
+  eq("prune/6.1 認識しない項目は判定の結果を変えない（judgeBranch・classifyBranch）", (() => {
+    const n = normalizeConfig(OLD_KEYS);
+    return BRANCHES.map((b) => [judgeBranch(n, b).decision, classifyBranch(n, b)]);
+  })(), BRANCHES.map((b) => [judgeBranch(normalizeConfig(BASE), b).decision, classifyBranch(normalizeConfig(BASE), b)]));
+  // 片付け・言語の下位の認識しない項目も無視する（afterPublish・pullRequest の他のキー）
+  const NESTED_OLD = { ...BASE, afterPublish: { cleanup: false, cleanups: true }, pullRequest: { language: "en", lang: "ja" }, autoApprove: { push: true, merge: true } };
+  eq("prune/6.1 afterPublish・pullRequest・autoApprove の認識しない下位キーは宣言を不正にしない", validateConfig(NESTED_OLD), []);
+  eq("prune/6.1 認識しない下位キーは既定値・認識する値の読みを変えない", (() => { const n = normalizeConfig(NESTED_OLD); return [n.afterPublish.cleanup, n.pullRequest.language, n.afterPublish, n.pullRequest]; })(), [false, "en", { cleanup: false }, { language: "en" }]);
+  // 値が不正な認識する項目は 1 行の理由になり、読み込みがエラーで止まる
+  const BAD_CLEANUP = { ...BASE, afterPublish: { cleanup: "no" } };
+  const badLoad = withRepo({ config: BAD_CLEANUP }, (r) => loadConfig(r.dir));
+  eq("prune/6.1 不正な cleanup の値で読み込みが止まり、理由が 1 行で出る（改行を含まず afterPublish.cleanup を示す）", [typeof badLoad.error, badLoad.error?.includes("\n"), badLoad.error?.includes("afterPublish.cleanup"), badLoad.config], ["string", false, true, undefined]);
+  eq("prune/6.1 不正な cleanup の値は check で止まり、理由の 1 行が出て終了コードは 1", (() => {
+    const home = mkdtempSync(join(tmpdir(), "brw-prune-home-"));
+    try {
+      return withRepo({ config: BAD_CLEANUP }, (r) => {
+        const c = brw(r.dir, home, ["check", "--branches-only"]);
+        const lines = (c.stdout + c.stderr).split("\n").filter((l) => l.includes("afterPublish.cleanup"));
+        return [c.status, lines.length];
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  })(), [1, 1]);
+  // 正規化の結果は、認識する下位キーだけを残す（未知の下位キーは結果に残らない。認識するものは残る）
+  const nSub = normalizeConfig({ ...BASE, autoApprove: { push: true, merge: true, commit: false }, afterPublish: { cleanup: true, cleanups: true }, pullRequest: { language: "en", lang: "ja" } });
+  eq("prune/6.1 normalizeConfig の結果に未知の下位キー（autoApprove.merge・afterPublish.cleanups・pullRequest.lang）が残らない", [nSub.autoApprove.merge, nSub.afterPublish.cleanups, nSub.pullRequest.lang], [undefined, undefined, undefined]);
+  eq("prune/6.1 normalizeConfig の結果に認識する下位キーは残る（autoApprove.push・commit、afterPublish.cleanup、pullRequest.language）", [nSub.autoApprove, nSub.afterPublish, nSub.pullRequest], [{ push: true, commit: false }, { cleanup: true }, { language: "en" }]);
+  eq("prune/6.1 autoApprove が省略された宣言の正規化結果は autoApprove を持たない", "autoApprove" in normalizeConfig(BASE), false);
+
+  // maxNameLength は 1 以上の整数だけ。範囲外・型違いは不正として 1 行の理由が出る
+  const mlErr = (v) => validateConfig({ ...BASE, maxNameLength: v });
+  eq("prune/6.1 maxNameLength の -1・0・1.5・文字列は不正（1 件の理由）", [mlErr(-1), mlErr(0), mlErr(1.5), mlErr("54")].map((e) => e.length), [1, 1, 1, 1]);
+  eq("prune/6.1 maxNameLength の不正の理由は 1 行で、maxNameLength を示す", [mlErr(0)[0]?.includes("maxNameLength"), mlErr(0)[0]?.includes("\n")], [true, false]);
+  eq("prune/6.1 maxNameLength の 1 と 100 は通る", [mlErr(1), mlErr(100)], [[], []]);
+  eq("prune/6.1 maxNameLength の不正は読み込みを止め、理由が 1 行で出る", (() => {
+    const l = withRepo({ config: { ...BASE, maxNameLength: 0 } }, (r) => loadConfig(r.dir));
+    return [typeof l.error, l.error?.includes("\n"), l.error?.includes("maxNameLength")];
+  })(), ["string", false, true]);
+
+  // 削除した仕組みが残っていないこと（lib.mjs に ignored・DROPPED_KEYS が無い）
+  const libSrc = readFileSync(join(LIB_DIR, "lib.mjs"), "utf8");
+  eq("prune/6.1 lib.mjs に DROPPED_KEYS・ignored が無い", [libSrc.includes("DROPPED_KEYS"), /\bignored\b/.test(libSrc)], [false, false]);
 };

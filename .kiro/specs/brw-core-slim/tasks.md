@@ -135,7 +135,7 @@
   - _Requirements: 4.6_
 
 - [ ] 6. 宣言の認識と旧パスの扱い
-- [ ] 6.1 認識する項目を絞る（旧い項目は黙って無視する）
+- [x] 6.1 認識する項目を絞る（旧い項目は黙って無視する）
   - `protectedBranches`・`baseBranch`・`baseBranches`・`workBranches`・`namePattern`・`maxNameLength`・`autoApprove`・`afterPublish.cleanup`・`pullRequest.language` だけを認識する（認識する項目の持ち主はこの仕様。要件 5.3 の一覧と同じ）。`preview`・`deploy`・Ruleset の項目は認識しない。`brw-prune` が足した読み捨ての仕組み（`ignored`・`DROPPED_KEYS`）と、`check` の注意の 1 行は削除する（完了の判定: 旧い項目を含む宣言が不正にならず、判定にも使われず、`check` に旧い項目の通知が出ない。`lib.mjs` に `ignored`・`DROPPED_KEYS` が無い）
   - 認識しない項目があっても宣言を不正にしない。値が不正な項目は判定を行わず、不正を 1 行で示す（完了の判定: 不正な `cleanup` の値で判定が止まり、理由が 1 行で出る）
   - _Boundary: C9 宣言_
@@ -305,3 +305,4 @@
 - 5.3 の記録: `work pause --work <id> --reason <理由>` を追加（旧 `pause` と同じ `cmdPause` を呼ぶ）。`work` の usage は start|resume|restrict|ready|pause|list の 6 件。最上位の `pause` と `work plan` は 5.1 で削除する（暫定で残す）。5.1 で、`publish-cli.mjs:395` の `brw pause` の案内と、旧入口を呼ぶ試験（`tests/publish-cli.mjs` の 157・159・421 行、`tests/integration-publish.mjs:219`）を `work pause` へ向け直す。
 - 5.1 の記録: 最上位は guard・create・finish・resume・pr・check・setup・work・pr-merge の 9 件。削除した `hook`・`merge`・`pr-template`・`publish`・`pause` と `work plan` は終了コード 2 と代わりの 1 行を返す（ディスパッチ・削除案内の表とも `Object.hasOwn` で自分のプロパティだけを見る）。案内の参照は `pr --template`・`pr --dry-run`・`pr --confirmed`・`work pause`・素の `git merge` に差し替えた。承認の全文は `brw pr --confirmed --work <id>`。`ALT_SYNC`・`ALT_PULL_PLAIN` の名前のプレースホルダは除いた。残件（5.1 のレビューの提案）: `pr-flow.mjs` の完了申告不足時の補足と `decide.mjs` の `pr-merge` 拒否時の補足に、山括弧入りの実行例が残る（9.2 の案内の整理で具体的な文章にする）。`decide.mjs` の `publishCall`・`PUBLISH_OPTS` と試験専用の実行口 `tests/support/publish-stage-runner.mjs` は 10.1 で撤去する。
 - 5.5 の記録: `setup --migrate`・`--keep-confirm` と `runMigrate`・`migrationOf`・`show`・`KEEP_CONFIRM` を削除（`setup` は引数を取らず、渡すと終了コード 2）。旧パス移行の試験 4 件は、`runMigrate` の動作だけを固定していたため削除した。`setup` の旧パス注意文は `brw check` を指す。`check` が旧パスの更新手順を出すのは 6.2（担当を追記）。README.md:18、references/setup.md:139・140・144、references/config.md:20・44 に `setup --migrate` の記述が残る（brw-entry-unify が書き換える）。
+- 6.1 の記録: 認識する項目は 9 件（`protectedBranches`・`baseBranch`・`baseBranches`・`workBranches`・`namePattern`・`maxNameLength`・`autoApprove`・`afterPublish.cleanup`・`pullRequest.language`）。認識しない項目は、未知の上位キーも `autoApprove`・`afterPublish`・`pullRequest` の未知の下位キーも、不正にせず判定・既定値・案内にも使わない（`normalizeConfig` の結果にも残さない）。`ignored`・`DROPPED_KEYS` と `check` の注意の 1 行を削除した。決定: (1) 誤記した下位キー（`autoApprove.pushs`・`afterPublish.cleanups` など）は「キーが無い」のと同じ扱いで既定値になる（要件 5.2 の帰結。新しい危険は増えない）。(2) `autoApprove` の未知の下位キー（例: `merge`）も無視する。(3) `maxNameLength` は 1 以上の整数に限る（下限を新設。上限は設けない）。(4) 値が不正な認識項目は、複数あっても理由を 1 行にまとめて示す（「、」連結）。

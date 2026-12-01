@@ -15,8 +15,8 @@
 //   work ready --work <id> --completion <申告> --verification <要約> [--failed] [--target <取り込み先>]   完了を申告して公開の準備を確定する
 //   work pause --work <id> --reason <理由>   作業の次の公開を保留する（再開は work resume）
 //   pr-merge <PR 番号>         取り込み先が恒常的な分岐元の PR を、利用者の端末で確認してから squash でマージする（エージェントからは実行できない）。終了コード: 0 マージ済み、1 実行せず・失敗、2 使い方
-//   check [--branches-only]    宣言・workflow の整合検査と、読み捨てた項目の注意を出す。続けてフックの稼働を経路ごとに表示する（--branches-only は宣言と分岐の整合だけを見る）
-//                              終了コード: 0 問題なし、1 宣言・整合の誤り（フックの状態と読み捨ての注意は終了コードに含めない）
+//   check [--branches-only]    宣言・workflow の整合検査を出す。続けてフックの稼働を経路ごとに表示する（--branches-only は宣言と分岐の整合だけを見る）
+//                              終了コード: 0 問題なし、1 宣言・整合の誤り（フックの状態は終了コードに含めない）
 //   setup                      導入: フックを登録する（引数は取らない）
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, renameSync } from "node:fs";
@@ -388,7 +388,7 @@ function restoreBase(mainPath, config, branch) {
   else console.error(`警告: 切り出し元の復元に失敗しました（${branch} の brwBase を ${base} に設定できませんでした）。続きの公開で取り込み先が既存の PR と食い違うときは \`brw pr --target <取り込み先>\` を指定してください。`);
 }
 
-// 終了コードを返す（既存の宣言・workflow の誤りは 1）。読み捨てた項目は注意だけを出し、終了コードには影響させない（5.3）。
+// 終了コードを返す（既存の宣言・workflow の誤りは 1）。認識しない宣言の項目は通知しない（brw-core-slim 6.1）。
 // フックの状態は setup-cli の追加節で表示する（7.3）
 async function check(args = []) {
   if (args.some((arg) => arg !== "--branches-only")) fail("使い方: check [--branches-only]", 2);
@@ -399,10 +399,6 @@ async function check(args = []) {
     findings.push({ level: "error", message: `${configRel(root)} が commit されていません。CI やほかの clone から宣言が見えないため、commit してリポジトリに登録してください。` });
   for (const f of undeclaredCiBranches(config, scanWorkflows(root)))
     findings.push({ level: "warn", message: `${f.file}: push 対象 '${f.glob}' が宣言の workBranches / protectedBranches に含まれません（意図しない CI/デプロイの可能性）。` });
-  // 読み捨てた項目（削除された機能の宣言）は、項目があるときだけ 1 行の注意にする
-  const { ignored } = loadConfig(root);
-  if (ignored.length)
-    findings.push({ level: "warn", message: `宣言の ${ignored.join("、")} は削除された機能のため読み捨てています（動作には影響しません。宣言から削除してください）。` });
   // 宣言の誤り（ERROR）は、次に実行する 1 件（commit の手順）を添えた案内にする（brw-core-slim 2.2）。警告は従来どおり 1 行
   for (const f of findings) console.log(f.level === "error" ? renderMessage(f.message, `git add ${CONFIG_REL}`) : `WARN  ${f.message}`);
   console.log("\n注意: workflow の用途（本番向けかどうか）は機械判定できません。");
