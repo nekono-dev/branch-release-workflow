@@ -51,15 +51,3 @@ export function writeState(state) {
   writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
   renameSync(tmp, STATE_FILE);
 }
-
-/**
- * 8.4/8.5 の検証コマンドに渡す認証の環境変数を作る。値は表示・記録しない。
- *   設定用   BRW_SETUP_GH_TOKEN  常に gh のログインから作る
- *   作業用   BRW_WORK_GH_TOKEN   BRW_REAL_ENV_WORK_TOKEN があればそれ、無ければ gh のログイン（管理者のため drift が正しい）
- */
-export function authEnv() {
-  const t = run("gh", ["auth", "token"]);
-  if (t.code !== 0 || !t.out.trim()) throw new Error("gh のログインから資格情報を取得できません（gh auth login が必要です）");
-  const login = t.out.trim();
-  return { BRW_SETUP_GH_TOKEN: login, BRW_WORK_GH_TOKEN: process.env.BRW_REAL_ENV_WORK_TOKEN || login };
-}

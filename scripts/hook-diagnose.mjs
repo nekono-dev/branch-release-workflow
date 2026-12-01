@@ -58,7 +58,7 @@ const LIMITS = [
   { id: "url-without-github", host: "both", text: "curl・wget などで URL に github を含まない書き込み（GHES など）は検出できません。" },
   { id: "external-script-git", host: "both", text: "別のスクリプトや node・python・make 経由で git・gh を呼ぶ操作は検出できません。" },
   { id: "other-mcp", host: "both", text: "GitHub かどうか判断できない MCP ツールは強制の範囲外です。導入検査では範囲外と表示します。" },
-  { id: "outside-hooks", host: "both", text: "対話シェル内の命令や、フックの対象にならないツール経路は、フックでは止まりません。GitHub 上の分岐元への反映は Ruleset で止まります。" },
+  { id: "outside-hooks", host: "both", text: "対話シェル内の命令や、フックの対象にならないツール経路は、フックでは止まりません。" },
   { id: "post-stop-unobserved", host: "both", text: "PostToolUse・Stop は、登録されたランチャーが動き、作業の関連付け・案内が状態に現れることまでを確かめます。ホストから届いたこと自体は観測できず、8.4 の実機検査で確認します。" },
   { id: "cloud-managed-only", host: "both", text: "Work Cloud の経路は管理対象の Global MCP フックが前提です。リポジトリのコマンドフックだけの構成は、この経路では動きません。" },
   { id: "body-file-swap", host: "both", text: "--body-file は判定の後に差し替えられうるため、作業ディレクトリ配下の通常ファイルに限って認めます（実害は小さい範囲に限られます）。" },

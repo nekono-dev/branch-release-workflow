@@ -1,7 +1,7 @@
-// 導入と移行、フックの状態の表示の CLI（brw-prune 2.3）: `brw setup`・`brw setup --migrate`・`brw check` のフックの節。
-// 実処理は hook-install（Codex への登録・Claude の登録の検査）・hook-diagnose（稼働の診断）に任せる。ここでは表示、移行、終了コードを扱う。
+// 導入（フックの登録と宣言の移行）と状態の表示の CLI（brw-prune 2.3）: `brw setup`・`brw setup --migrate`。
+// 実処理は hook-install（登録）・hook-diagnose（稼働の診断）に任せる。ここでは宣言の移行、結果の表示、終了コードを扱う。
 // 終了コード: 0 完了・問題なし、1 誤り・設定のずれ・衝突（直す必要がある）、2 使い方の誤り。
-// GitHub へは通信しない（認証の環境変数も読まない）。外部依存なし（Node 標準ライブラリと内部モジュールのみ）。
+// GitHub へは通信しない。
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -151,7 +151,7 @@ function runMigrate(d, root, o) {
 
 // ---- 入口 ----
 
-/** `brw setup` を実行する。終了コードを返す（0 完了、1 フックまたは移行の誤り、2 使い方の誤り）。GitHub へは通信しない。 */
+/** `brw setup` を実行する。終了コードを返す。 */
 export async function runSetup(args = [], deps = {}) {
   const d = norm(deps);
   const o = parseSetupArgs(args);
@@ -169,7 +169,6 @@ export async function runSetup(args = [], deps = {}) {
     d.io.err(`宣言ファイル ${CONFIG_REL} がありません。先に宣言を作って commit してください。`);
     return 1;
   }
-  // 旧パスの宣言の移行の案内
   if (loaded.legacy) d.io.out(`注意: 旧パス ${LEGACY_CONFIG_REL} の宣言を使っています。新しいパスへの移行は brw setup --migrate で行えます（変更点を表示してから書き込みます）。`);
 
   const code = installHooks(d, root);
@@ -179,9 +178,8 @@ export async function runSetup(args = [], deps = {}) {
 }
 
 /**
- * brw check のフックの節。戻り値は終了コード（リポジトリ内で 0、リポジトリ外で 2 の使い方の誤り）。
- * フックは経路ごとの状態と限界を表示する。終了コードには含めない（導入の誤りは brw setup で扱う）。
- * GitHub へは通信しない。
+ * brw check の追加節（フックの稼働の表示）。リポジトリ内では 0、リポジトリ外では使い方の誤りとして 2 を返す。
+ * フックは経路ごとの状態と限界を表示し、終了コードには含めない（導入の誤りは brw setup で扱う）。
  */
 export async function runStateCheck(cwd, deps = {}) {
   const d = norm({ ...deps, cwd });

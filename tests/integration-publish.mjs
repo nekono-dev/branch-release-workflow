@@ -98,8 +98,8 @@ export const runIntegrationPublishChecks = async (eq) => {
     GIT_SSH_VARIANT: "simple",
     BRW_TEST_BARE: repo.remote,
     BRW_TEST_SSHLOG: repo.sshLog,
-    BRW_GH_SHIM_CONFIG: gh ?? repo.gh,
-    BRW_GH_SHIM_LOG: repo.ghLog,
+    GHSHIM_CONFIG: gh ?? repo.gh,
+    GHSHIM_LOG: repo.ghLog,
   });
   /** brw.mjs を実際に spawn する。 */
   const brw = (repo, args, { gh, stdin } = {}) => spawnSync("node", [BRW, ...args], { cwd: repo.dir, encoding: "utf8", env: envOf(repo, gh), input: stdin });
@@ -194,13 +194,6 @@ export const runIntegrationPublishChecks = async (eq) => {
     // 旧パスだけの宣言（既存の導入先）も読み込み、検査が通る
     const legacy = newRepo({ branch: "dev/legacy", configPath: ".claude/branch-release-workflow.json" });
     eq("integration/8.1 旧パスの宣言だけのリポジトリで整合検査が通る", brw(legacy, ["check", "--branches-only"]).status, 0);
-    // プレビュー（url-template）と配備の雛形が既存どおり出力される
-    const preview = newRepo({ branch: "dev/foo", config: { ...CONFIG, preview: { provider: "url-template", urlTemplate: "https://{alias}.example.com" } } });
-    const url = brw(preview, ["url", "dev/foo"]);
-    eq("integration/8.1 プレビュー URL を既存の provider で表示する", [url.status, url.stdout.includes("example.com")], [0, true]);
-    // url-template には workflow の雛形が無いため、既存どおり雛形を出さず理由を示す（終了コード 1）
-    const gw = brw(preview, ["gen-workflow", "preview"]);
-    eq("integration/8.1 雛形の無い provider では gen-workflow は理由を示して終了コード 1", [gw.status, gw.stderr.includes("workflow 雛形がありません")], [1, true]);
 
     // ================================================================
     // 2. 調査のみ・中断・別作業・準備前の呼び出し（PR は作られず、作業は保たれる）

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // 統合テスト用の偽の gh。PATH の先頭に置いて、子プロセスの brw.mjs が呼ぶ `gh api` を受け取る。
 // 通信も認証も行わず、要求を tests/support/fake-github.mjs へ渡す。
-// 環境変数: BRW_GH_SHIM_CONFIG（{scenario, routes} の JSON のパス）、BRW_GH_SHIM_LOG（要求を 1 行 1 件で追記する先）。
-// 要求は必ず BRW_GH_SHIM_LOG に残る（予期しない呼び出しは unexpected として残す）。資格情報は受け取らず、記録もしない。
+// 環境変数: GHSHIM_CONFIG（{scenario, routes} の JSON のパス）、GHSHIM_LOG（要求を 1 行 1 件で追記する先）。
+// 要求は必ず GHSHIM_LOG に残る（予期しない呼び出しは unexpected として残す）。資格情報は受け取らず、記録もしない。
 import { appendFileSync, readFileSync } from "node:fs";
 import { createFakeGitHub } from "./fake-github.mjs";
 
 const args = process.argv.slice(2);
-const logPath = process.env.BRW_GH_SHIM_LOG;
+const logPath = process.env.GHSHIM_LOG;
 const log = (entry) => appendFileSync(logPath, `${JSON.stringify(entry)}\n`);
 
 // 認証トークンは実際の値を返さない（テストで使うのは GH_TOKEN の存在だけ）
@@ -32,7 +32,7 @@ const path = args.find((a) => a.startsWith("/"));
 const body = args.includes("--input") ? readFileSync(0, "utf8") : undefined;
 const parsed = body ? JSON.parse(body) : undefined;
 
-const cfg = JSON.parse(readFileSync(process.env.BRW_GH_SHIM_CONFIG, "utf8"));
+const cfg = JSON.parse(readFileSync(process.env.GHSHIM_CONFIG, "utf8"));
 const fake = createFakeGitHub({ scenario: cfg.scenario, routes: cfg.routes });
 
 let res;

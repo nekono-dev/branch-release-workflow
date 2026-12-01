@@ -1,7 +1,7 @@
 // GitHub クライアントの土台（brw-enforcement 3.1）。
 // 対象のホスト・リポジトリ ID を GitHub の応答で照合し、設定用の認証を導入処理の間だけ固定する。
 // 認証の失敗・権限不足・不明な入力・通信エラーを区別し、資格情報（トークン）は結果にもエラーにも出さない。
-// PR の検索・取得・作成・マージ（3.2 以降）はこの土台の上に実装する。
+// PR の検索・取得・作成（3.2）と、PR のマージはこの土台の上に実装する。Ruleset の読み書きは持たない。
 // 外部依存なし（Node 標準ライブラリのみ）。
 import { spawn } from "node:child_process";
 
@@ -137,8 +137,9 @@ const writeMayHaveApplied = (status) => status >= 500 || status === 408;
  */
 export const ghEnv = (host, token, base = process.env) => {
   const env = { ...base };
-  // 導入用の認証（BRW_SETUP_GH_TOKEN・BRW_WORK_GH_TOKEN）も子プロセスへ継承させない。渡すのは引数の token だけ
-  for (const k of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_REPO", "GH_HOST", "BRW_SETUP_GH_TOKEN", "BRW_WORK_GH_TOKEN"]) delete env[k];
+  // BRW_ で始まる変数（導入用・作業用の認証を含む）は子プロセスへ継承させない。渡すのは引数の token だけ
+  for (const k of Object.keys(env)) if (k.startsWith("BRW_")) delete env[k];
+  for (const k of ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_REPO", "GH_HOST"]) delete env[k];
   env.GH_HOST = host;
   env.GH_PROMPT_DISABLED = "1";
   if (token) env[host === "github.com" ? "GH_TOKEN" : "GH_ENTERPRISE_TOKEN"] = token;
@@ -365,7 +366,7 @@ export const createGitHubSession = ({ host, token, transport = ghTransport() } =
     if (!d.length) return { ok: true, status: r.status, created: true, pull: summarize(r.body), calledTo: r.calledTo };
     return mismatch("作成された PR が期待と一致しない", d, { created: true, createdUrl: typeof r.body.html_url === "string" ? r.body.html_url : undefined, createdNumber: r.body.number, reconcile: false, calledTo: r.calledTo });
   };
-  /** 読み取り・追加の前提となる、照合済みの対象 ID を確定する。通信はしない。 */
+  /** 読み取り・マージの前提となる、照合済みの対象 ID を確定する。通信はしない。 */
   const confirmedId = (target) => {
     const bad = badTarget(target);
     if (bad) return { fail: refuse("refused", bad) };

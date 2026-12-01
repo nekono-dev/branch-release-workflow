@@ -121,14 +121,14 @@ export const runIntegrationEnforcementChecks = async (eq) => {
         GIT_SSH_VARIANT: "simple",
         BRW_TEST_BARE: remote,
         BRW_TEST_SSHLOG: join(sandbox, `ssh-${n}.log`),
-        BRW_GH_SHIM_LOG: join(sandbox, `gh-log-${n}.log`),
-        BRW_GH_SHIM_CONFIG: "",
+        GHSHIM_LOG: join(sandbox, `gh-log-${n}.log`),
+        GHSHIM_CONFIG: "",
       },
     };
   };
 
   /** brw.mjs を実際に spawn する。gh を指定すると、その偽 gh の設定を使う。 */
-  const brw = (repo, dir, args, { gh } = {}) => spawnSync("node", [BRW, ...args], { cwd: dir, encoding: "utf8", env: { ...repo.env, BRW_GH_SHIM_CONFIG: gh ?? repo.gh } });
+  const brw = (repo, dir, args, { gh } = {}) => spawnSync("node", [BRW, ...args], { cwd: dir, encoding: "utf8", env: { ...repo.env, GHSHIM_CONFIG: gh ?? repo.gh } });
   /** git を実行する（push は試験用 ssh を通る）。失敗は例外。 */
   const git = (repo, dir, ...args) => {
     const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8", env: repo.env });
