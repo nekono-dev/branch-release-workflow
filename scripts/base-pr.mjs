@@ -15,7 +15,7 @@ import { countDiff, resolveTarget, syncBase } from "./base-sync.mjs";
 import { createOrReusePr } from "./publish-pr.mjs";
 import { defaultSession, readBody } from "./publish-cli.mjs";
 import { githubRepoOf, unknownDestinationText } from "./remote-url.mjs";
-import { findBasePlan, issueBasePlan, planIdOf, planItemsOf, remoteNameOf } from "./publish.mjs";
+import { issueBasePlan, planIdOf, planItemsOf, remoteNameOf } from "./publish.mjs";
 import * as publish from "./publish.mjs";
 import { bodyPathOf, UNFILLED_MARK } from "./pr-template.mjs";
 import { renderApproval, renderMessage } from "./guidance.mjs";
@@ -274,9 +274,11 @@ export async function runBasePr(args, deps = {}, ctx = {}) {
     return 0;
   }
   // --confirmed: 保存済みの有効な計画（計画 ID が一致するもの）が無ければ、PR を作らず止める（保存計画の無い承認は実行しない）
+  // 状態ロックの中で、計画 ID と承認した headSha を確かめてから使用済みにする（8.3）。以後、同じ計画では PR を作らない
   if (confirmed) {
-    const found = findBasePlan(d.cwd, { branch, planId });
-    if (!found.ok) return stop("plan", "この分岐元の PR に有効な計画がありません。承認の前に計画を作ってください。", `先に ${dryLine} を実行して計画を作り、表示された --confirmed の 1 件を利用者が自分の端末で実行してください。`);
+    const used = publish.consumeBasePlan(d.cwd, { branch, planId, headSha: headOid });
+    if (!used.ok && used.error?.code === "head-changed") return stop("plan", "計画の発行後に分岐元の commit が変わったため、PR を作っていません。", dryLine);
+    if (!used.ok) return stop("plan", "この分岐元の PR に有効な計画がありません。承認の前に計画を作ってください。", `先に ${dryLine} を実行して計画を作り、表示された --confirmed の 1 件を利用者が自分の端末で実行してください。`);
   }
 
   // 9. PR の作成（既存の PR があれば再利用。作成の直前に承認の判定を行う）

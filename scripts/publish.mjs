@@ -646,7 +646,8 @@ export function currentPlan(cwd, workId) {
   if (!file) return fail("invalidInput", "Git リポジトリの中で実行してください。");
   const { state, error } = load(file);
   if (error) return fail("conflict", error);
-  return { ok: true, plan: currentPlanIn(state, workId) };
+  // 承認待ちで止まった後の続き（消費済み・push 成功）も、--confirmed の照合では現在の計画とみなす
+  return { ok: true, plan: currentPlanIn(state, workId) ?? continuingPlanIn(state, workId) };
 }
 
 /**
@@ -799,25 +800,55 @@ export function issuePlan(cwd, workId, { repository, existing, lockWaitMs, title
  * 作業の状態・HEAD・作業ツリー・宣言・禁止・準備の記録・push 先のいずれかが計画の発行時と変わっていれば失効とし、書き込みを止める。
  * 別の計画 ID や、再発行された後の古い計画 ID も失効扱い（plan-not-found）になる。
  */
-export function checkPlan(cwd, workId, planId) {
+export function checkPlan(cwd, workId, planId, { continuing = false } = {}) {
   const bad = idError(workId);
   if (bad) return bad;
   const file = stateFileOf(cwd);
   if (!file) return fail("invalidInput", "Git リポジトリの中で実行してください。");
   const { state, error } = load(file);
   if (error) return fail("conflict", error);
-  const v = verifyPlan(cwd, state, workId, planId);
+  const v = verifyPlan(cwd, state, workId, planId, { continuing });
   return v.ok ? { ok: true, plan: v.plan } : v;
+}
+
+/**
+ * 同じ公開の続きとして使える、push で消費済みの計画を引く。無ければ null（読み取りのみ）。
+ * push が成功し（results.push が success）、PR の段階をまだ始めていない（started.pr が無い）ことが前提。
+ * stage = "push": 前回の呼び出しが PR の承認待ちで止まった後（results.pr が needsApproval）の、push を飛ばす続きだけ。
+ *   push の途中（PR の結果がまだ無い）の別の呼び出しは、ここでは使えない（同時の --confirmed は plan-not-found で止まる）。
+ * stage = "pr": push の直後の PR の段階、または承認待ちで止まった後の続き。PR が失敗・禁止などで記録されていれば使えない（再利用させない）。
+ */
+function continuingPlanOf(state, workId, planId, stage) {
+  const w = state.works[workId];
+  const st = w?.started;
+  if (!st || st.push?.planId !== planId || st.pr || w?.results?.push?.outcome !== "success") return null;
+  const prOutcome = w.results?.pr?.outcome;
+  if (stage === "push" && prOutcome !== "needsApproval") return null;
+  if (stage === "pr" && prOutcome !== undefined && prOutcome !== "needsApproval") return null;
+  return (state.plans ?? []).find((p) => p.status === PLAN_CONSUMED && p.consumedBy === "push" && p.workId === workId && p.planId === planId) ?? null;
+}
+
+/**
+ * 作業の続きとして使える消費済みの計画を、作業 ID から引く（読み取りのみ）。無ければ null。
+ * 承認待ちで止まった後に、利用者の端末の --confirmed で続きを行うための照合に使う（continuingPlanOf の "push"）。
+ */
+export function continuingPlanIn(state, workId) {
+  const planId = state.works[workId]?.started?.push?.planId;
+  return typeof planId === "string" ? continuingPlanOf(state, workId, planId, "push") : null;
 }
 
 /**
  * 読み込み済みの状態に対して計画の有効性を確認する（読み取りのみ）。checkPlan と runPush が共通で使う。
  * 成功時は作業（w）・Git 上の確認値（g: branch・head・root）・計画（plan）を返す。
+ * continuing: "push" は承認待ちの続き（push を飛ばす段階）、"pr" は push の直後・承認待ちの続きの PR の段階を、消費済みでも有効とみなす。
+ *   どちらも push が成功した計画だけが対象。既定の false は有効な計画だけを見る。
  */
-export function verifyPlan(cwd, state, workId, planId) {
+export function verifyPlan(cwd, state, workId, planId, { continuing = false } = {}) {
   const w = state.works[workId];
   if (!w) return fail("invalidInput", `作業 ${workId} はこの worktree に記録がありません。`);
-  const plan = typeof planId === "string" ? validPlanOf(state, workId, planId) : null;
+  const plan = typeof planId === "string"
+    ? validPlanOf(state, workId, planId) ?? (continuing ? continuingPlanOf(state, workId, planId, continuing) : null)
+    : null;
   if (!plan)
     return failC("conflict", "plan-not-found", "この作業の有効な計画ではありません。公開の計画をし直してください。");
   const g = workGitState(cwd, state, w);
@@ -906,6 +937,53 @@ export function expirePlan(cwd, workId, planId, reason) {
     p.expiredReason = redact(reason);
     return { ok: true, expired: true };
   });
+}
+
+// ---- 計画の消費（brw-core-slim 8.3・U1） ----
+
+/**
+ * 計画を使用済み（consumed）にする。状態ロックの中で、verifyPlan が通った後に呼ぶ。
+ * stage は消費した段階（"push" は公開の push の開始、"pr" は PR の段階で計画がまだ有効だったとき）。
+ */
+export function consumeLocked(v, stage, at) {
+  v.plan.status = PLAN_CONSUMED;
+  v.plan.consumedAt = at;
+  v.plan.consumedBy = stage;
+}
+
+/**
+ * push の開始を状態ロックの中で記録し、計画を使用済みにする（8.3）。verifyPlan・判定の後に呼ぶ。
+ * 承認した headSha（計画の照合項目）と現在の HEAD が一致するときだけ成功する。成功時は push に使う OID（承認した headSha）を返す。
+ * 開始の記録（started.push）は承認した OID と計画 ID を持つ。以後、この計画は push の再実行に使えない。
+ */
+export function consumeForPush(v, execution, planId) {
+  const approved = v.plan.items?.headSha ?? null;
+  if (!approved || v.g.head !== approved)
+    return failC("conflict", "head-changed", "計画の発行後に HEAD が変わったため、push していません。公開の計画をし直してください。");
+  const at = now();
+  consumeLocked(v, "push", at);
+  // 新しい公開の試行なので、前の試行の PR の結果は引き継がない（前の失敗が新しい計画の PR を止めないようにする）
+  if (v.w.results && typeof v.w.results === "object") delete v.w.results.pr;
+  v.w.started = { push: { at, oid: approved, execution, planId } };
+  v.w.updatedAt = at;
+  return { ok: true, head: approved };
+}
+
+/**
+ * 分岐元からの PR の計画を使用済みにする（8.3）。状態ロックの中で、計画 ID・分岐元・承認した headSha を確かめてから消費する。
+ * 分岐元は push を行わないため、計画は PR の作成の直前に消費する（作業の記録は持たない）。
+ */
+export function consumeBasePlan(cwd, { branch, planId, headSha, lockWaitMs } = {}) {
+  return update(cwd, (state) => {
+    const plan = validPlanOf(state, null, planId);
+    if (!plan || plan.branch !== branch) return failC("conflict", "plan-not-found", "この分岐元の有効な計画ではありません。brw pr --dry-run で計画をし直してください。");
+    if ((plan.items?.headSha ?? null) !== (headSha ?? null))
+      return failC("conflict", "head-changed", "計画の発行後に分岐元の commit が変わったため、PR を作っていません。計画をし直してください。");
+    plan.status = PLAN_CONSUMED;
+    plan.consumedAt = now();
+    plan.consumedBy = "pr";
+    return { ok: true, plan };
+  }, { lockWaitMs });
 }
 
 // ---- push の実行と照合（4.4） ----
@@ -1047,8 +1125,13 @@ function pushLocked(cwd, file, workId, { planId, repository, confirmed, lockWait
   // (1)(2) 副作用の前の確認（読み取りのみ）
   const loaded = load(file);
   if (loaded.error) return fail("conflict", loaded.error);
-  const v = verifyPlan(cwd, loaded.state, workId, planId);
+  // 承認待ちで止まった後の続き（push は済み、計画は使用済み）: push を飛ばし、PR の段階へ進めるための結果を返す（8.3）
+  const v = verifyPlan(cwd, loaded.state, workId, planId, { continuing: "push" });
   if (!v.ok) return v;
+  if (v.plan.status === PLAN_CONSUMED) {
+    const st = v.w.started.push;
+    return { ok: true, outcome: "success", execution: st.execution, oid: st.oid, recorded: true, continued: true };
+  }
   const pre = pushPreflight(cwd, v.g, v.w, repository);
   if (!pre.ok) return pre;
   const d = decidePush(cwd, v.w, v.g, pre.remote, confirmed);
@@ -1057,7 +1140,16 @@ function pushLocked(cwd, file, workId, { planId, repository, confirmed, lockWait
   const { head, branch } = v.g;
   const before = remoteOidOf(cwd, pre.remote, branch);
   // 既に同じ OID が遠隔にあれば push は要らない（禁止の作業でも、PR 側の処理は進めてよい）
-  if (!before.error && before.oid === head) return finishSuccess(cwd, workId, { execution: "already-published", oid: head, remote: pre.remote, lockWaitMs });
+  // 計画の消費と開始の記録は、状態ロックの中で行う（push はしないが、この計画は以後使えなくする）
+  if (!before.error && before.oid === head) {
+    const c = update(cwd, (state) => {
+      const v2 = verifyPlan(cwd, state, workId, planId);
+      if (!v2.ok) return v2;
+      return consumeForPush(v2, "already-published", planId);
+    }, { lockWaitMs });
+    if (!c.ok) return c;
+    return finishSuccess(cwd, workId, { execution: "already-published", oid: head, remote: pre.remote, lockWaitMs });
+  }
   if (d.kind === "prohibited") return finish(cwd, workId, { ...outcomeOf(d), lockWaitMs });
   if (d.kind === "needsApproval") return finish(cwd, workId, { ...outcomeOf(d), lockWaitMs });
   if (before.error) return finish(cwd, workId, { outcome: "failed", code: "remote-unreadable", lockWaitMs });
@@ -1080,10 +1172,10 @@ function pushLocked(cwd, file, workId, { planId, repository, confirmed, lockWait
     }
     if (d2.execution === "auto" && !plannedPush(v2.plan, v2.g, v2.w, pre2.remote))
       return failC("conflict", "plan-push-missing", "計画に push が含まれていないため、push していません。公開の計画をし直してください。");
-    const prior = v2.w.started && typeof v2.w.started === "object" ? v2.w.started : {};
-    v2.w.started = { ...prior, push: { at: now(), oid: v2.g.head, execution: d2.execution } };
-    v2.w.updatedAt = now();
-    return { ok: true, proceed: d2, remote: pre2.remote, head: v2.g.head };
+    // 計画を使用済みにし、承認した headSha を開始として記録する（この時点で計画は再利用できない）
+    const c = consumeForPush(v2, d2.execution, planId);
+    if (!c.ok) return c;
+    return { ok: true, proceed: d2, remote: pre2.remote, head: c.head };
   }, { lockWaitMs });
   if (!started.ok) return started;
   if (started.stop) return pushResult(started.stop.outcome, started.stop.code);

@@ -274,7 +274,9 @@ export const runPublishCliChecks = async (eq) => {
       // 次に実行はプレースホルダ（<タイトル>）を含むため brw check の 1 件、タイトルの指定は理由の行に書く（brw-core-slim 2.2）
       eq("enforcement/7.2 タイトルが無いときの次に実行は brw check の 1 件で、理由の行に --title を示す", [noTitle.err.split("\n")[1]?.endsWith(" check") === true, noTitle.err.split("\n")[2]?.includes("--title") === true], [true, true]);
       writeFileSync(join(r.dir, ".git", "brw-pr-body.md"), `${BODY_MARK}\n`);
-      const x = await publishCmd(r.dir, ["--work", id, "--plan", pid, "--title", "変更の要約", "--body-file", ".git/brw-pr-body.md"], gh);
+      // タイトルの指定の前に止まった後の再試行は、push で消費した計画を使えないため、計画をし直して行う（8.3）
+      const pid2 = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: ([0-9a-f]{16})/)?.[1];
+      const x = await publishCmd(r.dir, ["--work", id, "--plan", pid2, "--title", "変更の要約", "--body-file", ".git/brw-pr-body.md"], gh);
       eq("enforcement/7.2 保護対象の公開は PR の URL と GitHub 上で squash する案内を返す", [x.code, x.out.includes("https://github.com/acme/app/pull/7"), x.out.includes("squash")], [0, true, true]);
       eq("enforcement/7.2 PR は計画どおり 1 件だけ作成し、タイトルと本文は指定の値", [gh.fake.writeCount, gh.fake.applied[0]?.body], [1, { title: "変更の要約", body: `${BODY_MARK}\n`, head: "dev/foo", base: "main" }]);
       eq("enforcement/7.2 公開完了で作業を published にし、セッションの関連付けを解除する", [workOf(r.dir, id).status, workOf(r.dir, id).sessionId ?? null, publish.currentWork(r.dir).work], ["published", null, null]);
@@ -339,8 +341,10 @@ export const runPublishCliChecks = async (eq) => {
       const pid = await readyAndPlan(r.dir, id, gh);
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid, "--title", "変更"], github({ scenario: "permission" }));
       eq("enforcement/7.2 PR 作成の権限が無ければ失敗を返し、push の結果は残す（再試行は同じ計画で行う）", [x.code, workOf(r.dir, id).results?.push?.outcome, workOf(r.dir, id).status], [1, "success", "pushed"]);
-      const y = await publishCmd(r.dir, ["--work", id, "--plan", pid, "--title", "変更"], gh);
-      eq("enforcement/7.2 再試行では既存 PR を重複させず、同じ計画で完了する", [y.code, gh.fake.writeCount, workOf(r.dir, id).status], [0, 1, "published"]);
+      // PR の失敗の後は、同じ計画では再試行できない（8.3）。計画をし直して、既存の PR を重複させずに完了する
+      const pid2 = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: ([0-9a-f]{16})/)?.[1];
+      const y = await publishCmd(r.dir, ["--work", id, "--plan", pid2, "--title", "変更"], gh);
+      eq("enforcement/7.2 再試行では既存 PR を重複させず、計画をし直して完了する", [y.code, gh.fake.writeCount, workOf(r.dir, id).status], [0, 1, "published"]);
     });
 
     // ---- --confirmed は利用者の端末（TTY）からだけ有効。エージェント（非対話）の --confirmed は承認にならない（7.2 差し戻し対応） ----

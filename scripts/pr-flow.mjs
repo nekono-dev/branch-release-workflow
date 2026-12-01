@@ -211,7 +211,9 @@ export async function runPr(args, deps = {}) {
     const stale = publish.staleVersionOf(d.cwd, work.workId, planId);
     if (!stale.ok) return stop("plan", stale.error.message);
     if (stale.code) {
-      publish.expirePlan(d.cwd, work.workId, planId, stale.code);
+      // 失効の更新が失敗したときは、失効したとは扱わず止める（成功扱いにしない。計画は有効なまま残るため、何も実行しない）
+      const exp = publish.expirePlan(d.cwd, work.workId, planId, stale.code);
+      if (!exp.ok) return stop("plan", `計画の発行後に版（${stale.code}）が変わりましたが、計画を失効させられませんでした（${exp.error?.message ?? "原因不明"}）。何も実行していません。`, replan);
       d.io.err(renderMessage(`計画の発行後に版が変わったため、計画は失効しました（理由: ${stale.code}）。`, replan));
       return 1;
     }
@@ -243,7 +245,8 @@ export async function runPr(args, deps = {}) {
       return 1;
     }
     // (4) 作業の状態（HEAD・作業ツリー・作業の記録）の照合。通らなければ止める
-    const v = publish.checkPlan(d.cwd, work.workId, planId);
+    // 承認待ちで止まった後の続き（push 済み）も照合できる。push の再実行は publish.mjs の runPush が止める
+    const v = publish.checkPlan(d.cwd, work.workId, planId, { continuing: "push" });
     if (!v.ok) {
       d.io.err(renderMessage(`${v.error.message}（理由: ${v.error.code ?? v.error.kind}）`, replan));
       return 1;

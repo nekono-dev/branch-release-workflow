@@ -14,7 +14,7 @@ import { classifyBranch, loadConfig } from "./lib.mjs";
 import { classifyCommand } from "./operation-policy.mjs";
 import { evaluateAll } from "./operation-decision.mjs";
 import {
-  acquire, failC, fail, idError, load, now, pushPreflight, readWork, recordResult, remoteOidOf, restrictionsOf, safeUrl, SAFE_BRANCH, stateFileOf, update, verifyPlan,
+  acquire, consumeLocked, failC, fail, idError, load, now, PLAN_VALID, pushPreflight, readWork, recordResult, remoteOidOf, restrictionsOf, safeUrl, SAFE_BRANCH, stateFileOf, update, verifyPlan,
 } from "./publish.mjs";
 
 const CODE = /^[a-z][a-z0-9-]{0,39}$/;
@@ -253,7 +253,8 @@ async function prLocked(cwd, file, workId, o) {
   // (1) 副作用の前の確認（読み取りのみ）
   const loaded = load(file);
   if (loaded.error) return fail("conflict", loaded.error);
-  const v = verifyPlan(cwd, loaded.state, workId, planId);
+  // push で消費した計画の続き（PR の段階）は continuing で有効とみなす。消費済みでも、push が成功していれば続きを行える
+  const v = verifyPlan(cwd, loaded.state, workId, planId, { continuing: "pr" });
   if (!v.ok) return v;
   const pre = pushPreflight(cwd, v.g, v.w, repository);
   if (!pre.ok) return pre;
@@ -270,8 +271,10 @@ async function prLocked(cwd, file, workId, o) {
     if (remoteHead.error) return failC("conflict", "remote-unreadable", PR_MESSAGES["remote-unreadable-push"]);
     if (remoteHead.oid !== head) return failC("conflict", "remote-mismatch", PR_MESSAGES["remote-mismatch"]);
     const done = update(cwd, (state) => {
-      const v2 = verifyPlan(cwd, state, workId, planId);
+      const v2 = verifyPlan(cwd, state, workId, planId, { continuing: "pr" });
       if (!v2.ok) return v2;
+      // 計画がまだ有効なら（push を経ていない直接の呼び出し）、ここで使用済みにする
+      if (v2.plan.status === PLAN_VALID) consumeLocked(v2, "pr", now());
       completeWork(state, v2.w, workId);
       return { ok: true, work: v2.w };
     }, { lockWaitMs });
@@ -303,7 +306,7 @@ async function prLocked(cwd, file, workId, o) {
     }
     // (3) 状態ロック内で計画・制限・判定を取り直し、操作の開始を記録する（開始後は取り消せない）
     const started = update(cwd, (state) => {
-      const v2 = verifyPlan(cwd, state, workId, planId);
+      const v2 = verifyPlan(cwd, state, workId, planId, { continuing: "pr" });
       if (!v2.ok) return v2;
       const pre2 = pushPreflight(cwd, v2.g, v2.w, repository);
       if (!pre2.ok) return pre2;
@@ -316,8 +319,10 @@ async function prLocked(cwd, file, workId, o) {
       }
       if (d2.execution === "auto" && !plannedPr(v2.plan, base, branch, repository.id))
         return failC("conflict", "plan-pr-missing", PR_MESSAGES["plan-pr-missing"]);
+      // 計画がまだ有効なら使用済みにする（push で消費済みなら、その続きとして PR の開始だけを記録する）
+      if (v2.plan.status === PLAN_VALID) consumeLocked(v2, "pr", now());
       const prior = v2.w.started && typeof v2.w.started === "object" ? v2.w.started : {};
-      v2.w.started = { ...prior, pr: { at: now(), headOid: head, base, execution: d2.execution } };
+      v2.w.started = { ...prior, pr: { at: now(), headOid: head, base, execution: d2.execution, planId } };
       v2.w.updatedAt = now();
       return { ok: true, proceed: d2 };
     }, { lockWaitMs });

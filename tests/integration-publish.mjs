@@ -293,7 +293,9 @@ export const runIntegrationPublishChecks = async (eq) => {
     eq("integration/8.1 push 成功後に PR が 403 で失敗したら、終了コード 1 で途中結果（push 成功）を残す", [pubT1.status, pushesOf(retry), remoteRef(retry, "dev/foo") === headT, workOf(retry, idT).results?.push?.outcome, workOf(retry, idT).status], [1, 1, true, "success", "pushed"]);
     eq("integration/8.1 PR の作成は 1 回試みられ、適用されない（403）", [prPostsOf(retry), prAppliedOf(retry)], [1, 0]);
     const okGh = ghCfg({ scenario: "success", routes: { "POST /repos/acme/app/pulls": { status: 201, body: PR(headT) } } });
-    const pubT2 = publishWith(retry, ["--work", idT, "--plan", planT.planId, "--title", TITLE], { gh: okGh });
+    // PR の失敗の後は同じ計画で再試行できない（8.3）。計画をし直してから再試行する
+    const planT2 = brw(retry, ["pr", "--dry-run", "--work", idT], { gh: okGh });
+    const pubT2 = publishWith(retry, ["--work", idT, "--plan", planT2.stdout.match(/計画 ID: ([0-9a-f]{16})/)?.[1], "--title", TITLE], { gh: okGh });
     eq("integration/8.1 同じ作業 ID で再試行すると、push は繰り返さず PR を 1 件作る", [pubT2.status, pushesOf(retry), prPostsOf(retry), prAppliedOf(retry)], [0, 1, 2, 1]);
     eq("integration/8.1 再試行の結果は PR の URL と取り込み先を示す", [pubT2.stdout.includes("https://github.com/acme/app/pull/7"), workOf(retry, idT).status], [true, "published"]);
 
@@ -306,7 +308,9 @@ export const runIntegrationPublishChecks = async (eq) => {
     const pubL1 = publishWith(lostRepo, ["--work", idL, "--plan", planL.planId, "--title", TITLE], { gh: lost });
     eq("integration/8.1 応答喪失の PR は失敗として返り、作業は公開済みにならない", [pubL1.status, prPostsOf(lostRepo), workOf(lostRepo, idL).status], [1, 1, "pushed"]);
     const reuse = ghCfg({ scenario: "success", routes: { [LIST]: { status: 200, body: [PR(headL)] }, [FILTERED]: { status: 200, body: [PR(headL)] } } });
-    const pubL2 = publishWith(lostRepo, ["--work", idL, "--plan", planL.planId, "--title", TITLE], { gh: reuse });
+    // PR の失敗の後は同じ計画で再試行できない（8.3）。計画をし直し、既存の PR を再利用する
+    const planL2 = brw(lostRepo, ["pr", "--dry-run", "--work", idL], { gh: reuse });
+    const pubL2 = publishWith(lostRepo, ["--work", idL, "--plan", planL2.stdout.match(/計画 ID: ([0-9a-f]{16})/)?.[1], "--title", TITLE], { gh: reuse });
     eq("integration/8.1 再試行は既存の PR を再利用し、新しい PR を作らない（POST は 1 回のまま）", [pubL2.status, prPostsOf(lostRepo), pushesOf(lostRepo), pubL2.stdout.includes("既存の PR を再利用")], [0, 1, 1, true]);
 
     // 3g. push 成功後に遠隔 ref が別の OID へ進んだ状態での再試行（PR を作らない）

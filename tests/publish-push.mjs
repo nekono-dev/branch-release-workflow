@@ -2,7 +2,7 @@
 // 遠隔は bare remote を使う。push 先の URL は GitHub の形（git@github.com:acme/app.git）のままにし、
 // GIT_SSH_COMMAND の試験用スクリプトが第 2 引数のコマンドの対象パスを bare remote へ差し替えて実行する。
 // これで「push 先が宣言のリポジトリか」の確認を通したまま、ネットワークに出ずに実際の push と ls-remote を確かめられる。
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -75,6 +75,25 @@ const remoteRef = (remote, ref) => {
 };
 
 const stateText = (d) => readFileSync(publish.stateFileOf(d), "utf8");
+
+/** 準備・計画まで済ませて作業 ID と計画 ID を返す（非同期の試験で使う。後始末は呼び出し側）。 */
+const plannedWork = (dir) => {
+  const id = publish.startWork(dir, { sessionId: "s1" }).work.workId;
+  const ready = markReady(dir, id);
+  if (!ready.ok) throw new Error(`準備に失敗: ${ready.error?.code}`);
+  const x = publish.issuePlan(dir, id, { repository: REPO, existing: PULL() });
+  if (!x.ok) throw new Error(`計画に失敗: ${x.error?.code}`);
+  return { id, planId: x.plan.planId };
+};
+
+/** 別プロセスで runPush を 1 回呼ぶ（同時実行の再現）。結果の JSON を返す。 */
+const runChild = (dir, id, planId) => new Promise((resolve) => {
+  const code = `import * as publish from ${JSON.stringify(PUBLISH_URL)};\nconst r = publish.runPush(${JSON.stringify(dir)}, ${JSON.stringify(id)}, { planId: ${JSON.stringify(planId)}, repository: ${JSON.stringify(REPO)} });\nconsole.log(JSON.stringify({ ok: r.ok, outcome: r.outcome ?? null, code: r.error?.code ?? null }));`;
+  const c = spawn(process.execPath, ["--input-type=module", "-e", code], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  c.stdout.on("data", (b) => { out += b; });
+  c.on("close", () => { try { resolve(JSON.parse(out.trim())); } catch { resolve(null); } });
+});
 
 export const runPublishPushChecks = async (eq) => {
   // 試験用 ssh を環境変数に設定する（終了時に元へ戻す）
@@ -224,6 +243,57 @@ export const runPublishPushChecks = async (eq) => {
       const done = runPush(dir, id, { planId, repository: REPO });
       eq("enforcement/4.4 実行後は公開のロックを残さない", [done.ok, existsSync(`${publish.stateFileOf(dir)}.run.lock`)], [true, false]);
     });
+    // ---- 8.3: 承認の消費（状態ロック内）と、失敗後の再利用の禁止 ----
+    {
+      const r = setup({ recorded: "dev/parent" });
+      try {
+        const { id, planId } = plannedWork(r.dir);
+        const head = gitOut(r.dir, "rev-parse", "HEAD");
+        const [a, b] = await Promise.all([runChild(r.dir, id, planId), runChild(r.dir, id, planId)]);
+        const oks = [a?.ok === true, b?.ok === true].sort();
+        eq("enforcement/8.3 同時の 2 つの --confirmed のうち、push が実行されるのは 1 つだけ", oks, [false, true]);
+        eq("enforcement/8.3 もう片方は plan-not-found で止まる", [a?.code, b?.code].filter((c) => c !== null), ["plan-not-found"]);
+        eq("enforcement/8.3 同時実行でも遠隔の ref は承認した OID の 1 回の push だけになる", remoteRef(r.remote, "refs/heads/dev/foo"), head);
+        eq("enforcement/8.3 承認に使った計画は consumed になる", publish.readWork(r.dir, id).work.started?.push?.planId, planId);
+      } finally {
+        r.cleanup();
+      }
+    }
+    withPlanned({ recorded: "dev/parent" }, ({ dir, id, remote, planId }) => {
+      const first = runPush(dir, id, { planId, repository: REPO });
+      const second = runPush(dir, id, { planId, repository: REPO });
+      eq("enforcement/8.3 同じ計画の 2 回目の push は plan-not-found で止まる（1 回目は成功）", [first.ok, second.ok, second.error?.code], [true, false, "plan-not-found"]);
+    });
+    withPlanned({ recorded: "dev/parent" }, ({ dir, id, remote, planId }) => {
+      writeFileSync(join(remote, "hooks", "pre-receive"), "#!/bin/sh\necho 'policy: denied' >&2\nexit 1\n", { mode: 0o755 });
+      const failed = runPush(dir, id, { planId, repository: REPO });
+      rmSync(join(remote, "hooks", "pre-receive"), { force: true });
+      const retry = runPush(dir, id, { planId, repository: REPO });
+      eq("enforcement/8.3 push が失敗した後に、同じ計画で再実行すると plan-not-found で止まる", [failed.error?.code, retry.error?.code], ["remote-rejected", "plan-not-found"]);
+      eq("enforcement/8.3 失敗後の再実行でも遠隔の ref を作らない", remoteRef(remote, "refs/heads/dev/foo"), null);
+    });
+    withPlanned({ recorded: "dev/parent" }, ({ dir, id, remote, planId }) => {
+      // push の途中（pre-push）で HEAD を進める。承認した OID（計画の headSha）だけが遠隔に入ることを確かめる
+      const head = gitOut(dir, "rev-parse", "HEAD");
+      writeFileSync(join(dir, ".git", "hooks", "pre-push"), "#!/bin/sh\ngit commit -q --allow-empty -m 'push 中の commit'\nexit 0\n", { mode: 0o755 });
+      const x = runPush(dir, id, { planId, repository: REPO });
+      rmSync(join(dir, ".git", "hooks", "pre-push"), { force: true });
+      eq("enforcement/8.3 push の途中で HEAD が進んでも、遠隔には承認した SHA だけが入る", [x.ok, remoteRef(remote, "refs/heads/dev/foo") === head, gitOut(dir, "rev-parse", "HEAD") !== head], [true, true, true]);
+      eq("enforcement/8.3 開始の記録は承認した headSha を持つ", publish.readWork(dir, id).work.started?.push?.oid, head);
+    });
+    {
+      const r = setup({ recorded: "dev/parent" });
+      try {
+        const head = gitOut(r.dir, "rev-parse", "HEAD");
+        const stored = publish.issueBasePlan(r.dir, { branch: "dev/foo", headSha: head, pushUrl: GH_SSH, pushBranch: "dev/foo", repoId: REPO.id, base: "main", targetClass: "protected", title: "題名", body: "本文" });
+        const planId = stored.plan.planId;
+        eq("enforcement/8.3 分岐元の計画の HEAD が変わっていれば、消費せず止める", publish.consumeBasePlan(r.dir, { branch: "dev/foo", planId, headSha: "0".repeat(40) }).error?.code, "head-changed");
+        eq("enforcement/8.3 分岐元の計画は、承認の 1 回目で消費される", publish.consumeBasePlan(r.dir, { branch: "dev/foo", planId, headSha: head }).ok, true);
+        eq("enforcement/8.3 分岐元の消費済みの計画の 2 回目は plan-not-found", publish.consumeBasePlan(r.dir, { branch: "dev/foo", planId, headSha: head }).error?.code, "plan-not-found");
+      } finally {
+        r.cleanup();
+      }
+    }
   } finally {
     for (const [k, v] of [["GIT_SSH_COMMAND", saved.cmd], ["GIT_SSH_VARIANT", saved.variant], ["BRW_TEST_BARE", saved.bare], ["BRW_TEST_FAIL_LS", saved.fail]]) {
       if (v === undefined) delete process.env[k];
