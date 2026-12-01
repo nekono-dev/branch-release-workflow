@@ -38,7 +38,7 @@ BRW（branch-release-workflow）の判定・案内・コマンドを、守る振
 
 ### Allowed Dependencies
 - `decide.mjs` → `operation-policy.mjs`・`operation-decision.mjs`・`branch-gate.mjs`（`gatherFacts`・`planGate`）・`remote-url.mjs`・`placement.mjs`・`lib.mjs`・`publish.mjs`（計画の保存と照合のための状態ファイル）。
-- `guidance.mjs` → `brw-cmd.mjs`（BRW の実行形）のみ。判定器に依存しない（葉のモジュール）。
+- `guidance.mjs` → `brw-cmd.mjs`（BRW の実行形）と `lib.mjs`（`sanitize`・`redactSecrets`）の 2 件のみ。判定器・ホストの入口に依存しない。
 - `agent-hooks.mjs`・`brw.mjs`（`guard`）→ `decide.mjs`・`guidance.mjs`。
 - `pr`・`finish`・`create`・`resume` → `publish*.mjs`・`cleanup.mjs`・`carry.mjs`・`tidy.mjs`・`resume-record.mjs`・`brw-fresh.mjs`。
 - 依存の向き: `operation-policy` → `operation-decision` → `decide` → （`agent-hooks`・`brw.mjs guard`）。逆向きの依存を作らない。
@@ -252,7 +252,8 @@ Decision {
 
 - 2 行目のコマンドは、そのまま実行できる形でなければならない（`<名前>` などのプレースホルダを含まない）。名前が取り出せないときは、コマンドを `brw check` にする（要件 3.4）。
 - 選択肢を 2 件以上並べない（要件 3.5）。代替が複数あるときも 1 件を選ぶ。
-- 英語の文を含めない（コマンド名・パス・ブランチ名は例外）。
+- 英語の文を含めない（コマンド名・パス・ブランチ名は例外。見出しと判定の記号は識別子として英語のままでよい）。
+- `command` が無い・実行できない形（プレースホルダ・改行）のときは、例外にせず `brw check` の 1 件にする。結論・補足・コマンドは、既存の `sanitize`・`redactSecrets`（`lib.mjs`）を通し、資格情報の伏せ字と長さの上限を保つ（依存は `brw-cmd.mjs`（BRW の実行形）と `lib.mjs` の 2 件。移行元の `guidance()` の保護を落とさない）。
 - フック経路の文字数の上限（reason の連結の切り詰め）に収まるよう、本文は 1 行ずつ短く保つ。
 
 **Contracts**: Service [x]
