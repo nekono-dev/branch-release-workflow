@@ -37,6 +37,9 @@ const PR_MESSAGES = {
   "plan-pr-missing": "計画に PR の作成が含まれていないため、作成していません。公開の計画をし直してください。",
   "pr-title-required": "PR のタイトルを指定してください（作成前に利用者へ求めてください）。",
   "remote-unreadable-push": "遠隔の状態を読めないため、公開を完了にしません。通信を確認して再実行してください。",
+  "remote-mismatch-after": "PR は作成・再利用しましたが、その後の確認で遠隔の対象ブランチが承認した commit と一致しませんでした。PR は取り消していません。PR の番号と URL を GitHub で確認してください（完了とは記録していません）。",
+  "remote-unconfirmed-before": "遠隔の対象ブランチの head を確認できなかったため、PR を作りません。通信を確認して再実行してください。",
+  "remote-unconfirmed-after": "PR は作成・再利用しましたが、その後に遠隔の対象ブランチの head を確認できませんでした（一致したかは未確認）。PR の番号と URL を GitHub で確認してください（完了とは記録していません）。",
 };
 
 const NOTICE_PUSH = "開発ブランチへの取り込みは push で完了しています。PR は作成しません。";
@@ -148,6 +151,9 @@ export async function existingPr(session, target, { branch, base, head }) {
   return { state: "reuse", pull: found.pull };
 }
 
+/** 遠隔 head の不一致の結果（遠隔の値 remoteHead を添える。ref が無いときは null）。 */
+const mismatchAt = (oid) => ({ ...failC("conflict", "remote-mismatch", PR_MESSAGES["remote-mismatch"]), remoteHead: oid });
+
 /** 失敗の結果（kind・判別の code・利用者への文言）を作る。 */
 const failure = (kind, code, extra = {}) => ({ ok: false, kind, code, message: msgOf(code), ...extra });
 /** 入力の誤りの結果。 */
@@ -169,7 +175,7 @@ const invalid = (code, message) => ({ ok: false, kind: "invalidInput", code, mes
  *   または beforeCreate が返した "prohibited"・"needsApproval" など。作成後の食い違いは createdUrl と differences を添える。
  */
 export async function createOrReusePr(session, target, input = {}) {
-  const { branch, base, headOid, title, body, beforeCreate } = input;
+  const { branch, base, headOid, title, body, beforeCreate, beforeWrite } = input;
   if (!session || typeof session.confirmTarget !== "function" || typeof session.request !== "function" || typeof session.findOpenPull !== "function" || typeof session.createPull !== "function")
     return invalid("session-invalid", "GitHub のクライアントを指定してください。");
   if (body !== undefined && (typeof body !== "string" || body.length > BODY_MAX)) return invalid("body-invalid", "PR の本文は文字列（64 KiB 以内）で指定してください。");
@@ -183,7 +189,14 @@ export async function createOrReusePr(session, target, input = {}) {
   // (b) 既存 PR の探索: 同じ head・base が 1 件なら再利用して完了（書き込みは無い）
   const ex = await existingPr(session, t, { branch, base, head: headOid });
   if (ex.state === "blocked") return failure("failed", ex.code);
-  if (ex.state === "reuse") return { ok: true, reused: true, created: false, reconciled: false, pull: ex.pull };
+  if (ex.state === "reuse") {
+    // 再利用の直前の確認（遠隔の head）。ずれていれば再利用の結果も返さず止める
+    if (beforeWrite) {
+      const stop = await beforeWrite();
+      if (stop) return stop;
+    }
+    return { ok: true, reused: true, created: false, reconciled: false, pull: ex.pull };
+  }
 
   // (c) 作成の直前の確認（呼び出し側の判定・記録）。止めるなら作成せず、その結果を返す
   if (beforeCreate) {
@@ -191,6 +204,11 @@ export async function createOrReusePr(session, target, input = {}) {
     if (stop) return stop;
   }
   if (title === undefined) return invalid("pr-title-required", PR_MESSAGES["pr-title-required"]);
+  // 作成の直前の確認（遠隔の head）。ずれていれば作成せず止める
+  if (beforeWrite) {
+    const stop = await beforeWrite();
+    if (stop) return stop;
+  }
 
   // (d) 作成（書き込みは createPull だけ）。本文は指定があるときだけ送る
   const made = await session.createPull(t, {
@@ -269,7 +287,7 @@ async function prLocked(cwd, file, workId, o) {
   // 開発間: push の完了で公開を終える。GitHub へは通信しない
   if (publication === "push") {
     if (remoteHead.error) return failC("conflict", "remote-unreadable", PR_MESSAGES["remote-unreadable-push"]);
-    if (remoteHead.oid !== head) return failC("conflict", "remote-mismatch", PR_MESSAGES["remote-mismatch"]);
+    if (remoteHead.oid !== head) return mismatchAt(remoteHead.oid);
     const done = update(cwd, (state) => {
       const v2 = verifyPlan(cwd, state, workId, planId, { continuing: "pr" });
       if (!v2.ok) return v2;
@@ -288,7 +306,7 @@ async function prLocked(cwd, file, workId, o) {
   if (loadedCfg.error || !loadedCfg.config) return failC("conflict", "declaration-invalid", loadedCfg.error ?? "宣言ファイルがありません。規則を確認できないため PR を扱いません。");
   if (classifyBranch(loadedCfg.config, base) !== kind) return failC("conflict", "integration-changed", "取り込み先の分類が準備時と一致しません。公開の準備をし直してください。");
   if (remoteHead.error) return finishPr(cwd, workId, { outcome: "failed", code: "remote-unreadable", lockWaitMs });
-  if (remoteHead.oid !== head) return failC("conflict", "remote-mismatch", PR_MESSAGES["remote-mismatch"]);
+  if (remoteHead.oid !== head) return mismatchAt(remoteHead.oid);
   const baseRemote = remoteOidOf(cwd, remote, base);
   if (baseRemote.error) return finishPr(cwd, workId, { outcome: "failed", code: "remote-unreadable", lockWaitMs });
   if (baseRemote.oid === null) return failC("conflict", "integration-missing", PR_MESSAGES["integration-missing"]);
@@ -332,7 +350,18 @@ async function prLocked(cwd, file, workId, o) {
     return null;
   };
 
-  const made = await createOrReusePr(session, repository, { branch, base, headOid: head, title: titleText, body, beforeCreate: gate });
+  // 遠隔の head が承認した headSha のままかを読む（読み取りのみ）。作成・再利用の直前と直後に使う
+  const remoteStillHead = () => remoteOidOf(cwd, remote, branch);
+  // 作成・再利用の直前の確認（8.4・3a）。ずれていれば PR を作らず止める（計画は消費済みのまま）
+  const beforeWrite = () => {
+    const r = remoteStillHead();
+    // 読めないときは不一致と区別する（確認できなかったため作らない）
+    if (r.error) return { ok: false, kind: "failed", code: "remote-unconfirmed-before" };
+    if (r.oid !== head) return { ok: false, kind: "failed", code: "remote-mismatch", remoteHead: r.oid };
+    return null;
+  };
+
+  const made = await createOrReusePr(session, repository, { branch, base, headOid: head, title: titleText, body, beforeCreate: gate, beforeWrite });
   if (!made.ok) {
     if (made.kind === "raw") return { ok: false, error: made.error };
     if (made.kind === "recorded") return outcomeReturn(cwd, workId, made.outcome, made.code);
@@ -341,7 +370,20 @@ async function prLocked(cwd, file, workId, o) {
       outcome: made.kind,
       code: made.code,
       lockWaitMs,
-      extra: "differences" in made ? { createdUrl: made.createdUrl, differences: made.differences } : undefined,
+      extra: "differences" in made ? { createdUrl: made.createdUrl, differences: made.differences } : "remoteHead" in made ? { remoteHead: made.remoteHead } : undefined,
+    });
+  }
+  // 作成・再利用の直後の確認（8.4・3b）。ずれていれば PR の番号・URL と事実を報告し、完了とは記録しない（PR は取り消さない）
+  const after = remoteStillHead();
+  if (after.error || after.oid !== head) {
+    return finishPr(cwd, workId, {
+      outcome: "failed",
+      code: after.error ? "remote-unconfirmed-after" : "remote-mismatch-after",
+      lockWaitMs,
+      extra: {
+        pr: { number: made.pull.number, url: made.pull.url, created: made.created, reused: made.reused, reconciled: made.reconciled },
+        remoteHead: after.error ? null : after.oid,
+      },
     });
   }
   const code = made.reused ? "reused" : made.reconciled ? "reconciled" : null;

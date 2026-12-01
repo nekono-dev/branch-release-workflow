@@ -103,6 +103,17 @@ const github = ({ scenario: sc = "success", routes = {}, mutate } = {}) => {
   return { session, fake };
 };
 
+/**
+ * 遠隔の対象ブランチを、準備時の commit（head）の子へ fast-forward で動かす（試験用）。
+ * ローカルの HEAD は変えない（HEAD の変化による headSha の不一致で止めて、遠隔の確認を試せないため）。
+ */
+const moveRemote = (dir, head) => {
+  const tree = gitOut(dir, "rev-parse", `${head}^{tree}`);
+  const next = gitOut(dir, "commit-tree", tree, "-p", head, "-m", "遠隔の移動（試験）");
+  gitOut(dir, "push", "-q", "origin", `${next}:refs/heads/dev/foo`);
+  return next;
+};
+
 const stateText = (d) => readFileSync(publish.stateFileOf(d), "utf8");
 const workOf = (d, id) => publish.readWork(d, id).work;
 
@@ -268,6 +279,70 @@ export const runPublishPrChecks = async (eq) => {
       const gh = github();
       const x = await runPublishPr(dir, id, { planId, repository: REPO, session: gh.session, title: "変更" });
       eq("enforcement/4.5 遠隔が準備時の OID でなければ remote-mismatch で止め、PR を作らない", [x.ok, x.error?.code, gh.fake.writeCount], [false, "remote-mismatch", 0]);
+    });
+
+    // ---- 直前の確認（8.4・3a）: GitHub の読み取りの途中で遠隔の head が動いたら、PR を作らず止める ----
+    await scenario({}, async ({ dir, id, head, planId }) => {
+      const gh = github({ routes: { [POST]: { status: 201, body: PR(head) } } });
+      let moved = false;
+      const session = { ...gh.session, request: async (...a) => {
+        if (!moved) { moved = true; moveRemote(dir, head); }
+        return gh.session.request(...a);
+      } };
+      const x = await runPublishPr(dir, id, { planId, repository: REPO, session, title: "変更" });
+      eq("brw-core-slim 8.4 PR の作成の直前に遠隔の head が承認した headSha と違えば、PR を作らず remote-mismatch で止める", [x.ok, x.error?.code, gh.fake.writeCount], [false, "remote-mismatch", 0]);
+    });
+
+    // ---- 直後の確認（8.4・3b）: PR の作成の後に遠隔の head が違えば、PR の番号・URL と不一致の事実を報告する ----
+    await scenario({}, async ({ dir, id, head, planId }) => {
+      const gh = github({ routes: { [POST]: { status: 201, body: PR(head) } }, mutate: () => { moveRemote(dir, head); } });
+      const x = await runPublishPr(dir, id, { planId, repository: REPO, session: gh.session, title: "変更" });
+      eq("brw-core-slim 8.4 作成の直後に遠隔の head が違えば remote-mismatch-after で止め、PR の番号と URL を報告する", [x.ok, x.error?.code, x.pr?.number, x.pr?.url, x.pr?.created, gh.fake.writeCount], [false, "remote-mismatch-after", 7, "https://github.com/acme/app/pull/7", true, 1]);
+      eq("brw-core-slim 8.4 直後の不一致は完了として記録せず、作業を公開済みにしない", [workOf(dir, id).results.pr?.outcome, workOf(dir, id).status], ["failed", "pushed"]);
+    });
+
+    // ---- 再利用の直前の確認（8.4・3a）: 既存 PR の再利用の前に遠隔の head が動いたら、再利用の結果を返さず止める ----
+    await scenario({}, async ({ dir, id, head, planId }) => {
+      const gh = github({ routes: { [LIST]: { status: 200, body: [PR(head)] }, [FILTERED]: { status: 200, body: [PR(head)] } } });
+      let moved = null;
+      const session = { ...gh.session, request: async (...a) => {
+        if (moved === null) moved = moveRemote(dir, head);
+        return gh.session.request(...a);
+      } };
+      const x = await runPublishPr(dir, id, { planId, repository: REPO, session, title: "変更" });
+      eq("brw-core-slim 8.4 既存 PR の再利用の直前に遠隔の head が違えば、再利用の結果を返さず remote-mismatch で止め、遠隔の値を示す", [x.ok, x.error?.code, x.remoteHead === moved, x.pr ?? null, gh.fake.writeCount], [false, "remote-mismatch", true, null, 0]);
+    });
+
+    // ---- 直前の読み取り失敗（8.4・3a）: 遠隔を読めないときは、不一致と区別して、確認できなかったため作らない ----
+    await scenario({}, async ({ dir, id, planId }) => {
+      const gh = github();
+      let broken = false;
+      const session = { ...gh.session, request: async (...a) => {
+        // 既存 PR の一覧を読んだ直後（作成・再利用の直前の確認より前）に、遠隔（ssh の先）を読めなくする。作成先の判定は URL を読むため影響しない
+        if (!broken && String(a[2]).includes("/pulls?")) { broken = true; process.env.BRW_TEST_BARE = join(tmpdir(), `brw-nowhere-${process.pid}.git`); }
+        return gh.session.request(...a);
+      } };
+      const x = await runPublishPr(dir, id, { planId, repository: REPO, session, title: "変更" });
+      eq("brw-core-slim 8.4 直前に遠隔を読めなければ remote-unconfirmed-before で止め、PR を作らない（不一致とは区別する）", [x.ok, x.error?.code, gh.fake.writeCount], [false, "remote-unconfirmed-before", 0]);
+    });
+
+    // ---- 直後の読み取り失敗（8.4・3b）: 作成後に遠隔を読めなければ、PR の番号・URL と確認できなかった事実を報告する ----
+    await scenario({}, async ({ dir, id, head, planId }) => {
+      const gh = github({
+        routes: { [POST]: { status: 201, body: PR(head) } },
+        mutate: () => { gitOut(dir, "remote", "set-url", "origin", join(tmpdir(), `brw-nowhere-${process.pid}.git`)); },
+      });
+      const x = await runPublishPr(dir, id, { planId, repository: REPO, session: gh.session, title: "変更" });
+      eq("brw-core-slim 8.4 作成の直後に遠隔を読めなければ remote-unconfirmed-after とし、PR の番号・URL を報告する（不一致とは区別する）", [x.ok, x.error?.code, x.pr?.number, x.pr?.url, x.remoteHead, gh.fake.writeCount], [false, "remote-unconfirmed-after", 7, "https://github.com/acme/app/pull/7", null, 1]);
+      eq("brw-core-slim 8.4 確認できなかった場合も完了として記録せず、作業を公開済みにしない", [workOf(dir, id).results.pr?.outcome, workOf(dir, id).status], ["failed", "pushed"]);
+    });
+
+    // ---- 成功後の再実行（8.4）: 同じ計画・引数で再実行しても PR を増やさず、結果は失敗にならない ----
+    await scenario({}, async ({ dir, id, head, planId }) => {
+      const gh = github({ routes: { [POST]: { status: 201, body: PR(head) } } });
+      const first = await runPublishPr(dir, id, { planId, repository: REPO, session: gh.session, title: "変更" });
+      const again = await runPublishPr(dir, id, { planId, repository: REPO, session: gh.session, title: "変更" });
+      eq("brw-core-slim 8.4 成功後に同じ引数で再実行しても PR を作らない（書き込みは 1 件のまま）", [first.ok, again.ok, gh.fake.writeCount, workOf(dir, id).status], [true, false, 1, "published"]);
     });
 
     // ---- noPush の作業を手動で push 済みの場合: gh pr create は push を伴いうるため自動では承認されず、通常確認待ちで止める（書き込まない） ----

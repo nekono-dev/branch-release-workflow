@@ -147,6 +147,22 @@ export const runPrEntryChecks = async (eq) => {
       t.cleanup();
     }
 
+    // ---- 公開済みの作業への --confirmed の再実行（--work なし）は、計画の選択で止まらず、PR を増やさず既存の PR の URL を報告する（8.4） ----
+    {
+      const t = setup({ config: { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop", afterPublish: { cleanup: false } } });
+      const id = await startAndReady(t);
+      await run(t, ["--dry-run", "--title", "変更の要約"]);
+      const pub = await run(t, ["--confirmed", "--title", "変更の要約"], { tty: true });
+      const url = publish.readWork(t.wt, id).work.results?.pr?.url ?? null;
+      const writesBefore = t.fake.writeCount;
+      const remoteBefore = gitOut(t.dir, "ls-remote", "origin");
+      const again = await run(t, ["--confirmed", "--title", "変更の要約"], { tty: true });
+      eq("brw-core-slim 8.4 試験の前提: 端末での --confirmed で公開し、PR の URL を記録する", [pub.code, writesBefore, typeof url], [0, 1, "string"]);
+      eq("brw-core-slim 8.4 公開済みの作業への同じ --confirmed の再実行は、終了コード 0 で既存の PR の URL を報告する", [again.code, `${again.out}${again.err}`.includes(url)], [0, true]);
+      eq("brw-core-slim 8.4 再実行で PR・push を増やさず（書き込みは増えず、遠隔の ref も変わらない）", [t.fake.writeCount, gitOut(t.dir, "ls-remote", "origin") === remoteBefore], [writesBefore, true]);
+      t.cleanup();
+    }
+
     // ---- 非端末の --confirmed は、分岐元の経路でも PR を作らず、何も変えない ----
     {
       const p = setupBase();

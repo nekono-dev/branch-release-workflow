@@ -395,7 +395,14 @@ async function cmdPublish(args, d) {
       d.io.err(render({ line: "新規の PR を作るにはタイトルが必要です。", command: null, reason: `利用者にタイトル（と必要なら本文）を尋ね、--title を付けて ${BRW_RUN} pr --work ${id} を再実行してください。` }));
       return 1;
     }
-    return stopped(d.io, id, x.error?.message ?? "公開できませんでした。", pushNote ? `${pushNote} ` : "");
+    // 作成・再利用した PR があれば（作成後の確認の不一致など）、その番号と URL を先に示す
+    const prNote = x.pr?.url ? `PR を${x.pr.created ? "作成しました" : "再利用しました"}（#${x.pr.number}）: ${x.pr.url}\n` : "";
+    // 遠隔 head の確認（U1 3a・3b）: 不一致は遠隔の値を示し、読めなかったときは確認できなかったと示す
+    const code = x.error?.code;
+    const headNote = code === "remote-mismatch" || code === "remote-mismatch-after"
+      ? `遠隔の head: ${x.remoteHead ?? "（対象ブランチが遠隔にありません）"}\n`
+      : code === "remote-unconfirmed-before" || code === "remote-unconfirmed-after" ? "遠隔の head: 確認できませんでした\n" : "";
+    return stopped(d.io, id, x.error?.message ?? "公開できませんでした。", `${pushNote ? `${pushNote} ` : ""}${prNote}${headNote}`);
   }
   if (x.outcome === "needsApproval") {
     d.io.err(renderApproval({ line: "PR 作成には通常の承認が必要です。承認はエージェントが代行できません。", reason: "利用者が自分の端末で実行します（エージェントは --confirmed を付けない）。", command: confirmLine(o) }));

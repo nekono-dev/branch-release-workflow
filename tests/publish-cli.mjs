@@ -107,6 +107,16 @@ const work = (dir, args, gh) => call(cli.runWork, dir, args, gh);
 // 公開の計画は brw pr --dry-run と同じ処理（runPlan）で作る
 const plan = (dir, args, gh) => call(cli.runPlan, dir, args, gh);
 const publishCmd = (dir, args, gh, extra) => call(cli.runPublish, dir, args, gh, extra);
+/**
+ * 遠隔の対象ブランチを、準備時の commit（head）の子へ fast-forward で動かす（試験用。ローカルの HEAD は変えない）。
+ * 動かした後の遠隔の OID を返す。
+ */
+const moveRemote = (dir, head) => {
+  const tree = gitOut(dir, "rev-parse", `${head}^{tree}`);
+  const next = gitOut(dir, "commit-tree", tree, "-p", head, "-m", "遠隔の移動（試験）");
+  gitOut(dir, "push", "-q", "origin", `${next}:refs/heads/dev/foo`);
+  return next;
+};
 /** 利用者が自分の端末で実行した相当（TTY）。 */
 const TTY = { tty: true };
 
@@ -430,6 +440,30 @@ export const runPublishCliChecks = async (eq) => {
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid, "--title", "変更"], gh);
       eq("enforcement/7.2 中断中の作業は公開せず、書き込みもしない", [x.code, gh.fake.writeCount, workOf(r.dir, id).status], [1, 0, "ready"]);
     });
+    // ---- 遠隔 head の確認の表示（U1 3a・3b・8.4）: 不一致は遠隔の値を示し、読めないときは確認できなかったと示す ----
+    await withRepo({}, async (r) => {
+      const id = startId(r.dir);
+      const gh = github({ routes: { [POST]: { status: 201, body: PR(gitOut(r.dir, "rev-parse", "HEAD")) } } });
+      const pid = await readyAndPlan(r.dir, id, gh);
+      let moved = null;
+      const hooked = { fake: gh.fake, session: { ...gh.session, request: async (...a) => {
+        if (moved === null) moved = moveRemote(r.dir, gitOut(r.dir, "rev-parse", "HEAD"));
+        return gh.session.request(...a);
+      } } };
+      const x = await publishCmd(r.dir, ["--work", id, "--plan", pid, "--title", "変更"], hooked);
+      eq("brw-core-slim 8.4 直前に遠隔の head が違えば、CLI は遠隔の値を示し、PR を作らない（U1 3a）", [x.code, x.err.includes(`遠隔の head: ${moved}`), gh.fake.writeCount], [1, true, 0]);
+    });
+    await withRepo({}, async (r) => {
+      const id = startId(r.dir);
+      const gh = github({
+        routes: { [POST]: { status: 201, body: PR(gitOut(r.dir, "rev-parse", "HEAD")) } },
+        mutate: () => { gitOut(r.dir, "remote", "set-url", "origin", join(tmpdir(), `brw-nowhere-${process.pid}.git`)); },
+      });
+      const pid = await readyAndPlan(r.dir, id, gh);
+      const x = await publishCmd(r.dir, ["--work", id, "--plan", pid, "--title", "変更"], gh);
+      eq("brw-core-slim 8.4 直後に遠隔を読めなければ、CLI は PR の番号・URL と「確認できませんでした」を示す（U1 3b）", [x.code, x.err.includes("PR を作成しました（#7）: https://github.com/acme/app/pull/7"), x.err.includes("遠隔の head: 確認できませんでした"), gh.fake.writeCount], [1, true, true, 1]);
+    });
+
     // ---- 非対話の brw pr --confirmed（本番の既定の TTY 判定を通す spawn）。実在の作業 ID と計画 ID を使う（7.2 申し送り a） ----
     await withRepo({ config: { ...CONFIG, autoApprove: { push: false } } }, async (r) => {
       const id = startId(r.dir);

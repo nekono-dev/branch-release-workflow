@@ -152,7 +152,9 @@ export async function runPr(args, deps = {}) {
   }
 
   // 計画の作成・承認（--dry-run・--confirmed）で作業 ID を指定していないときは、自動で選ばず止める（brw-core-slim 8.2）
-  if ((o["--dry-run"] === true || o["--confirmed"] === true) && o["--work"] === undefined) {
+  // 公開済みの作業（この worktree のブランチの成功記録）への --confirmed の再実行は、計画を作らないので選択を行わず、下の finishUp へ進む（PR を増やさない）
+  const rerunPublished = o["--confirmed"] === true && work?.status === "published";
+  if ((o["--dry-run"] === true || o["--confirmed"] === true) && o["--work"] === undefined && !rerunPublished) {
     const pick = workForPlan(d.cwd);
     if (pick.error) return stop("work", pick.error);
     if (pick.halt) { d.io.err(pick.halt); return 1; }
@@ -439,11 +441,13 @@ function emitBody(io, path, ctx, language, fromBase) {
 }
 
 /** 片付け（宣言で有効なとき）と、片付け後の案内。公開済みの作業を対象にする。 */
-function finishUp({ d, config, main, others, branch, workId, o }) {
+function finishUp({ d, config, main, others, branch, workId, o, prOut }) {
   const w = publish.readWork(d.cwd, workId);
   if (!w.ok) return (d.io.err(renderMessage(w.error.message)), 1);
   const push = w.work.results?.push;
   const pr = w.work.results?.pr;
+  // 公開済みの作業を再実行したとき: PR は作らず、記録済みの PR の URL を報告する（同じ引数の再実行で PR を増やさない）
+  if (prOut === null && pr?.url) d.io.out(`PR は作成済みです（新しく作成していません）: ${pr.url}`);
   if (!config.afterPublish?.cleanup) {
     d.io.out("宣言の afterPublish.cleanup が無効のため、片付けは行いません（何も削除していません）。");
     d.io.out(`PR がマージされた後に、本体（${main.path}）で brw finish ${branch} を実行して片付けてください。`);
