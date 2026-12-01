@@ -128,8 +128,8 @@
   - _Requirements: 4.6_
 
 - [ ] 6. 宣言の認識と旧パスの扱い
-- [ ] 6.1 認識する項目を絞り、旧い項目を検出する
-  - `protectedBranches`・`baseBranch`・`baseBranches`・`workBranches`・`namePattern`・`maxNameLength`・`autoApprove`・`afterPublish.cleanup`・`pullRequest.language` だけを認識する（認識する項目の持ち主はこの仕様。要件 5.3 の一覧と同じ）。`preview`・`deploy`・Ruleset の項目は認識しない（完了の判定: 旧い項目を含む宣言で、その項目名が `check` に 1 行で出る）
+- [ ] 6.1 認識する項目を絞る（旧い項目は黙って無視する）
+  - `protectedBranches`・`baseBranch`・`baseBranches`・`workBranches`・`namePattern`・`maxNameLength`・`autoApprove`・`afterPublish.cleanup`・`pullRequest.language` だけを認識する（認識する項目の持ち主はこの仕様。要件 5.3 の一覧と同じ）。`preview`・`deploy`・Ruleset の項目は認識しない。`brw-prune` が足した読み捨ての仕組み（`ignored`・`DROPPED_KEYS`）と、`check` の注意の 1 行は削除する（完了の判定: 旧い項目を含む宣言が不正にならず、判定にも使われず、`check` に旧い項目の通知が出ない。`lib.mjs` に `ignored`・`DROPPED_KEYS` が無い）
   - 認識しない項目があっても宣言を不正にしない。値が不正な項目は判定を行わず、不正を 1 行で示す（完了の判定: 不正な `cleanup` の値で判定が止まり、理由が 1 行で出る）
   - _Boundary: C9 宣言_
   - _Requirements: 5.1, 5.2, 5.3, 5.4_
@@ -268,3 +268,4 @@
 6. 12.1: `EnterWorktree` の 4 入力（新規、検証済み既存、配置先の外、検証不能）と期待する判定。
 7. 10.1: 完了の条件は、未除外の試験がすべて成功すること。失敗の記録は調査用。
 8. 4.6・11.2・12.x: 依存の付け方（4.2・4.3、4.1、3.3・5.2・4.2 など）を、タスクの `_Depends:_` に反映した。
+- 2026-12-01 の決定: 要件 5.2 は「旧い項目の通知を出さない」に変更した（利用者の決定）。要件 3.8 に、見出し・判定の記号は英語のままでよいと注記した。`brw-prune` が足した `ignored`・`DROPPED_KEYS`・`check` の 1 行は 6.1 で削除する。

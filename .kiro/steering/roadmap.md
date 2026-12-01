@@ -102,5 +102,10 @@ BRW の Codex 向け skill・`brw` コマンド・フックの実体への参照
 ### 実装順の変更
 `brw-prune` → `brw-core-slim` → `brw-repo-contained` → `brw-entry-unify` → `brw-test-rebuild`。`brw-entry-unify` と `brw-test-rebuild` の Dependencies に `brw-repo-contained` を加える。
 
+### 決定の記録（2026-12-01）
+- 信頼判定は、入口の形（`node "$(git rev-parse --show-toplevel)/.agent-hooks/branch-release-workflow/launch.mjs" brw …`）を認識する方式（案 A）にする。信頼の条件は、入口のファイルの内容が、実行中の BRW 自身の原本と一致すること。`brw-repo-contained` の要件 6.5・6.6 とタスク 3.4。`npm run brw` を使う案は撤回した。
+- `brw-core-slim` の要件 5.2 は「旧い項目の通知を出さない」に変更した（`brw-prune` が足した `ignored`・`check` の 1 行は 6.1 で削除）。要件 3.8 に、見出し・判定の記号は英語のままでよいと注記した。
+- 表記: このファイルの `[x]` は「仕様（要件・設計・タスク）を作った」の意味で、実装済みではない。実装の進み具合は各仕様の `tasks.md` を見る。
+
 ## Deferred
 - brw-install-flow -- BRW の導入・更新（`brw setup` と、プラグイン自体の更新の後の案内）で導入先が変わるとき、作業ブランチ → 分岐元への PR で入れる流れ。機能を足す仕様なので、簡略化の後に要否を判断する（利用者の決定）。仕様はまだ作っていない。

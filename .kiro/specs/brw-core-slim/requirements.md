@@ -112,7 +112,7 @@ BRW（branch-release-workflow。作業ブランチ運用を強制するフック
 5. The BRW shall 案内の 2 手以上の選択肢（「1)・2)」の並び）を出さず、代替手段が複数あるときも 1 件のコマンドを選んで示す。
 6. The BRW shall 拒否・案内の出力を 3 行以内にし、理由の詳細は利用者が求めたときにだけ表示する。
 7. The BRW shall フックの応答、`brw guard` の出力、各サブコマンドの拒否の文面を、同じ整形の関数（1 か所）で作る。
-8. The BRW shall 拒否・案内の本文を日本語で出し、コマンド名・パス・ブランチ名以外の英語の文を含めない。
+8. The BRW shall 拒否・案内の本文を日本語で出し、コマンド名・パス・ブランチ名以外の英語の文を含めない。見出しや判定の記号（`[branch-release-workflow]`・`[deny]` など）は識別子として英語のままでよい（利用者の決定。2026-12-01）。
 
 ### Requirement 4: コマンドの一覧と引数を減らし、通常の流れを少数のコマンドで足りるようにする
 
@@ -135,7 +135,7 @@ BRW（branch-release-workflow。作業ブランチ運用を強制するフック
 #### Acceptance Criteria
 
 1. The BRW shall 宣言ファイルで、この仕様の定める項目だけを認識する。旧い形の項目（削除済みの `preview`・`deploy`・Ruleset の項目、旧パスの宣言など）は読み捨てず、認識しない。
-2. If 宣言に認識しない項目（旧い形）が含まれるとき, then the BRW shall 宣言を不正として扱わず、`brw check` が 1 行で、どの項目が旧い形かを示す。
+2. If 宣言に認識しない項目（旧い形）が含まれるとき, then the BRW shall 宣言を不正として扱わず、その項目を判定に使わない。旧い項目を知らせる通知は出さない（利用者の決定。2026-12-01）。
 3. The BRW shall 宣言に残す項目を、判定（`protectedBranches`・`baseBranch`・`baseBranches`・`workBranches`・`namePattern`・`maxNameLength`）、確認省略（`autoApprove`）、片付け（`afterPublish.cleanup`）、本文の言語（`pullRequest.language`）に限る。この一覧は本仕様が持つ。`brw-entry-unify` の宣言の項目の資料は、この一覧を参照する。
 4. Where 宣言の項目の値が不正なとき, the BRW shall 判定を行わず、宣言の不正を 1 行で示す。
 5. The BRW shall 宣言の形の変更（旧い形の認識の停止）を破壊的変更として扱い、新しい版への更新手順は `brw-entry-unify` が 1 か所に書く。本仕様は更新手順を書かない。

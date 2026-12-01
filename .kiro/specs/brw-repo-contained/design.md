@@ -37,7 +37,7 @@
 - 旧い登録の自動の書き換え（移行）。
 
 ### Allowed Dependencies
-- `brw-core-slim` の完了後の `agent-hooks.mjs`（フックの入出力）、`setup-cli.mjs`、`brw-cmd.mjs`。
+- `brw-core-slim` の完了後の `agent-hooks.mjs`（フックの入出力と、信頼済みの呼び出しの認識）、`setup-cli.mjs`、`brw-cmd.mjs`。信頼済みの呼び出しの認識は、`brw-core-slim` が作る判定の入口に、本仕様が入口の形（TrustRecognition）を足す。
 - `brw-fresh-start` の git の戦略（`scripts/fresh-start/strategy-git.mjs`）。取得物の最新化に使う。
 - `placement.mjs`（`BRW_DIR`・`ignoreStatus`・`ignoreWarning`・本体の解決）。
 - Node.js 22 以上と git（標準モジュールだけ）。入口は取得物が無い時点で動くため、取得物のコードを import しない。
@@ -116,6 +116,7 @@ graph TB
 - `scripts/setup-cli.mjs`（変更）— `setup` が `install-repo`・`install-check`・`--clean-legacy` を呼ぶ。
 - `scripts/brw-cmd.mjs`（変更）— 環境変数 `BRW_RUN` があれば、それを実行形として使う。
 - `scripts/install-codex.mjs`（削除）— `setup` に統合する。ホーム配下へリンクを作らない。
+- `scripts/agent-hooks.mjs`（変更）— 信頼済みの呼び出しの認識に、入口の形を足す（TrustRecognition。下の「信頼判定」）。
 - `scripts/hook-diagnose.mjs`（変更）— `stale-launcher` の判定を新しい書式に合わせる（実装時に現状の扱いを確かめて最小に直す）。
 
 ## System Flows
@@ -168,6 +169,8 @@ flowchart TD
 | 6.2 | 案内の実行形を合わせる | `brw-cmd.mjs`（`BRW_RUN`）、Launch（環境変数を設定） | 実行形の契約 | — |
 | 6.3 | どのディレクトリからでも同じ | Launch（本体の解決） | `launch.mjs` | — |
 | 6.4 | 壊れた旧起動スクリプトの検出 | InstallCheck, LegacyClean | `checkInstall` | — |
+| 6.5 | 入口経由の呼び出しを信頼済みとして扱う | TrustRecognition | `isTrustedBrwCall` | — |
+| 6.6 | 信頼の条件を原本と内容が一致するものに限る | TrustRecognition | `isTrustedBrwCall` | — |
 | 7.1 | 導入先内の探索先に置く | InstallRepo | 配置の表 | — |
 | 7.2 | 既定でホーム配下に作らない | InstallRepo | `setup` | — |
 | 7.3 | 外の探索先を明示したときは従う | InstallRepo（`--skills-dir`） | `setup --skills-dir` | — |
@@ -191,6 +194,7 @@ flowchart TD
 |-----------|--------------|--------|--------------|------------------|-----------|
 | Launch | 導入先の入口 | 取得物を用意して転送し、取得できないとき安全側に応答 | 1.3, 2.2, 3.1, 3.3, 4.1, 5.1, 6.1–6.3, 9.1 | git (P0) | Service |
 | InstallRepo | 導入 | 入口・同梱 skill・`vendor.json`・登録を導入先へ書く | 1.1, 1.2, 1.4, 3.2, 4.2, 7.1–7.3 | HookInstall (P0), Launch 原本 (P0) | Service |
+| TrustRecognition | フックの判定 | 入口経由の `brw` の呼び出しを、信頼済みの呼び出しとして認識する | 6.5, 6.6 | `agent-hooks.mjs` (P0) | Service |
 | HookInstall | 導入 | `.codex/hooks.json` の相対の登録・旧い定義の置き換え | 2.1–2.3, 8.1–8.4 | 既存の `hook-install.mjs` | Service |
 | InstallCheck | 検査 | 導入の状態を検査して報告 | 2.4, 3.4, 3.5, 4.4, 4.5, 5.3, 6.4, 7.4, 9.2, 9.3 | `placement.mjs` (P0) | Service |
 | LegacyClean | 片付け | ホーム配下の旧配置の検出と、承認後の撤去 | 6.4, 10.1–10.4 | なし | Service |
@@ -236,6 +240,37 @@ export function ensureRuntime(opts: { repoDir: string; sourceUrl: string; timeou
 - Validation: 取得の上限時間は、フックの時間制限より短くする（実測は検証で確かめる。研究ログのリスク）。
 - Risks: 初回の呼び出しが取得で遅い。取得に失敗すると `git`・`gh` の操作が止まる（意図した安全側の動作）。
 
+### フックの判定
+
+#### TrustRecognition（`scripts/agent-hooks.mjs` の変更）
+
+| Field | Detail |
+|-------|--------|
+| Intent | 入口経由の `brw` の呼び出しを、「信頼済みの呼び出し」として認識する（利用者の決定: 案 A。2026-12-01） |
+| Requirements | 6.5, 6.6 |
+
+**背景**: 現在の信頼判定は、コマンドの 2 語目の実体が、フックを実行している BRW 自身の `brw.mjs` であることを要求する。入口の形（`node "$(git rev-parse --show-toplevel)/.agent-hooks/branch-release-workflow/launch.mjs" brw <サブコマンド> …`）は、2 語目が `launch.mjs`・3 語目が `brw` になり、さらに語の分解が `$` を含む語を解釈不能として弾くため、認識されない。認識されないと、公開・PR・作業の確認省略が効かず、作業の記録の結び付けも切れる（終了時の未 push の案内の土台）。
+
+**Responsibilities & Constraints**
+- 認識するのは、文字列として次の形に完全一致する呼び出しだけ: `node "$(git rev-parse --show-toplevel)/.agent-hooks/branch-release-workflow/launch.mjs" brw <サブコマンドと引数>`。`$(git rev-parse --show-toplevel)` の部分だけを特例とし、ほかの `$`・展開・区切りは、従来どおり解釈不能として扱う（任意のシェルの展開を許さない）。
+- 認識したら、`$(git rev-parse --show-toplevel)` を呼び出し側の作業ディレクトリの頂点（フックが知る cwd からの解決）に置き換え、入口のファイルの実体を得る。
+- **信頼の条件**: 入口のファイルの内容が、フックを実行している BRW 自身の `scripts/launcher/launch.mjs`（原本）と一致するときだけ信頼する。一致しなければ信頼しない（入口が書き換えられていても、確認省略には使えない）。
+- 認識した後の扱い（`publish`・`pr`・`work` の引数の検査、本文ファイルの許可など）は、直接 `brw.mjs` を呼ぶ場合と同じ処理に渡す。入口の形の認識は、「呼び出しの先頭の 3 語」の読み替えだけで、後続の規則は変えない。
+
+**Contracts**: Service [x]
+
+```typescript
+// 戻り値: null（信頼済みの呼び出しではない）| { dir: string; rest: string[] }（rest は `brw` の後ろの語）
+export function isTrustedBrwCall(command: string, cwd: string | null): { dir: string; rest: string[] } | null;
+```
+- Preconditions: `brw-core-slim` が作る判定の入口から呼ばれる。
+- Postconditions: 従来の「`node <brw.mjs の実体> …`」の形の認識を変えない（両方の形を認識する）。
+- Invariants: 入口の形以外の `$` を含む文は、従来どおり解釈不能のまま。
+
+**Implementation Notes**
+- 影響範囲: `publishCall`・`prCall`・`workCallOf` が使う信頼の確認。`brw-core-slim` の完了後の形に合わせて実装する（実装順序は `brw-core-slim` の後）。
+- 試験: 入口の形が認識される、原本と内容が異なる入口は認識されない、`$(…)` を含む別の文は従来どおり解釈不能、従来の形が変わらない。
+
 ### 導入
 
 #### InstallRepo（`scripts/install-repo.mjs`）
@@ -257,7 +292,7 @@ export function ensureRuntime(opts: { repoDir: string; sourceUrl: string; timeou
 interface InstallRepoOptions { repoDir: string; skillsDir?: string; sourceUrl: string; }
 interface InstallRepoResult {
   written: string[];                 // 書いた導入先内のファイル
-  hooks: "registered" | "unchanged" | "untrusted" | "conflict" | "unsupported";
+  hooks: "registered" | "untrusted" | "conflict" | "unsupported"; // 再実行で変更が無いときも "registered"（現行の状態名に合わせる）
   notes: string[];                   // 完結できない部分・案内
 }
 export function installRepo(opts: InstallRepoOptions): InstallRepoResult;
