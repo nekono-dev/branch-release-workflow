@@ -130,11 +130,38 @@ export const runAgentHookChecks = async (eq) => {
     });
     eq("sync-base-branch/5.1 取り込みの許可・拒否が Claude・Codex（PreToolUse・PermissionRequest）で一致し、拒否の理由と code が共通の判定（denyOfCommand）と同じ", rows.map((x) => x[0]), rows.map((x) => x[2]));
     eq("sync-base-branch/5.1 拒否の理由が 3 つの応答で同じ文で、共通の判定の理由・code と一致し、許可の理由は Claude にだけ付く", rows.map((x) => x[1]), Array(cases.length).fill(true));
-    // 5.2 brw guard は作成・PR 作成の拒否だけを共通の判定から採る。取り込み・fetch はこれまでどおり判定せず、出力と終了コードを変えない
+    // 5.2（brw-core-slim 4.3 で改定）brw guard は取り込み・fetch も、フックと同じ判定（decide の結果）で止める。
+    // 旧い仕様（取り込みを判定せず通す）は捨てた（設計 U3）。終了コードは、フックの deny・ask で 1、allow・pass で 0
     const guards = cases.map(([b, cmd]) => { where(b); return guardOf(cmd); });
-    eq("sync-base-branch/5.2 brw guard は取り込み・fetch の拒否を採らず、従来どおり終了コード 0 と [allow] を返す（フックが拒否する入力でも変わらない）", guards, Array(cases.length).fill([0, "[allow]"]));
+    const hookCodes = cases.map(([b, cmd]) => { where(b); return trio(cmd).claude === "deny" ? 1 : 0; });
+    eq("brw-core-slim/4.3 sync-base-branch/5.2 brw guard の終了コードは、同じ入力のフックの判定と一致する（取り込みの拒否も 1）", guards.map((g) => g[0]), hookCodes);
     where("dev/foo");
-    eq("sync-base-branch/5.2 brw guard が共通の判定の拒否を採る種類は create・pr-create のままで、取り込みの拒否は含まれない", [guardOf("git switch -c dev/x")[0], guardOf("gh pr create --base dev/bar --head dev/foo --title t")[0], guardOf("git pull --rebase origin main")[0], denyOfCommand("git pull --rebase origin main", r.dir)?.kinds.includes("create") || denyOfCommand("git pull --rebase origin main", r.dir)?.kinds.includes("pr-create")], [1, 1, 0, false]);
+    eq("brw-core-slim/4.3 sync-base-branch/5.2 brw guard で git pull --rebase origin main が拒否される（終了コード 1）", guardOf("git pull --rebase origin main")[0], 1);
+    eq("sync-base-branch/5.2 brw guard が作成・PR 作成の拒否を従来どおり終了コード 1 で返す", [guardOf("git switch -c dev/x")[0], guardOf("gh pr create --base dev/bar --head dev/foo --title t")[0]], [1, 1]);
+
+    // 4.3 brw guard とフックの同値: 代表的な入力で、終了コードは同じ入力のフックの判定（deny・ask で 1、allow・pass で 0）と一致し、拒否・確認の案内はフックの理由と同じ文を含む
+    where("dev/foo");
+    const guardInputs = [
+      "git push origin dev/foo", "git push origin HEAD:main", "git commit -m x", "git switch -c dev/x",
+      "git checkout -b dev/x", "git pull --rebase origin main", "git fetch origin", "git merge main",
+      "gh pr create --base develop --head dev/foo --title t", "gh pr merge 1", "git status", "git log --oneline",
+      "env -C /other git switch -c dev/foo", "git -c core.x=1 --work-tree /x checkout -b dev/foo",
+      "env -C /other git --work-tree /other switch -c dev/foo", "env -C /other git --git-dir /other/.git switch -c dev/foo",
+      "sudo git --work-tree /x switch -c dev/foo", "git branch --list", "git checkout main -- file",
+      "git worktree list", "git switch dev/foo", "git push --all", "git log --grep switch",
+    ];
+    const sameAsHook = guardInputs.map((command) => {
+      const h = handleHook("claude", "PreToolUse", hookInput("claude", "PreToolUse", { cwd: r.dir, command }))?.hookSpecificOutput;
+      const hookDecision = h?.permissionDecision ?? "pass";
+      const hookText = h?.permissionDecisionReason ?? "";
+      const g = spawnSync("node", [BRW, "guard", command], { cwd: r.dir, encoding: "utf8" });
+      const stops = hookDecision === "deny" || hookDecision === "ask";
+      const exitOk = g.status === (stops ? 1 : 0);
+      // 止める入力は、フックの理由（案内の全文）を guard も表示する。許可の表示は [allow] で始まる
+      const textOk = stops ? g.stdout.includes(hookText) : g.stdout.trim().startsWith("[allow]");
+      return exitOk && textOk;
+    });
+    eq("brw-core-slim/4.3 同じ入力で brw guard とフックの判定（終了コードと案内の文）が一致する", sameAsHook, Array(guardInputs.length).fill(true));
 
     // 6.x 既存の規則の不変
     where("dev/foo");

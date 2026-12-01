@@ -79,7 +79,7 @@
   - _Depends: 4.1_
   - _Requirements: 2.6_
 
-- [ ] 4.3 `guard` を判定器に接続し、終了コードを揃える
+- [x] 4.3 `guard` を判定器に接続し、終了コードを揃える
   - `guard` は `decide` の結果を使い、`deny`・`ask` で案内を表示して終了コード 1、`allow`・`pass` で 0 にする（完了の判定: 同じ入力で `guard` とフックの判定の code が一致する）
   - 取り込みと fetch の判定も、フックと同じ結果にする（完了の判定: `git pull --rebase origin main` が `guard` でも拒否される）
   - _Boundary: C4 guard_
@@ -290,3 +290,4 @@
 - 3.5 の記録: 実装は既に満たしており、試験のみ追加。要件 1.7 の「導入していない」は、プラグイン設定も宣言も無い状態（`unmanaged`）を指す。プラグイン設定だけがあり宣言が無い状態（`setup-only`）は導入の途中として従来どおり止める（`declaration-missing`、変更しない）。cwd 無し・存在しない cwd の git・gh は 3.4 の方針で deny のまま。`brw guard "<コマンド>"` が出す `[allow] ` は既存の固定された出力で、3.5 の「出力が無い」はフック経路を指す。
 - 4.1 の記録: 書き換え（再開・`git branch`・`git worktree add -b`）を廃止し、deny（`gate-resume`・`gate-branch-create`）と 1 件の案内にした。`git branch <名前>` の案内は `brw create <名前>`（ブランチだけを作る `--branch-only` は案内しない。利用者の判断が要るときは別途）。`tests/real-env/placement-e2e.mjs` の旧期待（`updatedInput`）は brw-test-rebuild で削除・統合される予定のため触らない。拒否の文面に残る旧語（「置き換えられません」など）の統一は 9.2 の案内の整理で行う。`proc` の期限の試験は負荷で一時的に落ちることがある（単独では通る）。
 - 4.2 の記録: 実装は既に変換表どおりで、試験のみ追加。要件 2.6 の「フックと `guard` で同じ結果」の確認は 4.3 の完了時に行う。
+- 4.3 の記録: `guard` は `decide("claude","PreToolUse",…)` の結果を使い、deny・ask は案内付きで終了コード 1、allow・pass は `[allow] `（固定形）で 0。`git pull --rebase origin main`・`git merge main`・`gh pr merge` は guard でも拒否される（旧 5.2 の「取り込みは判定しない」を U3 に合わせて改定）。旧 `judgeCommand` は `hook` コマンドが使うため 4.5 まで残す。4.6 の試験に、`ask` を返す操作（`git update-ref`）と宣言の無いリポジトリの例を含める。

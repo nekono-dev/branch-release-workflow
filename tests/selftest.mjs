@@ -134,7 +134,11 @@ mkdirSync(join(shared, ".claude"));
 writeFileSync(join(shared, ".claude/branch-release-workflow.json"), "invalid JSON");
 eq("branch-guard/AC-12 ルート宣言を旧パスより優先する", loadConfig(shared).config.workBranches, cfg.workBranches);
 eq("branch-guard/AC-12 旧パスの宣言を後方互換で読める", loadConfig(onDev).config.workBranches, cfg.workBranches);
-eq("branch-guard/AC-13 Codex guard は作業ブランチを許可", run(shared, "guard", "git push origin dev/foo").status, 0);
+// 4.3: guard はフックと同じ判定を使うため、登録済みの origin が無い fixture の push は「送り先を確定できない」で止まる。
+// 通常のリポジトリ（origin あり）での作業ブランチの push は通す、という元の意図を、origin を足した fixture で確かめる
+const guardRemote = mkRepo("dev/foo", cfg);
+g(guardRemote, "remote", "add", "origin", "https://github.com/acme/app.git");
+eq("branch-guard/AC-13 Codex guard は作業ブランチを許可（origin のあるリポジトリ）", run(guardRemote, "guard", "git push origin dev/foo").status, 0);
 eq("branch-guard/AC-13 Codex guard は保護ブランチへの送り先を拒否", run(shared, "guard", "git push origin HEAD:main").status, 1);
 eq("branch-guard/AC-13 Codex guard は不明な操作を確認扱いで停止", run(shared, "guard", "git push --all").status, 1);
 // 1.6: 手順書の経路も作成・再開の拒否を共通の判定で止める（commit・push の従来の結果は変えない）

@@ -30,7 +30,8 @@ import {
   CONFIG_REL, autoApproveOf, configRel, branchBase, checkName, classifyBranch, configCommitted, configMatchesHead, currentBranch, enabledInRepo, git, globToRegExp, judgeBranch, loadConfig, matchesAny, repoRoot,
   scanWorkflows, shortRef, undeclaredCiBranches, aliasOf, worktrees,
 } from "./lib.mjs";
-import { denyOfCommand, remainderGuidanceForCwd } from "./agent-hooks.mjs";
+import { remainderGuidanceForCwd } from "./agent-hooks.mjs";
+import { decide } from "./decide.mjs";
 import { mainWorktreeOf, visible } from "./work-remainder.mjs";
 import { readRecords } from "./resume-record.mjs";
 import { carryChanges } from "./carry.mjs";
@@ -813,9 +814,6 @@ async function check(args = []) {
   return configFailed ? 1 : state;
 }
 
-// 手順書の経路で、共通の判定の拒否を必ず止める操作の種類: ブランチの作成・再開（create）と PR 作成（pr-create）
-const GUARD_OP_KINDS = ["create", "pr-create"];
-
 // 終了前の残りの確認（16.4）。コマンドを渡さず、全 worktree の残りを Stop と同じ判定で見る（フックが使えない環境向け）。
 // 基準は本体の worktree にそろえ、どの worktree から実行しても同じ出力になるようにする。判定できなければ残り無しとして扱う。
 function guardFinish() {
@@ -829,22 +827,20 @@ function guardFinish() {
   process.exit(1);
 }
 
-// Codex などフックが自動適用されない環境向け。判定のみ行い、コマンドは実行しない。
+// Codex などフックが使えない環境向け。フックと同じ判定（decide）の結果を使い、コマンドは実行しない（brw-core-slim 4.3）。
+// deny・ask は案内を表示して終了コード 1、allow・pass は終了コード 0
 function guard(args) {
   if (args.length === 1 && args[0] === "--finish") return guardFinish();
   if (args.length !== 1) fail('使い方: guard "git commit / git push のコマンド" または guard --finish', 2);
-  // 作成・再開・PR 作成を含むコマンドは、共通の判定（フックと同じ）が拒否したら、拒否の code によらず止める。
-  // それ以外（commit・push だけ）は従来の判定へ進み、出力と終了コードを変えない
-  const denial = denyOfCommand(args[0], process.cwd());
-  if (denial && (denial.kinds.some((k) => GUARD_OP_KINDS.includes(k)) || denial.branchUnparsed === true)) {
-    console.log(`[deny] ${denial.reason}`);
+  const d = decide("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: args[0] }, cwd: process.cwd() });
+  if (d.verdict === "deny" || d.verdict === "ask") {
+    // 案内の書式（guided）はそのまま表示し、それ以外は 1 行の案内にそろえる
+    const text = d.guided === true ? d.reason : renderMessage(d.reason);
+    console.log(`[${d.verdict}] ${text}`);
     process.exit(1);
   }
-  const result = judgeCommand(args[0], process.cwd());
-  const text = result.reason ?? "ブランチ規則に適合しています。";
-  // 止める判定は共通の案内の形（3 行以内）にする。許可の表示は従来どおり 1 行
-  console.log(result.decision === "allow" ? `[allow] ${text}` : `[${result.decision}] ${renderMessage(text)}`);
-  if (result.decision !== "allow") process.exit(1);
+  // 許可の表示は従来の固定の形（[allow] の後ろは空）にそろえる。理由は出さない
+  console.log("[allow] ");
 }
 
 // Node は import.meta.url を実体のパスに解決するが、argv は Codex 導入先のリンクのまま。
