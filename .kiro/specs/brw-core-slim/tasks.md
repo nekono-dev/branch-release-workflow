@@ -214,9 +214,9 @@
   - _Requirements: 1.6, 6.4_
 
 - [ ] 9. 補助手順を残す範囲に絞る
-- [ ] 9.1 残す補助手順の動作を確認する
+- [x] 9.1 残す補助手順の動作を確認する
   - `resume-record`・`tidy`・`work-remainder`・`carry` と、`cleanup` だけを残し、ほかの補助手順の参照を外す。`cleanup` は内部モジュール `cleanup.mjs` として残し、宣言の `afterPublish.cleanup` の項目とともに使う（公開コマンド `brw cleanup` は持たない）（完了の判定: 残す 5 件以外の補助手順が呼ばれない。`brw cleanup` が一覧に無い）
-  - 作業内外の変更を含む状態で公開し、作業外の変更が別コミットになり、PR の差分に混ざらないことを確認する（完了の判定: PR の差分に作業外の変更が無い）
+  - 作業内外の変更を含む状態で公開し、作業外の変更が作業の変更とは別のコミットになり（メッセージは `chore: 作業外の変更（ボーイスカウト）` で始まり、本文にファイルの一覧を持つ）、PR の本文の「作業外の変更」の節にファイルの一覧を載せられることを確認する（完了の判定: 作業のコミットと作業外のコミットが分かれ、作業のコミットの差分に作業外のファイルが無い。PR 全体の差分には両方のコミットが含まれる）
   - _Boundary: C8 補助手順_
   - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6_
 
@@ -317,3 +317,4 @@
 - 8.5 の記録: 分岐元（`base-pr.mjs`）の autoApprove の対象は、PR の作成が必要なときに計画を保存→`consumeBasePlan` で消費→作成の順で `--confirmed` なしに完了する（既存 PR の再利用では計画を保存・消費しない）。分岐元の PR の作成・再利用にも遠隔 head の直前（`remoteHeadStop`）・直後の確認を入れた（作業ブランチ側と共有）。直前の不一致・確認不能は PR を作らず止め、直後の不一致は番号・URL・事実を報告して終了コード 1。作業ブランチ側の auto 経路は既存の実装で動いており、試験を追加した。確認省略の値の解決は `evaluateAll` の 1 か所。残件: `push` が対象で `pullRequest` が対象外のときに push だけ行われる挙動は design U1 の「承認が要る `pr` は push と PR を行わず停止」に反するため 8.6 で直す（8.6 に追記）。`tests/integration-base-pr.mjs` の `worksOf` が読み込み失敗で `-1` を返し `keptOf` が `> 0` で判定するため、状態ファイルが壊れていても「作業の記録なし」と判定しうる（読み込み失敗は試験失敗にする。11.x で補う）。
 - 8.6 の記録: 計画に `approvalHeld`（通常の承認が要る操作の一覧）を保存し（計画 ID の 10 項目には入れない）、`--confirmed` なしの `pr` は、承認が要る操作が 1 つでもあれば push も PR も行わず、計画を保存して承認の案内で全体を止める（`autoApprove: { push: true, pullRequest: false }` でも push しない）。承認後の `--confirmed` で push と PR を一緒に行う（push 済みからの続きは 8.3 の `continuingPlanOf` の経路を維持）。同じ作業の有効な計画は最新の 1 件だけで、古い計画 ID は `plan-not-found`。同時の 2 つの `--confirmed` は 8.3 の試験で検査済み。決定: 確認省略の push が有効で PR が `work restrict` で「禁止」のときは、push してから PR 禁止で止まる（承認ではなく禁止の扱い。変えない）。`approvalHeld` を持たない旧い計画は空配列として扱う（新規の計画から新しい挙動）。残件: 公開 CLI 全体での競合・重複防止の試験（11.x）。
 - 8.7 の記録: 実装は既に要件どおりで、不足の試験を 1 件足した。対応づけ: PR 後に worktree とローカルのブランチが消える = `tests/pr-flow.mjs` の `brw-pr-handoff/1.2`、cleanup 無効なら残る = `brw-pr-handoff/5.5`、安全確認で残る = `tests/cleanup.mjs` の `brw-pr-handoff/4.3・4.5`、`finish <ブランチ>` で取り込み済みが消え未取り込みは止まる = `tests/selftest.mjs` の `branch-guard/AC-8`・`brw-core-slim/8.7`（ローカルのブランチの有無）と `tests/branch-ops.mjs` の `branch-ops/7.1`。`afterPublish.cleanup` の既定は有効（`lib.mjs`: `cleanup !== false`）。この追加はコードの変更を伴わないため、独立レビューは行わず、1 行の検査として親が差分を確認した。
+- 9.1 の記録: 補助手順は `resume-record`・`tidy`・`work-remainder`・`carry`・`cleanup`（内部モジュール）の 5 件で、削除すべき呼ばれていない補助手順は無かった（`base-sync`・`base-pr`・`publish-pr`・`pr-template`・`hook-*`・`install-codex` などは補助手順ではなく核・入口の部品）。`brw cleanup` は一覧に無く、呼ぶと終了コード 2（`tests/prune-cli.mjs`）。作業外の変更は別コミットになり、PR の本文の「作業外の変更」の節に一覧を載せられる（`tests/pr-flow.mjs` の 2.1・`tests/tidy.mjs` が直接検査）。決定（文言の訂正）: 9.1 と要件 6.2、`brw-test-rebuild` の B31 は「PR の差分に含まれない」と書いていたが、別コミットも作業ブランチに入るため PR 全体の差分には必ず含まれ、文字どおりには満たせない。守る振る舞いの出典である `brw-pr-handoff` の要件 2（別コミット・本文の節に一覧）に合わせ、「作業のコミットに混ざらない（作業のコミットの差分に作業外のファイルが無い）」に訂正した。残件: `install-codex.mjs` は README・`references/setup.md` が導入の入口として案内している（11.2 の対象）。
