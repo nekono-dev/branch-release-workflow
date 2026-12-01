@@ -6,10 +6,11 @@ import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONFIG_REL, LEGACY_CONFIG_REL, loadConfig, repoRoot } from "./lib.mjs";
+import { CONFIG_REL, LEGACY_CONFIG_REL, LEGACY_REASON, legacyOnlyDeclaration, loadConfig, repoRoot } from "./lib.mjs";
 import { checkClaudeHooks, installCodexHooks } from "./hook-install.mjs";
 import { diagnoseHooks } from "./hook-diagnose.mjs";
 import { renderMessage } from "./guidance.mjs";
+import { BRW_RUN } from "./brw-cmd.mjs";
 
 const BRW_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // 引数は取らない。移行（--migrate・--keep-confirm）は削除した（brw-core-slim U2）
@@ -82,6 +83,11 @@ export async function runSetup(args = [], deps = {}) {
   const root = repoRoot(d.cwd);
   if (!root) return usage(d.io, "git リポジトリ内で実行してください。");
 
+  // 旧パスだけの宣言は認識しない。移し方は brw check が示す（brw-core-slim 6.2）。導入は行わない
+  if (legacyOnlyDeclaration(root)) {
+    d.io.out(renderMessage(`注意: 旧パス ${LEGACY_CONFIG_REL} の宣言だけがあります。旧パスは認識しないため、導入は行いません。\n${LEGACY_REASON}`, `${BRW_RUN} check`));
+    return 1;
+  }
   const loaded = loadConfig(root);
   if (loaded.error) {
     d.io.err(renderMessage(loaded.error));
@@ -91,7 +97,6 @@ export async function runSetup(args = [], deps = {}) {
     d.io.err(renderMessage(`宣言ファイル ${CONFIG_REL} がありません。\n先に宣言を作って commit してください。`, `git add ${CONFIG_REL}`));
     return 1;
   }
-  if (loaded.legacy) d.io.out(`注意: 旧パス ${LEGACY_CONFIG_REL} の宣言を使っています。新しいパスへの移し方は brw check の案内で確かめてください。`);
 
   const code = installHooks(d, root);
   if (code === 0) d.io.out("導入を完了しました。");

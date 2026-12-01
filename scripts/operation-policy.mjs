@@ -16,7 +16,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { GH_TARGET_ENV, ghOperations, httpClientOperations, isGh, mcpOperations } from "./github-operations.mjs";
-import { enabledInRepo, git, loadConfig, repoRoot } from "./lib.mjs";
+import { enabledInRepo, git, legacyOnlyDeclaration, loadConfig, repoRoot } from "./lib.mjs";
 
 const HOME = () => process.env.HOME ?? "/";
 const MAX_DEPTH = 4;
@@ -301,7 +301,7 @@ const hasFlag = (args, ...names) => args.some((a) => names.includes(a) || names.
 const unsafeWord = (w) => w.dyn || w.glob; // 値が実行時まで決まらない語
 
 // ---- リポジトリの状態 -------------------------------------------------------
-// repoState: outside（リポジトリ外）| unmanaged（未導入）| managed（宣言あり）| setup-only（導入設定だけで宣言なし）| invalid（宣言が不正）| unknown（作業ディレクトリ不明）
+// repoState: outside（リポジトリ外）| unmanaged（未導入）| managed（宣言あり）| setup-only（導入設定だけで宣言なし）| invalid（宣言が不正）| legacy（旧パスだけの宣言。書き込みを止める）| unknown（作業ディレクトリ不明）
 function repoInfo(dir) {
   if (usableDir(dir) === null) return { root: null, repoState: "unknown" };
   const root = repoRoot(dir);
@@ -309,6 +309,8 @@ function repoInfo(dir) {
   const { config, error } = loadConfig(root);
   if (error) return { root, repoState: "invalid" };
   if (config) return { root, repoState: "managed" };
+  // 旧パスだけの宣言は、導入の有無にかかわらず書き込みを止める（brw-core-slim 6.2・要件 5.6）
+  if (legacyOnlyDeclaration(root)) return { root, repoState: "legacy" };
   return { root, repoState: enabledInRepo(root) ? "setup-only" : "unmanaged" };
 }
 

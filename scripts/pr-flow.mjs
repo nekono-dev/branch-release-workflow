@@ -6,7 +6,7 @@
 // 終了コード: 0 完了、1 途中で止まった（次の操作を表示。再実行で続きから進む）、2 使い方・入力の誤り。外部依存なし。
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { branchBase, classifyBranch, currentBranch, git, loadConfig, repoRoot, worktrees, CONFIG_REL } from "./lib.mjs";
+import { branchBase, classifyBranch, currentBranch, git, legacyOnlyDeclaration, LEGACY_CONCLUSION, LEGACY_REASON, loadConfig, repoRoot, worktrees, CONFIG_REL } from "./lib.mjs";
 import { cleanupAfterPr } from "./cleanup.mjs";
 import { runBasePr } from "./base-pr.mjs";
 import * as publish from "./publish.mjs";
@@ -99,6 +99,11 @@ export async function runPr(args, deps = {}) {
   // 1. 事前確認: 導入済み・開発ブランチ
   const root = repoRoot(d.cwd);
   if (!root) return stop("precheck", "git リポジトリ内で実行してください。");
+  // 旧パスだけの宣言は、副作用（分岐元の経路・片付け・計画・push・PR）の前に止める（brw-core-slim 6.2・要件 5.6）
+  if (legacyOnlyDeclaration(root)) {
+    d.io.err(renderMessage(`${LEGACY_CONCLUSION}\n${LEGACY_REASON}`, `${BRW_RUN} check`));
+    return 1;
+  }
   const loaded = loadConfig(root);
   if (loaded.error || !loaded.config) return stop("precheck", loaded.error ?? "宣言ファイルがありません。規則を確認できないため、PR を作りません。");
   const config = loaded.config;

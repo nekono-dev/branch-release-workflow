@@ -256,12 +256,14 @@ export const runEnforcementChecks = async (eq) => {
     bad.cleanup(); setup.cleanup();
     return out;
   })(), ["invalid", false, "setup-only", false]);
-  eq("enforcement/1.1 旧パスだけの宣言のリポジトリも導入済みとして扱う", (() => {
+  // 旧パスだけの宣言は認識しない。repoState は legacy とし、書き込み（push）は拒否する（brw-core-slim 6.2・要件 5.6）
+  eq("enforcement/1.1 旧パスだけの宣言のリポジトリは legacy として扱い、push を拒否する", (() => {
     const legacy = mkRepoWithRemote({ branch: "dev/foo", config: CONFIG, configPath: ".claude/branch-release-workflow.json" });
-    const out = c("git push origin dev/foo", legacy.dir).operations[0].repoState;
+    const r = c("git push origin dev/foo", legacy.dir);
     legacy.cleanup();
-    return out;
-  })(), "managed");
+    // passes は「判定が要らない」の意味。legacy の操作は判定の対象（false）になる
+    return [r.operations[0].repoState, r.passes];
+  })(), ["legacy", false]);
 
   // ---- 差し戻し（ラウンド 1）の回帰テスト ----
   const kinds = (cmd) => c(cmd).operations.map((o) => o.kind);

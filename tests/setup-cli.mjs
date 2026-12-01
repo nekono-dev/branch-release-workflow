@@ -70,7 +70,7 @@ export const runSetupCliChecks = async (eq) => {
     const r = mkRepoWithRemote({ branch: "dev/foo", config: CONFIG, configPath: LEGACY });
     try {
       const plain = await setupRun(r.dir, []);
-      eq("setup/7.3 旧パスの宣言だけでは、通常の setup は新しいパスへ書かず、brw check の案内を出す", [existsSync(join(r.dir, ROOT_CONFIG)), plain.text.includes("brw check")], [false, true]);
+      eq("setup/7.3 旧パスの宣言だけでは、setup は新しいパスへ書かず導入も行わず、brw check の案内を出して止まる", [existsSync(join(r.dir, ROOT_CONFIG)), plain.code, plain.text.includes(" check")], [false, 1, true]);
     } finally { r.cleanup(); }
   }
   {

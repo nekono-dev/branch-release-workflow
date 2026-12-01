@@ -5,10 +5,16 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 export const CONFIG_REL = ".branch-release-workflow.json";
+// 旧パス。認識しない（brw-core-slim 5.6・U2）。旧パスだけの宣言は legacyOnlyDeclaration で検出して書き込みを止める
 export const LEGACY_CONFIG_REL = ".claude/branch-release-workflow.json";
-// 新規導入はエージェント非依存のパス。既存の Claude 導入も引き続き利用できる。
-export const configRel = (root) => existsSync(join(root, CONFIG_REL)) ? CONFIG_REL
-  : existsSync(join(root, LEGACY_CONFIG_REL)) ? LEGACY_CONFIG_REL : CONFIG_REL;
+// 宣言は新しいパスだけを読む
+export const configRel = () => CONFIG_REL;
+// 旧パスだけの宣言がある（新しいパスが無く、旧パスがある）。真のとき Git・GitHub の書き込みを止める（要件 5.6）
+export const legacyOnlyDeclaration = (root) => !existsSync(join(root, CONFIG_REL)) && existsSync(join(root, LEGACY_CONFIG_REL));
+// 旧パスだけのときの案内（結論・補足・次に実行する 1 件。render と brw check が共通で使う）
+export const LEGACY_CONCLUSION = `旧パス ${LEGACY_CONFIG_REL} の宣言だけがあるため、Git・GitHub の書き込みを止めます`;
+export const LEGACY_REASON = "旧パスの宣言は認識しません。新しいパスへ移して commit すると、書き込みが使えるようになります（内容は変えずに移すだけです）";
+export const LEGACY_MOVE_COMMAND = `git mv ${LEGACY_CONFIG_REL} ${CONFIG_REL}`;
 export const SETTINGS_REL = ".claude/settings.json";
 export const PLUGIN_NAME = "branch-release-workflow";
 
@@ -76,17 +82,16 @@ const pickKeys = (o, keys) => Object.fromEntries(keys.filter((k) => k in o).map(
 export function loadConfig(root) {
   const rel = configRel(root);
   const path = join(root, rel);
-  const legacy = rel === LEGACY_CONFIG_REL;
-  if (!existsSync(path)) return { config: null, path, legacy };
+  if (!existsSync(path)) return { config: null, path };
   let raw;
   try {
     raw = JSON.parse(readFileSync(path, "utf8"));
   } catch (e) {
-    return { error: `${rel} の JSON が不正です: ${e.message}`, path, legacy };
+    return { error: `${rel} の JSON が不正です: ${e.message}`, path };
   }
   const errors = validateConfig(raw);
-  if (errors.length) return { error: `${rel} が不正です: ${errors.join("、")}`, path, legacy };
-  return { config: normalizeConfig(raw), path, legacy };
+  if (errors.length) return { error: `${rel} が不正です: ${errors.join("、")}`, path };
+  return { config: normalizeConfig(raw), path };
 }
 
 export const PR_LANGUAGES = ["ja", "en"];

@@ -196,9 +196,10 @@ export const runIntegrationPublishChecks = async (eq) => {
     eq("integration/8.1 切り出し元へ取り込み済みの作業は finish で片付く", [finished.status, existsSync(wt1)], [0, false]);
     eq("integration/8.1 開発ブランチ作業で GitHub への書き込みは発生しない", writesOf(dev), 0);
 
-    // 旧パスだけの宣言（既存の導入先）も読み込み、検査が通る
+    // 旧パスだけの宣言は認識しない。check が移す手順を示して止まる（brw-core-slim 6.2・要件 5.6）
     const legacy = newRepo({ branch: "dev/legacy", configPath: ".claude/branch-release-workflow.json" });
-    eq("integration/8.1 旧パスの宣言だけのリポジトリで整合検査が通る", brw(legacy, ["check", "--branches-only"]).status, 0);
+    const legacyCheck = brw(legacy, ["check", "--branches-only"]);
+    eq("integration/8.1 旧パスだけの宣言では check が移す手順を示して止まる", [legacyCheck.status, legacyCheck.stdout.includes("git mv .claude/branch-release-workflow.json .branch-release-workflow.json")], [1, true]);
 
     // ================================================================
     // 2. 調査のみ・中断・別作業・準備前の呼び出し（PR は作られず、作業は保たれる）

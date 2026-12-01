@@ -9,7 +9,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
-import { branchBase, classifyBranch, currentBranch, git, loadConfig, repoRoot } from "./lib.mjs";
+import { branchBase, classifyBranch, currentBranch, git, legacyOnlyDeclaration, LEGACY_CONCLUSION, LEGACY_REASON, loadConfig, repoRoot } from "./lib.mjs";
 import { bodyRootOf } from "./placement.mjs";
 import { render, renderApproval, renderMessage } from "./guidance.mjs";
 import { BRW_RUN } from "./brw-cmd.mjs";
@@ -99,6 +99,8 @@ function confirmLine(o) {
 function contextOf(cwd) {
   const root = repoRoot(cwd);
   if (!root) return { error: "git リポジトリ内で実行してください。" };
+  // 旧パスだけの宣言は、公開の操作（作業の開始・準備など）の前に止める（brw-core-slim 6.2・要件 5.6）
+  if (legacyOnlyDeclaration(root)) return { error: `${LEGACY_CONCLUSION}\n${LEGACY_REASON}` };
   const loaded = loadConfig(root);
   if (loaded.error || !loaded.config) return { error: loaded.error ?? "宣言ファイルがありません。規則を確認できないため、公開の操作を行いません。" };
   return { root, config: loaded.config };
@@ -228,6 +230,9 @@ async function cmdReady(args, d) {
   const o = p.opts ?? {};
   if (p.error || p.pos.length || !id || o["--completion"] === undefined || o["--verification"] === undefined)
     return usage(d.io, "使い方: brw work ready --work <作業 ID> --completion <完了申告> --verification <検証の要約> [--failed] [--target <取り込み先>]");
+  // 旧パスだけの宣言は、作業の記録を読む前に止める（brw-core-slim 6.2・要件 5.6）
+  const root = repoRoot(d.cwd);
+  if (root && legacyOnlyDeclaration(root)) return fail(d.io, `${LEGACY_CONCLUSION}\n${LEGACY_REASON}`);
   const w = publish.readWork(d.cwd, id);
   if (!w.ok) return fail(d.io, w.error.message);
   const c = contextOf(d.cwd);

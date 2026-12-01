@@ -16,7 +16,10 @@
 //   reason       人に見せる理由。reasons は確定できなかった理由などの内訳。alternative は代わりに使える BRW の手順
 //   targets・facts  判定に使った対象のブランチ名と、その分類
 import { BRW_RUN } from "./brw-cmd.mjs";
-import { autoApproveOf, classifyBranch, configMatchesHead, git, loadConfig } from "./lib.mjs";
+import { autoApproveOf, classifyBranch, configMatchesHead, git, loadConfig, LEGACY_CONCLUSION, LEGACY_REASON } from "./lib.mjs";
+
+// 旧パスだけの宣言の拒否で示す次の 1 件（案内の書式の共通の手がかり）
+const LEGACY_CHECK = `${BRW_RUN} check`;
 import { aliasHostOf, githubRepoOf } from "./remote-url.mjs";
 
 const CLASS_LABEL = {
@@ -177,6 +180,9 @@ export function evaluate(op, ctx) {
   if (op.repoState === "outside" || op.repoState === "unmanaged")
     return decide(op, { code: "not-managed", reason: op.repoState === "outside" ? "リポジトリの外の操作のため通常どおり扱います。" : "BRW を導入していないリポジトリのため通常どおり扱います。" });
   if (op.repoState === "unknown") return deny(op, "unresolved", `対象のリポジトリを確定できず、規則に適合すると確認できません: ${op.unresolved.join(" ") || "作業ディレクトリが不明です。"}`, { compliance: "unresolved", reasons: op.unresolved });
+  // 旧パスだけの宣言: 読み取り（query）は上で対象外として通る。それ以外の操作（書き込み・不明な形を含む）は止める（brw-core-slim 6.2）
+  if (op.repoState === "legacy")
+    return deny(op, "legacy-declaration", LEGACY_CONCLUSION, { compliance: "unresolved", alternative: LEGACY_REASON, next: LEGACY_CHECK });
   const config = ctx?.config ?? null;
   if (op.repoState === "invalid" || (op.repoState === "managed" && !config))
     return deny(op, "declaration-invalid", `宣言ファイルが不正で規則を確認できないため、変更を止めます${ctx?.error ? `: ${ctx.error}` : "。"}`, { compliance: "unresolved", alternative: "宣言ファイルを修正してから再実行してください。" });

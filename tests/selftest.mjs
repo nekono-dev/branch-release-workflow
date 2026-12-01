@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { decide } from "../scripts/decide.mjs";
-import { globToRegExp, loadConfig, normalizeConfig, parsePushBranches, undeclaredCiBranches, validateConfig } from "../scripts/lib.mjs";
+import { globToRegExp, legacyOnlyDeclaration, loadConfig, normalizeConfig, parsePushBranches, undeclaredCiBranches, validateConfig } from "../scripts/lib.mjs";
 import { runSupportChecks } from "./support/selftest-support.mjs";
 import { runEnforcementChecks } from "./enforcement.mjs";
 import { runBranchGateChecks } from "./branch-gate.mjs";
@@ -106,9 +106,9 @@ const mkRepo = (branch, config, { register = true, settings } = {}) => {
   if (config || settings) mkdirSync(join(d, ".claude"));
   if (settings) writeFileSync(join(d, ".claude/settings.json"), JSON.stringify(settings));
   if (config) {
-    writeFileSync(join(d, ".claude/branch-release-workflow.json"), JSON.stringify(config));
+    writeFileSync(join(d, ".branch-release-workflow.json"), JSON.stringify(config));
     if (register) {
-      g(d, "add", ".claude/branch-release-workflow.json");
+      g(d, "add", ".branch-release-workflow.json");
       g(d, "commit", "-q", "-m", "宣言");
     }
   }
@@ -139,7 +139,11 @@ eq("branch-guard/AC-12 共通宣言を登録後に check が成功する", run(s
 mkdirSync(join(shared, ".claude"));
 writeFileSync(join(shared, ".claude/branch-release-workflow.json"), "invalid JSON");
 eq("branch-guard/AC-12 ルート宣言を旧パスより優先する", loadConfig(shared).config.workBranches, cfg.workBranches);
-eq("branch-guard/AC-12 旧パスの宣言を後方互換で読める", loadConfig(onDev).config.workBranches, cfg.workBranches);
+// 旧パスの宣言は読まない（brw-core-slim 6.2・要件 5.6）。旧パスだけのリポジトリは legacyOnlyDeclaration で検出する
+const legacyOnly = mkRepo("dev/foo", null);
+mkdirSync(join(legacyOnly, ".claude"));
+writeFileSync(join(legacyOnly, ".claude/branch-release-workflow.json"), JSON.stringify(cfg));
+eq("branch-guard/AC-12 旧パスの宣言は読まず、旧パスだけの状態として検出する", [loadConfig(legacyOnly).config, legacyOnlyDeclaration(legacyOnly)], [null, true]);
 // 4.3: guard はフックと同じ判定を使うため、登録済みの origin が無い fixture の push は「送り先を確定できない」で止まる。
 // 通常のリポジトリ（origin あり）での作業ブランチの push は通す、という元の意図を、origin を足した fixture で確かめる
 const guardRemote = mkRepo("dev/foo", cfg);
@@ -257,10 +261,48 @@ eq("branch-guard/AC-5 規則に合う名前は作成される", run(created, "cr
 const setup = mkRepo("develop", cfg, { register: false });
 eq("branch-guard/AC-11 未登録の宣言は整合検査でエラー", run(setup, "check").status, 1);
 const setupWt = join(setup, ".worktree/dev-setup");
-eq("branch-guard/AC-11 作業ブランチを作ると未登録の宣言が worktree へ移る", [run(setup, "create", "setup").status, existsSync(join(setupWt, ".claude/branch-release-workflow.json")), existsSync(join(setup, ".claude/branch-release-workflow.json"))], [0, true, false]);
-g(setupWt, "add", ".claude/branch-release-workflow.json");
+eq("branch-guard/AC-11 作業ブランチを作ると未登録の宣言が worktree へ移る", [run(setup, "create", "setup").status, existsSync(join(setupWt, ".branch-release-workflow.json")), existsSync(join(setup, ".branch-release-workflow.json"))], [0, true, false]);
+g(setupWt, "add", ".branch-release-workflow.json");
 g(setupWt, "commit", "-q", "-m", "宣言");
 eq("branch-guard/AC-11 commit した宣言は整合検査を通る", run(setupWt, "check").status, 0);
+
+// 旧パスだけの宣言（brw-core-slim 6.2・要件 5.6）: 書き込みは deny、brw の直接の実行は副作用の前に止まる。読み取りは通す
+{
+  const legacyDev = mkRepo("dev/foo", null);
+  mkdirSync(join(legacyDev, ".claude"));
+  writeFileSync(join(legacyDev, ".claude/branch-release-workflow.json"), JSON.stringify(cfg));
+  g(legacyDev, "add", ".claude/branch-release-workflow.json");
+  g(legacyDev, "commit", "-q", "-m", "旧パスの宣言");
+  // 書き込みの前後を比べる材料（refs・worktree の一覧・.git の中身・.worktree の有無）
+  const tree = (dir, p = join(dir, ".git"), out = []) => {
+    for (const e of readdirSync(p, { withFileTypes: true })) {
+      const f = join(p, e.name);
+      out.push(f.slice(dir.length));
+      if (e.isDirectory() && e.name !== "objects") tree(dir, f, out);
+    }
+    return out;
+  };
+  const snap = (dir) => JSON.stringify([
+    spawnSync("git", ["for-each-ref", "--format=%(refname)"], { cwd: dir, encoding: "utf8" }).stdout,
+    spawnSync("git", ["worktree", "list", "--porcelain"], { cwd: dir, encoding: "utf8" }).stdout,
+    tree(dir).sort(),
+    existsSync(join(dir, ".worktree")),
+  ]);
+  const before = snap(legacyDev);
+  const refused = [
+    ["create", "x"], ["resume", "dev/foo"], ["finish"], ["pr", "--completion", "c", "--verification", "v"],
+    ["work", "start"], ["work", "ready", "--work", "w-0000000000-00000000", "--completion", "c", "--verification", "v"],
+  ].map((args) => { const r = run(legacyDev, ...args); return [args[0], r.status, r.stderr.includes("旧パス"), snap(legacyDev) === before]; });
+  eq("branch-guard/6.2 旧パスだけの宣言では create・resume・finish・pr・work start・work ready が終了コード 1 で、何も作らず止まる", refused, [
+    ["create", 1, true, true], ["resume", 1, true, true], ["finish", 1, true, true], ["pr", 1, true, true], ["work", 1, true, true], ["work", 1, true, true],
+  ]);
+  const chk = run(legacyDev, "check");
+  eq("branch-guard/6.2 旧パスだけの宣言では check が移す手順を 1 件示し、終了コード 1 になる", [chk.status, chk.stdout.includes("git mv .claude/branch-release-workflow.json .branch-release-workflow.json")], [1, true]);
+  eq("branch-guard/6.2 旧パスだけの宣言の commit・push は deny、読み取りは通る", [d("git commit -m x", legacyDev), d("git push origin dev/foo", legacyDev), d("git status", legacyDev), run(legacyDev, "guard", "git commit -m x").status], ["deny", "deny", "allow", 1]);
+  eq("branch-guard/6.2 旧パスだけの宣言の検出は新しいパスの宣言があれば偽になる", [legacyOnlyDeclaration(legacyDev), (() => { writeFileSync(join(legacyDev, ".branch-release-workflow.json"), JSON.stringify(cfg)); return legacyOnlyDeclaration(legacyDev); })()], [true, false]);
+  const plainDev = mkRepo("dev/foo", null);
+  eq("branch-guard/6.2 宣言も旧パスも無いリポジトリは通常どおり通す（deny にしない）", d("git commit -m x", plainDev), "allow");
+}
 
 // push 後の片付けと再開。一時の bare リポジトリを origin にする
 const remote = mkdtempSync(join(tmpdir(), "brw-remote-"));
@@ -410,15 +452,19 @@ import * as lib from "../scripts/lib.mjs";
   // 要件 1.1, 1.3: ルート宣言を優先し、旧パスだけでも既存の書式で読む
   const both = mkRepo("dev/foo", base);
   writeFileSync(join(both, ".branch-release-workflow.json"), JSON.stringify({ ...base, baseBranch: "root-base" }));
-  eq("enforcement/6.3 ルート宣言と旧宣言が両方あればルートを優先する", [lib.loadConfig(both).config.baseBranch, lib.loadConfig(both).legacy], ["root-base", false]);
-  const legacyOnly = mkRepo("dev/foo", base);
-  eq("enforcement/6.3 旧パスだけの宣言も既存の書式で読み込む", [lib.loadConfig(legacyOnly).config.baseBranch, lib.loadConfig(legacyOnly).legacy], ["develop", true]);
-  // 要件 2.14, 2.16: 旧パスの宣言でも commit の項目を読む（省略は有効、false の明示だけが無効、非真偽値は読み込み時に拒否）
+  // 旧パスの宣言は読まない（brw-core-slim 6.2）。新しいパスがあれば旧パスは見ない（mkRepo が .claude を作っている）
+  writeFileSync(join(both, ".claude/branch-release-workflow.json"), JSON.stringify(base));
+  eq("enforcement/6.3 ルート宣言があれば旧パスは見ず、旧パスだけの状態にもならない", [lib.loadConfig(both).config.baseBranch, lib.legacyOnlyDeclaration(both)], ["root-base", false]);
+  const legacyOnlyRepo = mkRepo("dev/foo", null);
+  mkdirSync(join(legacyOnlyRepo, ".claude"));
+  writeFileSync(join(legacyOnlyRepo, ".claude/branch-release-workflow.json"), JSON.stringify(base));
+  eq("enforcement/6.3 旧パスだけの宣言は読まず、legacyOnlyDeclaration で検出する", [lib.loadConfig(legacyOnlyRepo).config, lib.legacyOnlyDeclaration(legacyOnlyRepo)], [null, true]);
+  // 要件 2.14, 2.16: 宣言でも commit の項目を読む（省略は有効、false の明示だけが無効、非真偽値は読み込み時に拒否）
   const legacyCommit = (a) => lib.loadConfig(mkRepo("dev/foo", a === undefined ? base : { ...base, autoApprove: a }));
   const commitOf = (a) => lib.autoApproveOf(legacyCommit(a).config, true).commit;
-  eq("enforcement/2.14 旧パスの宣言で commit の省略・true は有効、false だけが無効になる", [commitOf(undefined), commitOf({ commit: true }), commitOf({ commit: false }), commitOf({ push: false })], [true, true, false, true]);
+  eq("enforcement/2.14 宣言で commit の省略・true は有効、false だけが無効になる", [commitOf(undefined), commitOf({ commit: true }), commitOf({ commit: false }), commitOf({ push: false })], [true, true, false, true]);
   const legacyNo = legacyCommit({ commit: "no" });
-  eq("enforcement/2.14 旧パスの宣言で commit が真偽値でなければ読み込み時に拒否する", [legacyNo.config === undefined, typeof legacyNo.error === "string" && legacyNo.error.includes("autoApprove.commit は true / false にしてください")], [true, true]);
+  eq("enforcement/2.14 宣言で commit が真偽値でなければ読み込み時に拒否する", [legacyNo.config === undefined, typeof legacyNo.error === "string" && legacyNo.error.includes("autoApprove.commit は true / false にしてください")], [true, true]);
   // 要件 2.1, 6.3: 恒常的な分岐元は baseBranch と固定名の baseBranches から解決する
   eq("enforcement/1.3 恒常的な分岐元は baseBranch と baseBranches の重複なしの和", lib.normalizeConfig({ ...base, baseBranches: ["staging", "develop"] }).permanentBases, ["develop", "staging"]);
   eq("enforcement/1.3 baseBranches にパターンや空文字は書けない", [validateConfig({ ...base, baseBranches: ["rel/*"] }).length, validateConfig({ ...base, baseBranches: [""] }).length, validateConfig({ ...base, baseBranches: "x" }).length, validateConfig({ ...base, baseBranches: ["staging"] }).length], [1, 1, 1, 0]);

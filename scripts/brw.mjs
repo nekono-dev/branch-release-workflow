@@ -22,7 +22,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONFIG_REL, configRel, branchBase, checkName, classifyBranch, configCommitted, currentBranch, git, loadConfig, matchesAny, repoRoot, scanWorkflows, undeclaredCiBranches, worktrees } from "./lib.mjs";
+import { CONFIG_REL, configRel, branchBase, checkName, classifyBranch, configCommitted, currentBranch, git, legacyOnlyDeclaration, LEGACY_CONCLUSION, LEGACY_MOVE_COMMAND, LEGACY_REASON, loadConfig, matchesAny, repoRoot, scanWorkflows, undeclaredCiBranches, worktrees } from "./lib.mjs";
 import { remainderGuidanceForCwd } from "./agent-hooks.mjs";
 import { decide } from "./decide.mjs";
 import { mainWorktreeOf, visible } from "./work-remainder.mjs";
@@ -63,6 +63,11 @@ function fail(msg, code = 1, next = null) {
   const [line, ...rest] = String(msg).split("\n").map((l) => l.trim()).filter((l) => l !== "");
   console.error(render({ line: line ?? "操作を止めました", command: next ?? `${BRW_RUN} check`, reason: rest[0] }));
   process.exit(code);
+}
+
+// 旧パスだけの宣言では、書き込みを行う前に止める（brw-core-slim 6.2・要件 5.6）。何も作らず、check の 1 件（移す手順）を示して終了コード 1 にする
+function refuseLegacyOnly(root) {
+  if (legacyOnlyDeclaration(root)) fail(`${LEGACY_CONCLUSION}\n${LEGACY_REASON}`, 1, `${BRW_RUN} check`);
 }
 
 // 作業ブランチ名の接頭辞（workBranches の最初の "xxx/*" 形式）
@@ -133,6 +138,7 @@ function baseValueOf(args, usage) {
 
 async function create(args) {
   const root = repoRoot(process.cwd()) ?? fail("git リポジトリ内で実行してください。", 2);
+  refuseLegacyOnly(root);
   const config = need(root);
   // --base は全件を副作用の前に検査する（値の欠落・空・"--" 始まり・異なる値の重複は使い方の誤り）
   let name, base = baseValueOf(args, "create <名前> [--base <ブランチ>] [--carry]") ?? config.baseBranch, carry = false;
@@ -233,6 +239,7 @@ function finish(args) {
   const cwd = process.cwd();
   repoRoot(cwd) ?? fail("git リポジトリ内で実行してください。", 2);
   const [main, ...others] = worktrees(cwd);
+  refuseLegacyOnly(main.path);
   const config = need(main.path);
   // 知らない "--" 付きの引数（削除した --merged を含む）は、ブランチとして扱わず使い方の誤りにする（brw-core-slim 5.2）
   const unknown = args.find((a) => a.startsWith("--") && a !== "--base");
@@ -298,6 +305,7 @@ async function resume(args) {
   const cwd = process.cwd();
   repoRoot(cwd) ?? fail("git リポジトリ内で実行してください。", 2);
   const [main, ...others] = worktrees(cwd);
+  refuseLegacyOnly(main.path);
   const config = need(main.path);
   // --all は引数なしの一覧だけに使える（ブランチ名と同時に指定すると使い方の誤り）
   const all = args.includes("--all");
@@ -393,6 +401,11 @@ function restoreBase(mainPath, config, branch) {
 async function check(args = []) {
   if (args.some((arg) => arg !== "--branches-only")) fail("使い方: check [--branches-only]", 2);
   const root = repoRoot(process.cwd()) ?? fail("git リポジトリ内で実行してください。", 2);
+  // 旧パスだけの宣言は、新しい形への更新手順（移す 1 件）を示して止める（brw-core-slim 6.2・要件 5.6）。setup の注意文の案内先
+  if (legacyOnlyDeclaration(root)) {
+    console.log(renderMessage(`${LEGACY_CONCLUSION}\n${LEGACY_REASON}`, LEGACY_MOVE_COMMAND));
+    return 1;
+  }
   const config = need(root);
   const findings = [];
   if (!configCommitted(root))

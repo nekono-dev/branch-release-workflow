@@ -2,7 +2,7 @@
 // 利用者の端末で確認してから squash でマージする CLI（runPrMerge）を持つ。
 // judgeMerge は通信・Git・ファイルに触れない。runPrMerge は読み取りと、利用者が y と答えた後の 1 回のマージだけを行う（状態ファイル・ブランチの削除はしない）。
 import { createInterface } from "node:readline/promises";
-import { classifyBranch, git, loadConfig, repoRoot } from "./lib.mjs";
+import { classifyBranch, git, legacyOnlyDeclaration, LEGACY_CONCLUSION, LEGACY_REASON, loadConfig, repoRoot } from "./lib.mjs";
 import { renderMessage } from "./guidance.mjs";
 import { BRW_RUN } from "./brw-cmd.mjs";
 import { defaultSession } from "./publish-cli.mjs";
@@ -175,6 +175,8 @@ export async function runPrMerge(args = [], deps = {}) {
   // ② 宣言と origin の GitHub リポジトリを読む（宣言が無い・不正、GitHub 以外の origin は実行しない）
   const root = repoRoot(d.cwd);
   if (!root) return fail(d.io, "git リポジトリ内で実行してください。");
+  // 旧パスだけの宣言は、GitHub へのマージより前に止める（brw-core-slim 6.2・要件 5.6）
+  if (legacyOnlyDeclaration(root)) return fail(d.io, `${LEGACY_CONCLUSION}\n${LEGACY_REASON}`);
   const loaded = loadConfig(root);
   if (loaded.error || !loaded.config) {
     return fail(d.io, loaded.error ?? "宣言ファイルがありません。取り込み先の規則を確認できないため、マージしません。");

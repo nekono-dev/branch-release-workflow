@@ -26,8 +26,8 @@ const mkRepo = () => {
   const d = mkdtempSync(join(tmpdir(), "brw-cli-surface-"));
   g(d, "init", "-q", "-b", "develop");
   mkdirSync(join(d, ".claude"));
-  writeFileSync(join(d, ".claude/branch-release-workflow.json"), JSON.stringify(CFG));
-  g(d, "add", ".claude/branch-release-workflow.json");
+  writeFileSync(join(d, ".branch-release-workflow.json"), JSON.stringify(CFG));
+  g(d, "add", ".branch-release-workflow.json");
   g(d, "commit", "-q", "-m", "宣言");
   g(d, "remote", "add", "origin", GH_SSH);
   g(d, "checkout", "-q", "-b", "dev/foo");
