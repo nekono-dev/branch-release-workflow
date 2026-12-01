@@ -14,10 +14,10 @@
   - _Requirements: 6.3_
 
 - [ ] 2. 核の切り離しを行う（周辺モジュールを消す前に、核の import を外す）
-- [ ] 2.1 宣言の読み込みから preview・deploy を外し、読み捨てを加える
+- [x] 2.1 宣言の読み込みから preview・deploy を外し、読み捨てを加える
   - 検証と既定値から `preview`・`deploy` を外し、正規化の展開より前に除く（完了の判定: `preview`・`deploy` を含む宣言で検証が空配列を返し、結果に両項目が残らない）
   - `loadConfig` が、生の宣言にあった `preview`・`deploy` の項目名を `ignored` として返す（完了の判定: 含む宣言で `["preview", "deploy"]` の一部を返し、含まない宣言で空配列）
-  - 配備・プレビューだけが使う補助関数と import（`parseJsonc`・変数の解決・URL の補助・`validateDeploy` など）を外す。`aliasOf` は残す（完了の判定: `lib.mjs` に削除対象の関数が無く、`aliasOf` が残る）
+  - 配備・プレビューだけが使う補助関数のうち、削除対象のモジュールが import していないもの（`validateDeploy`・`DEFAULT_BRW_SOURCE`・`PROVIDERS` など）を外す。`aliasOf` は残す（完了の判定: これらが `lib.mjs` に無く、`aliasOf` が残る）。まだ別のモジュールが import している補助関数（`parseJsonc`・`resolveVars`・`lookupVar`・`varNames`・`VAR_RE`・`configVarNames`・`urlHost`・`deliveryOf`・`previewAliasOf`・`ghCache` と不要になる `spawnSync` の import）は 4.1 で外す
   - _Boundary: C1 宣言の読み込み_
   - _Depends: 1.1_
   - _Requirements: 1.2, 2.1, 5.1, 5.2, 5.3, 5.4_
@@ -104,6 +104,7 @@
 - [ ] 4. 周辺モジュール・資料・宣言例・メタデータを削除する
 - [ ] 4.1 周辺モジュールのファイルを削除する
   - `scripts/providers/`（4 ファイル）・`scripts/deploy/cloudflare-workers.mjs`・`scripts/ruleset-apply.mjs`・`scripts/ruleset-choice.mjs`・`scripts/ruleset-inspect.mjs`・`scripts/ruleset-preflight.mjs`・`references/cloudflare-previews.md` を削除する（完了の判定: これらが存在せず、`tests/selftest.mjs` が読み込める）
+  - 上の削除で import 元が無くなった `lib.mjs` の補助関数（2.1 で残したもの）を削除する（完了の判定: `lib.mjs` に `parseJsonc`・`resolveVars`・`lookupVar`・`varNames`・`VAR_RE`・`configVarNames`・`urlHost`・`deliveryOf`・`previewAliasOf`・`ghCache` が無く、`aliasOf` が残り、これらが無いことを確かめる試験が `tests/lib-declaration.mjs` にある）
   - _Boundary: C6 周辺モジュール_
   - _Depends: 3.1, 3.2, 3.3_
   - _Requirements: 1.2, 2.1, 3.1, 4.4_
@@ -185,3 +186,4 @@
 ## Implementation Notes
 - 1.1 基準（2026-12-01、削除前の `main` 取り込み後の `dev/simplify-discovery-roadmap`）: `node tests/selftest.mjs` は終了コード 0、約 3 分、成功 3798 件・失敗 0 件（`すべて成功`）。残す振る舞いの試験の系統（件数）: 拒否・判定 = enforcement(628)・branch-gate(330)・branch-guard(74)・decision、作成・再開 = brw-branch-gate・integration(169)・stop-observe、公開・PR = brw-pr-handoff(561)・base-pr-observe(91)・pr-merge(80)、片付け = cleanup・remainder-guidance・work-remainder、導入 = hook-install(32)・hook-diagnose(44)・setup-cli、`--branches-only` = setup-cli・instructions(119)。削除対象の系統: ruleset(52)・ruleset-int(32)・inspect(40)・preflight(32)・preview(39) ほか。
 - 1.2 `BRW_` で始まる変数を読む `gh` の呼び出しは、`scripts/` に無い（該当は `BRW_NO_GH`＝gh を使わない試験用の印と、削除対象の `deploy/cloudflare-workers.mjs` の子プロセスへの変数の付与だけ）。`ghEnv` の除外の列挙は `BRW_SETUP_GH_TOKEN`・`BRW_WORK_GH_TOKEN` の 2 つ（2.5 で `BRW_` の接頭辞の規則に替える）。
+- 2.1 の計画の修正（2026-12-01）: 2.1 の「補助関数の削除」は、削除対象のモジュール（providers・deploy）と `brw.mjs`・`selftest.mjs` がまだ import しているため完了できず、後から消す担当のタスクも無かった（レビューで判明）。import 元が無くなる 4.1 へ移した。要件・設計は変えていない。

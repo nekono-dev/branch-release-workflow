@@ -61,24 +61,33 @@ export function globToRegExp(glob) {
 
 export const matchesAny = (globs, branch) => globs.some((g) => globToRegExp(g).test(branch));
 
-// 宣言ファイルを読み込む。無ければ { config: null }、不正なら { error } を返す
+// 削除済みの機能（プレビュー・配備）の宣言の項目。検証・既定値・案内に使わず、読み捨てる
+export const DROPPED_KEYS = ["preview", "deploy"];
+
+// 生の宣言から読み捨てる項目を取り除く。オブジェクトでなければそのまま返す
+const withoutDropped = (raw) => (typeof raw === "object" && raw !== null && !Array.isArray(raw) ? Object.fromEntries(Object.entries(raw).filter(([k]) => !DROPPED_KEYS.includes(k))) : raw);
+
+// 生の宣言にあった読み捨て項目の名前（DROPPED_KEYS の順）
+const droppedIn = (raw) => (typeof raw === "object" && raw !== null && !Array.isArray(raw) ? DROPPED_KEYS.filter((k) => k in raw) : []);
+
+// 宣言ファイルを読み込む。無ければ { config: null }、不正なら { error } を返す。ignored は読み捨てた項目名
 export function loadConfig(root) {
   const rel = configRel(root);
   const path = join(root, rel);
   const legacy = rel === LEGACY_CONFIG_REL;
-  if (!existsSync(path)) return { config: null, path, legacy };
+  if (!existsSync(path)) return { config: null, path, legacy, ignored: [] };
   let raw;
   try {
     raw = JSON.parse(readFileSync(path, "utf8"));
   } catch (e) {
-    return { error: `${rel} の JSON が不正です: ${e.message}`, path, legacy };
+    return { error: `${rel} の JSON が不正です: ${e.message}`, path, legacy, ignored: [] };
   }
+  const ignored = droppedIn(raw);
   const errors = validateConfig(raw);
-  if (errors.length) return { error: `${rel} が不正です:\n- ${errors.join("\n- ")}`, path, legacy };
-  return { config: normalizeConfig(raw), path, legacy };
+  if (errors.length) return { error: `${rel} が不正です:\n- ${errors.join("\n- ")}`, path, legacy, ignored };
+  return { config: normalizeConfig(raw), path, legacy, ignored };
 }
 
-const PROVIDERS = ["none", "url-template", "cloudflare-previews"];
 export const PR_LANGUAGES = ["ja", "en"];
 
 export function validateConfig(c) {
@@ -128,70 +137,17 @@ export function validateConfig(c) {
       else if (!PR_LANGUAGES.includes(v)) errs.push(`pullRequest.language は ${PR_LANGUAGES.join(" / ")} のいずれかにしてください`);
     }
   }
-  if (c.preview !== undefined) {
-    const p = c.preview;
-    const provider = p.provider ?? (p.urlTemplate ? "url-template" : "none");
-    if (!PROVIDERS.includes(provider)) errs.push(`preview.provider は ${PROVIDERS.join(" / ")} のいずれかにしてください`);
-    if (provider !== "none" && typeof p.urlTemplate !== "string") errs.push("preview.urlTemplate が必要です（{alias} を含める）");
-    if (typeof p.urlTemplate === "string" && !p.urlTemplate.includes("{alias}")) errs.push("preview.urlTemplate には {alias} を含めてください");
-    if (p.aliasStripPrefix !== undefined && typeof p.aliasStripPrefix !== "string") errs.push("preview.aliasStripPrefix は文字列にしてください");
-    const targets = c.deploy?.targets && typeof c.deploy.targets === "object" ? Object.keys(c.deploy.targets) : null;
-    if (p.target !== undefined && (typeof p.target !== "string" || !targets?.includes(p.target)))
-      errs.push(`preview.target は deploy.targets の名前（${targets?.join(" / ") || "deploy が無い"}）にしてください`);
-    if (p.target === undefined && targets && provider === "cloudflare-previews") errs.push("deploy.targets があるときは preview.target（プレビューを作る配備先）が必要です");
-  }
-  if (c.deploy !== undefined) errs.push(...validateDeploy(c.deploy));
+  // 削除済みの項目（preview・deploy）は検証しない
   return errs;
 }
 
-// ---- 配備先（deploy） ------------------------------------------------------
-
-export const DEFAULT_BRW_SOURCE = { repository: "https://github.com/nekono-dev/branch-release-workflow.git", ref: "main" };
-const DEPLOY_PROVIDERS = ["cloudflare-workers"];
-
-function validateDeploy(dp) {
-  const errs = [];
-  if (typeof dp !== "object" || dp === null || Array.isArray(dp)) return ["deploy はオブジェクトにしてください"];
-  const str = (v) => typeof v === "string" && v.length > 0;
-  if (!DEPLOY_PROVIDERS.includes(dp.provider)) errs.push(`deploy.provider は ${DEPLOY_PROVIDERS.join(" / ")} にしてください`);
-  if (!str(dp.template)) errs.push("deploy.template（wrangler 設定のテンプレートのパス）が必要です");
-  for (const k of ["output", "renderHook"]) if (dp[k] !== undefined && !str(dp[k])) errs.push(`deploy.${k} は空でない文字列にしてください`);
-  if (dp.brwSource !== undefined) {
-    const s = dp.brwSource;
-    if (typeof s !== "object" || s === null) errs.push("deploy.brwSource はオブジェクトにしてください（repository・ref）");
-    else {
-      if (s.repository !== undefined && !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\.git$/.test(s.repository)) errs.push("deploy.brwSource.repository は https://github.com/<owner>/<repo>.git の形にしてください");
-      if (s.ref !== undefined && !(str(s.ref) && (/^[0-9a-f]{40}$/.test(s.ref) || validBranchName(s.ref)))) errs.push("deploy.brwSource.ref はブランチ名か 40 桁のコミットにしてください");
-    }
-  }
-  const t = dp.targets;
-  if (typeof t !== "object" || t === null || Array.isArray(t) || !Object.keys(t).length) errs.push("deploy.targets に配備先を1つ以上書いてください");
-  else
-    for (const [name, v] of Object.entries(t)) {
-      const at = `deploy.targets.${name}`;
-      if (!/^[a-z][a-z0-9-]*$/.test(name)) errs.push(`${at}: 配備先の名前は英小文字・数字・ハイフンにしてください`);
-      if (typeof v !== "object" || v === null) { errs.push(`${at} はオブジェクトにしてください`); continue; }
-      if (!Array.isArray(v.branches) || !v.branches.length || v.branches.some((b) => !str(b))) errs.push(`${at}.branches は1つ以上の文字列の配列にしてください`);
-      if (v.worker !== undefined && !str(v.worker)) errs.push(`${at}.worker は空でない文字列にしてください`);
-      if (v.customDomain !== undefined && !(str(v.customDomain) && !/:\/\/|\//.test(v.customDomain))) errs.push(`${at}.customDomain はホスト名だけを書いてください（https:// や / を含めない）`);
-    }
-  return errs;
-}
-
-// git check-ref-format --branch 相当の簡易判定（git を呼ばずに検証するため）
-const validBranchName = (b) => !/(^[-/.]|\.\.|[\s~^:?*[\\]|@\{|\/\/|[/.]$|\.lock$)/.test(b);
-
-export function normalizeConfig(c) {
-  const preview = c.preview
-    ? { provider: c.preview.provider ?? (c.preview.urlTemplate ? "url-template" : "none"), ...c.preview }
-    : { provider: "none" };
-  const deploy = c.deploy
-    ? { output: "wrangler.jsonc", ...c.deploy, brwSource: { ...DEFAULT_BRW_SOURCE, ...(c.deploy.brwSource ?? {}) } }
-    : undefined;
+export function normalizeConfig(raw) {
+  // 展開（...c）より前に読み捨ての項目を除く。結果に preview・deploy を残さない
+  const c = withoutDropped(raw);
   // 片付けは省略時に有効（false の明示だけが無効）、PR 本文の言語は省略時に日本語
   const afterPublish = { cleanup: c.afterPublish?.cleanup !== false };
   const pullRequest = { language: c.pullRequest?.language ?? "ja" };
-  const n = { baseBranch: "develop", maxNameLength: 54, ...c, preview, afterPublish, pullRequest, ...(deploy ? { deploy } : {}) };
+  const n = { baseBranch: "develop", maxNameLength: 54, ...c, afterPublish, pullRequest };
   // 恒常的な分岐元は baseBranch と固定名の baseBranches だけ（一時的な brwBase は含めない）
   return { ...n, permanentBases: [...new Set([n.baseBranch, ...(c.baseBranches ?? [])])] };
 }
