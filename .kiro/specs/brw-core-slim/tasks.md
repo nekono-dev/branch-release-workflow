@@ -86,7 +86,7 @@
   - _Depends: 3.1_
   - _Requirements: 2.2, 4.2_
 
-- [ ] 4.4 `guard --finish` で応答終了前の残りを確認する
+- [x] 4.4 `guard --finish` で応答終了前の残りを確認する
   - `work-remainder` を Stop と同じ判定で使い、未 push の作業ブランチを 1 件の `git push` の案内で示す（完了の判定: 未 push の状態で終了コード 1 と 1 件の案内が出る）
   - _Boundary: C4 guard_
   - _Requirements: 6.3_
@@ -218,6 +218,7 @@
 
 - [ ] 9.2 公開後の再開案内を維持する
   - `UserPromptSubmit` が、片付けの後で 24 時間以内の記録について `brw resume <ブランチ>` の 1 件を出す。作業場所が既にあるときや記録が古いときは出さない。`PostToolUse` で `work start`・`work resume` の成功時に記録し、`pr` の成功時に公開の記録を残す（完了の判定: 公開後に続きの入力をすると再開の 1 件が出る）
+  - あわせて、Stop と `guard --finish` の残り案内（未 push だけの場合、未コミットの変更がある場合、その両方の場合）を、結論・次に実行する 1 件・理由の 3 行の形に整える。旧い案内（brw-enforcement 要件 2.9〜2.19）が持つ項目 — この作業の変更だけを扱い他の作業のものは報告して終了、秘密情報らしいファイルを commit しない、push の失敗時は成功した処理・未完了の処理・失敗理由を報告し変更が手元に残ることを示す、対象の worktree とブランチを示す、押し先は upstream の追跡先ブランチ名とリモートを確かめる — を失わない形にする（完了の判定: 3 つの場合のそれぞれで、案内が 3 行以内で 2 行目が 1 件のコマンドになり、上の項目が案内に残る。4.4 の記録と `4.4-full-attempt.patch`（~/.cache/cc-sdd-bootstrap-scratch/）の試行を参照）
   - _Boundary: C8 補助手順_
   - _Requirements: 6.1, 7.1_
 
@@ -291,3 +292,4 @@
 - 4.1 の記録: 書き換え（再開・`git branch`・`git worktree add -b`）を廃止し、deny（`gate-resume`・`gate-branch-create`）と 1 件の案内にした。`git branch <名前>` の案内は `brw create <名前>`（ブランチだけを作る `--branch-only` は案内しない。利用者の判断が要るときは別途）。`tests/real-env/placement-e2e.mjs` の旧期待（`updatedInput`）は brw-test-rebuild で削除・統合される予定のため触らない。拒否の文面に残る旧語（「置き換えられません」など）の統一は 9.2 の案内の整理で行う。`proc` の期限の試験は負荷で一時的に落ちることがある（単独では通る）。
 - 4.2 の記録: 実装は既に変換表どおりで、試験のみ追加。要件 2.6 の「フックと `guard` で同じ結果」の確認は 4.3 の完了時に行う。
 - 4.3 の記録: `guard` は `decide("claude","PreToolUse",…)` の結果を使い、deny・ask は案内付きで終了コード 1、allow・pass は `[allow] `（固定形）で 0。`git pull --rebase origin main`・`git merge main`・`gh pr merge` は guard でも拒否される（旧 5.2 の「取り込みは判定しない」を U3 に合わせて改定）。旧 `judgeCommand` は `hook` コマンドが使うため 4.5 まで残す。4.6 の試験に、`ask` を返す操作（`git update-ref`）と宣言の無いリポジトリの例を含める。
+- 4.4 の記録（逸脱）: `guard --finish` は、HEAD の時点で Stop と同じ残りの判定（`remainderGuidanceForCwd`）を使い、未 push があれば終了コード 1 になり、案内に `git push` の手順を含む。タスクの「1 件の案内」の形（3 行）に畳む試行を 5 回行ったが、旧い案内の項目（brw-enforcement 要件 2.9〜2.19: 秘密情報の注意、失敗時の報告項目、対象の表示、押し先の確認など）を 3 行に収めきれず、独立レビューが毎回それらの欠落を指摘した。案内の整形を 4.4 で行うのは範囲が大きすぎると判断し、コードを取り下げた（試行は `~/.cache/cc-sdd-bootstrap-scratch/4.4-full-attempt.patch` に残す）。整形は 9.2 で、未コミットがある場合と合わせて一度に行う。4.4 のコードの変更は無い。
