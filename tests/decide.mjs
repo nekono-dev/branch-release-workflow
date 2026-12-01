@@ -473,6 +473,43 @@ export const runDecideChecks = async (eq) => {
       r.cleanup();
     }
   }
+  // 通常の経路（例外なし）: リポジトリを特定できない不正な入力は従来どおり pass（enforcement 6.1）。
+  // 宣言のあるリポジトリの Bash で command を確定できないときは deny（brw-core-slim 3.4）
+  {
+    const r = repoOf();
+    const plain = mkRepoWithRemote({ branch: "dev/foo", config: null, register: true });
+    const broken = mkRepoWithRemote({ branch: "dev/foo", config: null, register: true });
+    writeFileSync(join(broken.dir, ".branch-release-workflow.json"), "{ broken");
+    try {
+      const unidentified = [
+        ["入力が JSON として不正", "{"], ["入力が空文字", ""], ["入力が null", "null"], ["入力が配列", [1, 2]], ["入力が数値", 5],
+        ["tool_name の欠落（宣言の無いリポジトリ）", { tool_input: { command: "git push origin dev/foo" }, cwd: plain.dir }],
+        ["cwd が無い Bash の tool_input 欠落", { tool_name: "Bash" }],
+        ["宣言の無いリポジトリの Bash の tool_input 欠落", { tool_name: "Bash", cwd: plain.dir }],
+      ];
+      const undecidable = [
+        ["宣言のあるリポジトリの tool_name の欠落", { tool_input: { command: "git push origin main" }, cwd: r.dir }],
+        ["宣言のあるリポジトリの tool_name が数値", { tool_name: 1, tool_input: {}, cwd: r.dir }],
+        ["宣言が壊れたリポジトリの Bash の tool_input が無い", { tool_name: "Bash", cwd: broken.dir }],
+        ["宣言のあるリポジトリの Bash の tool_input が無い", { tool_name: "Bash", cwd: r.dir }],
+        ["宣言のあるリポジトリの Bash の command が文字列でない", { tool_name: "Bash", tool_input: { command: 5 }, cwd: r.dir }],
+      ];
+      for (const host of ["claude", "codex"]) {
+        for (const [label, input] of unidentified) eq(`decide 通常の経路 ${host}: ${label}は pass`, [decide(host, "PreToolUse", input).verdict], ["pass"]);
+        for (const [label, input] of undecidable) {
+          const d = decide(host, "PreToolUse", input);
+          eq(`decide 通常の経路 ${host}: ${label}は deny`, [d.verdict, d.code], ["deny", "internal-error"]);
+        }
+      }
+      // 既知の形ではない（形は確定している）ツール名は、従来どおり pass（宣言の無い操作として扱わない）
+      const unknown = decide("claude", "PreToolUse", { tool_name: "SomethingUnknown", tool_input: {}, cwd: r.dir });
+      eq("decide 通常の経路: 形が確定した未知のツール名は従来どおり pass", [unknown.verdict], ["pass"]);
+    } finally {
+      r.cleanup();
+      plain.cleanup();
+      broken.cleanup();
+    }
+  }
 };
 
 // 単独実行: `node tests/decide.mjs`

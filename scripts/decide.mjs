@@ -726,19 +726,32 @@ export function decide(host, event, input) {
 }
 
 /** 判定の本体（decide の結果に guidance の既定値を足す前の形）。 */
+// 形を確定できない入力: 作業ディレクトリが宣言のある（宣言が壊れている場合を含む）リポジトリなら止め、それ以外は従来どおり通す（brw-core-slim 3.4・3.5、enforcement 6.1）
+function undecidableShape(cwd) {
+  if (cwd === null) return PASS;
+  const root = repoRoot(cwd);
+  if (!root) return PASS;
+  const c = loadConfig(root);
+  return c.config || c.error ? internalErrorDecision() : PASS;
+}
+
 function decideInner(host, event, input) {
   try {
     if (!HOST_EVENTS[host]?.includes(event) || (event !== "PreToolUse" && event !== "PermissionRequest")) return PASS;
+    // JSON として不正・オブジェクトでない入力は、リポジトリを特定できないため従来どおり応答を返さない（enforcement 6.1）。
+    // ツール名・Bash の command を確定できない入力は、作業ディレクトリが宣言のあるリポジトリのときだけ止める（undecidableShape）
     let ev = input;
     if (typeof input === "string") {
       try { ev = JSON.parse(input); } catch { return PASS; }
     }
     if (!ev || typeof ev !== "object" || Array.isArray(ev)) return PASS;
-    const tool = ev.tool_name;
+    // 入力の項目は先にすべて読む（読みで例外が起きたら、下の catch で例外時の判定に任せる）
     const ti = ev.tool_input;
+    const tool = ev.tool_name;
     const cwd = typeof ev.cwd === "string" && ev.cwd !== "" ? ev.cwd : null;
+    if (typeof tool !== "string" || tool === "") return undecidableShape(cwd);
     if (tool === "Bash") {
-      if (!ti || typeof ti.command !== "string") return PASS;
+      if (!ti || typeof ti.command !== "string") return undecidableShape(cwd);
       // 作業ディレクトリが不明でも、git・gh を含まないコマンドは対象外
       if (cwd === null && !TOOLS_RE.test(ti.command)) return PASS;
       return judgeBash(ti.command, cwd, host, ti);

@@ -55,7 +55,7 @@
   - _Boundary: C1 判定器_
   - _Requirements: 1.4, 1.8_
 
-- [ ] 3.4 判定できないときは止める側に倒す
+- [x] 3.4 判定できないときは止める側に倒す
   - 対象のリポジトリ・ブランチ・送り先を確定できない操作を deny または ask にし、理由と 1 件のコマンドを示す（完了の判定: 確定できない入力で、通す判定にならない）
   - _Boundary: C1 判定器_
   - _Requirements: 1.8, 2.5_
@@ -286,3 +286,4 @@
 - 3.2 の追記（2026-12-01）: 独立レビュー（Codex）が 3 回続けて、案内の対象ディレクトリの食い違い（対象を落とす／`..` とシンボリックリンク／伏せ字／`CDPATH`）を別々に指摘した。原因調査の結論: 「元のコマンドの `cd`・`-C` のシェルでの意味を再現して対象を確定する」方針が原因で、例外を足しても収束しない。対象を移す構文は再現せず `brw check` にする方針に直す（要件 3.4 の範囲内。人間の判断は不要）。`targetMatches`・`targetVerified` の再現処理は整理する。
 - 3.2 の完了の記録（2026-12-01）: 独立レビュー 8 回（Codex）と原因調査 1 回を経た。教訓: (1) 案内の「対象ディレクトリ」を、元のコマンドの `cd`・`git -C` の意味を再現して確定する方針は収束しない。対象を移す構文は `brw check` にする。(2) `brw guard` は、フックと別の判定の入口（`denyOfCommand`）を持つため、フックだけを直すと抜けが出る。実装者が `env -C /other git switch -c` が `guard` を通る既存の不具合を見つけて直した。`guard` を `decide` に接続する 4.3 で、判定の入口を 1 つにする。4.3 の試験に、次の入力を入れること: `env -C /other git --work-tree /other switch -c dev/foo`・`env -C /other git --git-dir /other/.git switch -c dev/foo`・`git -c core.x=1 --work-tree /x checkout -b dev/foo`・`sudo git --work-tree /x switch -c dev/foo`、止めてはいけない入力 `git branch --list`・`git checkout main -- file`・`git worktree list`・`git switch dev/foo`。暫定の過剰拒否（`env -C /tmp git log --grep switch` が `guard` で止まる）は、4.3 の統一で解消を確認する。
 - 3.3 の記録: 実装は 3.1・3.2 で条件を満たしており、試験の追記のみ。レビューの指摘「旧置き場（`.claude/worktrees`）の worktree への path は 2 行目が `git worktree move` で `brw check` ではない」は、旧置き場専用の拒否（`gate-enter-legacy`）で移動手順を出す既存の規則のため範囲外とし、変更しない。
+- 3.4 の記録: 形を確定できない入力は、作業ディレクトリが宣言のある（壊れた宣言を含む）リポジトリのときだけ deny（`undecidableShape`）。JSON 不正・非オブジェクト・cwd 不明・宣言の無いリポジトリは、3.5 と enforcement 6.1 の契約どおり pass のまま。Git を起動できず `repoRoot` が null になる場合は未導入と区別できず pass になる（設計上の限界）。例外時の判定（`exceptionDecision`）は従来どおり形が不明なら deny。
