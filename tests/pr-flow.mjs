@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createGitHubSession } from "../scripts/github-client.mjs";
 import { BRW_RUN } from "../scripts/brw-cmd.mjs";
 import { runPr } from "../scripts/pr-flow.mjs";
+import { runWork } from "../scripts/publish-cli.mjs";
 import { bodyPathOf, UNFILLED_MARK } from "../scripts/pr-template.mjs";
 import * as publish from "../scripts/publish.mjs";
 import { RESUME_LINE_HEAD, readRecords } from "../scripts/resume-record.mjs";
@@ -316,6 +317,134 @@ export const runPrFlowChecks = async (eq) => {
       const x = await run(p, ["--title", "t"], { cwd: p.dir });
       eq("brw-pr-handoff/1.4 detached HEAD では、ブランチを確定できない理由と手順を示して止まり、書き込みは 0", [x.code, x.err.includes("detached HEAD"), x.err.includes("ブランチ"), p.fake.writeCount], [1, true, true, 0]);
       p.cleanup();
+    }
+    // ---- 承認の照合と失効（brw-core-slim 8.2）: 計画の後に変わった項目は実行せず、差の項目名を示す ----
+    // 作業を始めて準備まで進め、計画（--dry-run）を作る。準備は work の CLI（runWork）で行う
+    const readyFor = async (t) => {
+      const deps = { cwd: t.wt, session: () => t.session, stdinIsTTY: false, io: { out() {}, err() {} } };
+      if (await runWork(["start"], deps) !== 0) throw new Error("work start に失敗");
+      const id = publish.currentWork(t.wt).work.workId;
+      if (await runWork(["ready", "--work", id, "--completion", DONE, "--verification", VERIFY], deps) !== 0) throw new Error("work ready に失敗");
+      return id;
+    };
+    {
+      const t = setup();
+      const id = await readyFor(t);
+      const p = await run(t, ["--dry-run", "--work", id, "--title", "変更の要約"]);
+      eq("brw-core-slim/8.2 明示の --work で計画を作る（終了コード 0・計画 ID を出す）", [p.code, p.out.includes("計画 ID: ")], [0, true]);
+      gitOut(t.wt, "commit", "-q", "--allow-empty", "-m", "計画の後の commit");
+      const c = await run(t, ["--confirmed", "--work", id, "--title", "変更の要約"], { tty: true });
+      eq("brw-core-slim/8.2 headSha を変えた後の --confirmed は実行されず、差の項目名 headSha を示す（書き込み 0・遠隔に ref なし）", [c.code, c.err.includes("headSha"), t.fake.writeCount, remoteHas(t)], [1, true, 0, false]);
+      eq("brw-core-slim/8.2 差の後の案内は pr --dry-run の 1 件（同じ題名の引数を含む）", c.err.includes("pr --dry-run") && c.err.includes("--title"), true);
+      t.cleanup();
+    }
+    {
+      const t = setup();
+      const id = await readyFor(t);
+      await run(t, ["--dry-run", "--work", id, "--title", "変更の要約"]);
+      const c = await run(t, ["--confirmed", "--work", id, "--title", "別の題名"], { tty: true });
+      eq("brw-core-slim/8.2 題名を変えた --confirmed は止まり、差の項目名 title を示す（書き込み 0）", [c.code, c.err.includes("title"), t.fake.writeCount], [1, true, 0]);
+      t.cleanup();
+    }
+    {
+      const t = setup();
+      const id = await readyFor(t);
+      await run(t, ["--dry-run", "--work", id]);
+      const c = await run(t, ["--confirmed", "--work", id, "--title", "後から付けた題名"], { tty: true });
+      eq("brw-core-slim/8.2 題名なしで作った計画に後から題名を渡すと、差の項目 title で止まる（書き込み 0）", [c.code, c.err.includes("title"), t.fake.writeCount], [1, true, 0]);
+      t.cleanup();
+    }
+    {
+      const t = setup();
+      const id = await readyFor(t);
+      await run(t, ["--dry-run", "--work", id, "--title", "変更の要約"]);
+      publish.setRestrictions(t.wt, id, { noPr: true });
+      const c = await run(t, ["--confirmed", "--work", id, "--title", "変更の要約"], { tty: true });
+      eq("brw-core-slim/8.2 作業の禁止を後から加えた後の --confirmed は restrictions-changed で止まり、計画を失効させる（書き込み 0）", [c.code, c.err.includes("restrictions-changed"), t.fake.writeCount, publish.currentPlan(t.wt, id).plan ?? null], [1, true, 0, null]);
+      t.cleanup();
+    }
+    {
+      // 作業 ID が 0 件: 自動で選ばず brw resume の 1 件を示し、計画を作らない（dry-run・--confirmed の両方）
+      const t = setup();
+      const p = await run(t, ["--dry-run"]);
+      const c = await run(t, ["--confirmed"], { tty: true });
+      eq("brw-core-slim/8.2 作業 0 件の --dry-run は brw resume の 1 件を示し、計画を作らない", [p.code, p.err.includes(`${BRW_RUN} resume`), existsSync(publish.stateFileOf(t.wt))], [1, true, false]);
+      eq("brw-core-slim/8.2 作業 0 件の --confirmed も brw resume の 1 件を示し、書き込みしない", [c.code, c.err.includes(`${BRW_RUN} resume`), t.fake.writeCount], [1, true, 0]);
+      t.cleanup();
+    }
+    {
+      // 作業 ID が 2 件以上: 自動で選ばず work list の 1 件を示し、計画を作らない。--work で明示したあとにだけ計画を作る
+      const t = setup();
+      const first = await readyFor(t);
+      await runWork(["start"], { cwd: t.wt, session: () => t.session, stdinIsTTY: false, io: { out() {}, err() {} } });
+      const second = publish.currentWork(t.wt).work.workId;
+      await runWork(["ready", "--work", second, "--completion", DONE, "--verification", VERIFY], { cwd: t.wt, session: () => t.session, stdinIsTTY: false, io: { out() {}, err() {} } });
+      const p = await run(t, ["--dry-run"]);
+      eq("brw-core-slim/8.2 作業 2 件以上の --dry-run は work list の 1 件を示し、計画を作らない", [p.code, p.err.includes(`${BRW_RUN} work list`), publish.currentPlan(t.wt, first).plan ?? null, publish.currentPlan(t.wt, second).plan ?? null], [1, true, null, null]);
+      const c = await run(t, ["--confirmed"], { tty: true });
+      eq("brw-core-slim/8.2 作業 2 件以上の --confirmed も ID を選ばず work list の 1 件を示す（書き込み 0）", [c.code, c.err.includes(`${BRW_RUN} work list`), t.fake.writeCount], [1, true, 0]);
+      // 2 件目を始めたときに 1 件目は中断されているため、明示の再開（work resume）で計画できる状態にしてから指定する
+      await runWork(["resume", "--work", first], { cwd: t.wt, session: () => t.session, stdinIsTTY: false, io: { out() {}, err() {} } });
+      const q = await run(t, ["--dry-run", "--work", first]);
+      eq("brw-core-slim/8.2 2 件以上でも --work で明示したあとに計画を作る", [q.code, publish.currentPlan(t.wt, first).plan !== null], [0, true]);
+      t.cleanup();
+    }
+    // 承認の照合（8.2 の修正）: 対象リポジトリの ID を GitHub で取り直し、違えば push・PR の前に止まる
+    {
+      const t = setup();
+      const id = await readyFor(t);
+      await run(t, ["--dry-run", "--work", id, "--title", "変更の要約"]);
+      const orig = t.session;
+      const inner = t.fake;
+      // 同じ URL が別の ID のリポジトリに置き換わった応答を返す（GET /repos/acme/app だけ）
+      t.session = createGitHubSession({ host: "github.com", token: "test-token-swap", transport: async ({ method, path, body: b, host }) => (method === "GET" && path === "/repos/acme/app" ? { status: 200, body: { id: 9999, full_name: "acme/app" } } : inner.request(method, path, b, { host })) });
+      const c = await run(t, ["--confirmed", "--work", id, "--title", "変更の要約"], { tty: true });
+      eq("brw-core-slim/8.2 対象リポジトリの ID が計画と違う --confirmed は、差の項目 repoId で止まり、push・PR を行わない", [c.code, c.err.includes("repoId"), t.fake.writeCount, remoteHas(t)], [1, true, 0, false]);
+      t.session = orig;
+      const same = await run(t, ["--confirmed", "--work", id, "--title", "変更の要約"], { tty: true });
+      eq("brw-core-slim/8.2 同じ ID に戻れば、同じ --confirmed は進んで公開する（書き込みは成功分だけ）", [same.code, t.fake.writeCount > 0], [0, true]);
+      t.cleanup();
+    }
+    // 計画の後に push 先の URL を変えると、版（destination）の失効で止まる。URL を戻しても、失効した計画は使えない
+    {
+      const t = setup();
+      const id = await readyFor(t);
+      await run(t, ["--dry-run", "--work", id, "--title", "変更の要約"]);
+      gitOut(t.wt, "remote", "set-url", "--push", "origin", "git@github.com:acme/other.git");
+      const c = await run(t, ["--confirmed", "--work", id, "--title", "変更の要約"], { tty: true });
+      eq("brw-core-slim/8.2 計画の後に push 先を変えた --confirmed は、destination-changed で失効させて止まる（書き込み 0）", [c.code, c.err.includes("destination-changed"), t.fake.writeCount, remoteHas(t)], [1, true, 0, false]);
+      gitOut(t.wt, "remote", "set-url", "--push", "origin", GH_SSH);
+      const back = await run(t, ["--confirmed", "--work", id, "--title", "変更の要約"], { tty: true });
+      eq("brw-core-slim/8.2 push 先を元に戻しても、失効した計画は使えず pr --dry-run の 1 件を示す（書き込み 0）", [back.code, back.err.includes("--dry-run"), t.fake.writeCount, remoteHas(t)], [1, true, 0, false]);
+      t.cleanup();
+    }
+    // 対象リポジトリの再照会が認証で失敗したとき: 何も変えず、利用者の端末で再実行する pr --confirmed の 1 件を示す（8.2 の修正）
+    {
+      const t = setup();
+      const id = await readyFor(t);
+      await run(t, ["--dry-run", "--work", id, "--title", "変更の要約"]);
+      const inner = t.fake;
+      const planBefore = publish.currentPlan(t.wt, id).plan?.planId ?? null;
+      t.session = createGitHubSession({ host: "github.com", token: "test-token-auth", transport: async ({ method, path, body: b, host }) => (method === "GET" && path === "/repos/acme/app" ? { status: 401, body: { message: "Bad credentials" } } : inner.request(method, path, b, { host })) });
+      const c = await run(t, ["--confirmed", "--work", id, "--title", "変更の要約"], { tty: true });
+      const next = c.err.split("\n").find((l) => l.startsWith("次に実行: ")) ?? "";
+      eq("brw-core-slim/8.2 再照会の認証失敗では、書き込み・push・状態の変更をせず止まる", [c.code, t.fake.writeCount, remoteHas(t), publish.readWork(t.wt, id).work.status, publish.currentPlan(t.wt, id).plan?.planId ?? null], [1, 0, false, "ready", planBefore]);
+      eq("brw-core-slim/8.2 再照会の失敗の 2 行目は、利用者の端末で再実行する pr --confirmed の 1 件（引数を保持し、プレースホルダや brw check にしない）", [next.includes(`pr --confirmed --work ${id}`), next.includes("--title"), next.includes("brw check"), next.includes("<")], [true, true, false, false]);
+      t.cleanup();
+    }
+    // 明示の --target は、案内する --confirmed 行に残る（再照会の失敗のとき）。案内の行は内部の runPlan に渡さないため、計画は従来どおり作れる
+    {
+      const t = setup();
+      const id = await readyFor(t);
+      const dry = await run(t, ["--dry-run", "--work", id, "--title", "変更の要約", "--target", "main"]);
+      eq("brw-core-slim/8.2 明示の --target 付きの計画は作れる（内部の runPlan は --target を受けない）", [dry.code, publish.currentPlan(t.wt, id).plan !== null], [0, true]);
+      eq("brw-core-slim/8.2 計画作成時の承認の案内にも、明示の --target が残る", [dry.out.includes("--confirmed"), dry.out.includes("--target main")], [true, true]);
+      const inner = t.fake;
+      t.session = createGitHubSession({ host: "github.com", token: "test-token-target", transport: async ({ method, path, body: b, host }) => (method === "GET" && path === "/repos/acme/app" ? { status: 401, body: { message: "Bad credentials" } } : inner.request(method, path, b, { host })) });
+      const c = await run(t, ["--confirmed", "--work", id, "--title", "変更の要約", "--target", "main"], { tty: true });
+      const next = c.err.split("\n").find((l) => l.startsWith("次に実行: ")) ?? "";
+      eq("brw-core-slim/8.2 明示の --target 付きで再照会が失敗したとき、案内の --confirmed 行に --target main が残る（書き込み 0）", [c.code, next.includes("--confirmed"), next.includes("--target main"), t.fake.writeCount], [1, true, true, 0]);
+      t.cleanup();
     }
   } finally {
     for (const [k, v] of [["GIT_SSH_COMMAND", saved.cmd], ["GIT_SSH_VARIANT", saved.variant], ["BRW_TEST_BARE", saved.bare]]) {

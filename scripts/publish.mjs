@@ -485,14 +485,49 @@ const digestOf = (v) => createHash("sha256").update(JSON.stringify(v)).digest("h
  * 計画の前提となる版（宣言・禁止・準備の記録・push 先）を現在の状態から求める。
  * 値は要約（ハッシュ）だけで、URL・資格情報・PR 本文は計画にも状態にも残さない。
  */
-function versionsOf(cwd, root, w) {
+/** 宣言の版（宣言の内容と登録の状態のハッシュ）。読めなければ null。分岐元の計画・作業の計画の両方が使う。 */
+export function declarationVersionOf(root) {
+  if (!root) return null;
   const { config, error } = loadConfig(root);
+  return error || !config ? null : digestOf({ config, registered: configMatchesHead(root) });
+}
+
+/** push 先の版（ブランチの push 先 URL のハッシュ）。URL の原文は残さない。作業の計画・分岐元の計画の両方が使う。 */
+export function destinationVersionOf(cwd, branch) {
+  return digestOf(git(cwd, "remote", "get-url", "--push", remoteNameOf(cwd, branch)) ?? null);
+}
+
+function versionsOf(cwd, root, w) {
   return {
-    declaration: error || !config ? null : digestOf({ config, registered: configMatchesHead(root) }),
+    declaration: declarationVersionOf(root),
     restrictions: digestOf(restrictionsOf(w)),
     ready: digestOf(w.ready ?? null),
-    destination: digestOf(git(cwd, "remote", "get-url", "--push", remoteNameOf(cwd, w.branch)) ?? null),
+    destination: destinationVersionOf(cwd, w.branch),
   };
+}
+
+/** 分岐元の計画の版（宣言・push 先）。比べる順もこの順。 */
+const BASE_VERSION_KEYS = ["declaration", "destination"];
+/** 作業の計画の版（宣言・禁止・準備・push 先）。比べる順もこの順。 */
+const WORK_VERSION_KEYS = ["declaration", "restrictions", "ready", "destination"];
+
+/**
+ * 保存した版と現在の版を、指定の順で比べ、最初に違う版のキー名を返す（同じなら null）。
+ * 版を持たない旧い計画は、保存値が無い（undefined）として扱うため、現在値と違い、失効させる。
+ */
+function changedVersionOf(stored, current, keys) {
+  const saved = stored ?? {};
+  return keys.find((k) => (current[k] ?? null) !== (saved[k] ?? null)) ?? null;
+}
+
+/**
+ * 分岐元の計画の版（宣言・push 先）を現在の状態と比べる（読み取りのみ）。
+ * 戻り値: 違う版の名前（例: "destination-changed"）、同じなら null。通信や項目の比較より前に使う。
+ */
+export function staleBaseVersionOf(cwd, branch, plan) {
+  const current = { declaration: declarationVersionOf(repoRoot(cwd)), destination: destinationVersionOf(cwd, branch) };
+  const key = changedVersionOf(plan.versions, current, BASE_VERSION_KEYS);
+  return key ? `${key}-changed` : null;
 }
 
 /**
@@ -620,8 +655,19 @@ export function currentPlan(cwd, workId) {
  */
 export function issueBasePlan(cwd, { branch, headSha, pushUrl, pushBranch, repoId, base, targetClass, title, body, writes = [], lockWaitMs } = {}) {
   const items = planItemsOf({ workId: null, branch, headSha, pushUrl, pushBranch, repoId, base, targetClass, title, body });
-  const plan = { planId: planIdOf(items), workId: null, branch, items, headOid: headSha, repositoryId: repoId, writes };
+  // 分岐元の計画の版は宣言と push 先（分岐元は作業の記録を持たないため、禁止・準備の版は無い）。URL の原文は保存しない
+  const versions = { declaration: declarationVersionOf(repoRoot(cwd)), destination: destinationVersionOf(cwd, branch) };
+  const plan = { planId: planIdOf(items), workId: null, branch, items, headOid: headSha, repositoryId: repoId, writes, versions };
   return update(cwd, (state) => ({ ok: true, plan: storePlan(state, plan, now()) }), { lockWaitMs });
+}
+
+/** 分岐元の有効な計画（最新の 1 件）を読む（読み取りのみ）。無ければ plan: null。 */
+export function currentBasePlan(cwd, branch) {
+  const file = stateFileOf(cwd);
+  if (!file) return fail("invalidInput", "Git リポジトリの中で実行してください。");
+  const { state, error } = load(file);
+  if (error) return fail("conflict", error);
+  return { ok: true, plan: (state.plans ?? []).find((p) => p.status === PLAN_VALID && p.workId === null && p.branch === branch) ?? null };
 }
 
 /** 分岐元からの PR の有効な計画を、計画 ID で確かめる（読み取りのみ）。一致する有効な計画が無ければ plan-not-found。 */
@@ -782,6 +828,84 @@ export function verifyPlan(cwd, state, workId, planId) {
     if (current[k] !== stored[k]) return failC("conflict", `${k}-changed`, `計画の発行後に${({ declaration: "宣言", restrictions: "作業の禁止", ready: "公開の準備", destination: "push 先" })[k]}が変わったため、計画は失効しました。計画をし直してください。`);
   }
   return { ok: true, w, g, plan };
+}
+
+// ---- 承認の照合と失効（brw-core-slim 8.2・U1） ----
+
+/** 失効した計画の状態（8.2）。版（宣言・禁止・準備・push 先）が計画の発行後に変わったときに付ける。使えない計画として残す。 */
+export const PLAN_EXPIRED = "expired";
+
+/**
+ * 照合項目を現在の状態から作り直す（読み取りのみ。GitHub へは通信しない）。保存した計画の項目と比べるために使う。
+ * 作業 ID・ブランチ・HEAD・push 先は実行の直前の値を使う。対象リポジトリ ID は呼び出し側が GitHub で取り直した値（repositoryId）を使い、
+ * 無ければ準備の記録の値。取り込み先・分類は準備の記録の値を使う。
+ * 題名と本文は呼び出し側が渡した値を使う（渡されなければ null と、空文字列の SHA-256）。
+ */
+export function freshPlanItems(cwd, workId, { title, body, repositoryId } = {}) {
+  const bad = idError(workId);
+  if (bad) return bad;
+  const file = stateFileOf(cwd);
+  if (!file) return fail("invalidInput", "Git リポジトリの中で実行してください。");
+  const { state, error } = load(file);
+  if (error) return fail("conflict", error);
+  const w = state.works[workId];
+  if (!w) return fail("invalidInput", `作業 ${workId} はこの worktree に記録がありません。`);
+  if (!w.ready) return failC("conflict", "work-not-ready", "準備済みの記録がありません。先に公開の準備を確定してください。");
+  const branch = currentBranch(cwd);
+  const pushUrl = git(cwd, "remote", "get-url", "--push", remoteNameOf(cwd, w.branch));
+  const headSha = git(cwd, "rev-parse", "--verify", "HEAD");
+  const items = planItemsOf({
+    workId,
+    branch,
+    headSha,
+    pushUrl,
+    pushBranch: branch,
+    repoId: repositoryId ?? w.ready.repositoryId,
+    base: w.ready.integration.ref,
+    targetClass: w.ready.integration.kind,
+    title,
+    body,
+  });
+  return { ok: true, items };
+}
+
+/**
+ * 計画の版（宣言・作業の禁止・準備・push 先）のうち、発行の後に変わったものを探す（読み取りのみ）。
+ * 項目の比較や通信より前に使う（版が変わった計画は、項目の差より先に失効させる）。
+ * 戻り値: { ok: true, code: "<キー>-changed" または null }。計画が無い・作業が無いときは null（後の照合が plan-not-found などで止める）。
+ */
+export function staleVersionOf(cwd, workId, planId) {
+  const bad = idError(workId);
+  if (bad) return bad;
+  const file = stateFileOf(cwd);
+  if (!file) return fail("invalidInput", "Git リポジトリの中で実行してください。");
+  const { state, error } = load(file);
+  if (error) return fail("conflict", error);
+  const plan = validPlanOf(state, workId, planId);
+  const w = state.works[workId];
+  const root = repoRoot(cwd);
+  if (!plan || !w || !root) return { ok: true, code: null };
+  const key = changedVersionOf(plan.versions, versionsOf(cwd, root, w), WORK_VERSION_KEYS);
+  return { ok: true, code: key ? `${key}-changed` : null };
+}
+
+/** 保存した計画の項目と、作り直した項目を比べ、違う項目名の一覧を返す（同じなら空の配列）。 */
+export function diffPlanItems(stored, fresh) {
+  return Object.keys(fresh).filter((k) => (stored?.[k] ?? null) !== (fresh[k] ?? null));
+}
+
+/**
+ * 計画を失効させる（状態をロックの中で更新する）。有効な計画だけが対象で、消費（consumed）とは別の状態にする。
+ * 失効した計画 ID は、以後の承認でも検証でも使えない（validPlanOf が有効な計画だけを見るため）。
+ */
+export function expirePlan(cwd, workId, planId, reason) {
+  return update(cwd, (state) => {
+    const p = validPlanOf(state, workId, planId);
+    if (!p) return { ok: true, expired: false };
+    p.status = PLAN_EXPIRED;
+    p.expiredReason = redact(reason);
+    return { ok: true, expired: true };
+  });
 }
 
 // ---- push の実行と照合（4.4） ----

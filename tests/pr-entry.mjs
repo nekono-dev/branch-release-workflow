@@ -94,7 +94,8 @@ export const runPrEntryChecks = async (eq) => {
     {
       const t = setup();
       const x = await run(t, ["--dry-run"]);
-      eq("brw-core-slim/4.3 作業が無いときの pr --dry-run は、計画を作らず止まり、書き込みは 0", [x.code, x.err.includes("brw work start"), t.fake.writeCount, remoteHas(t)], [1, true, 0, false]);
+      // brw-core-slim 8.2: 作業が 0 件のときは brw resume の 1 件を示す（旧: brw work start）
+      eq("brw-core-slim/4.3 作業が無いときの pr --dry-run は、計画を作らず止まり、書き込みは 0", [x.code, x.err.includes("brw resume"), t.fake.writeCount, remoteHas(t)], [1, true, 0, false]);
       t.cleanup();
     }
 
@@ -102,7 +103,8 @@ export const runPrEntryChecks = async (eq) => {
     {
       const t = setup();
       await startAndReady(t);
-      await run(t, ["--dry-run"]);
+      // brw-core-slim 8.2: 計画の題名は承認と同じ値にする（題名なしの計画に後から題名を渡すと差として止まる）
+      await run(t, ["--dry-run", "--title", "変更の要約"]);
       const notTty = await run(t, ["--confirmed", "--title", "変更の要約"]);
       eq("brw-core-slim/4.3 pr --confirmed は端末の外（エージェント）では push・PR を行わず、終了コード 1", [notTty.code, t.fake.writeCount, remoteHas(t)], [1, 0, false]);
       const tty = await run(t, ["--confirmed", "--title", "変更の要約"], { tty: true });
@@ -114,7 +116,7 @@ export const runPrEntryChecks = async (eq) => {
     {
       const t = setup();
       await startAndReady(t);
-      await run(t, ["--dry-run"]);
+      await run(t, ["--dry-run", "--title", "変更の要約"]);
       writeFileSync(join(t.wt, "g.txt"), "計画の後の変更\n");
       gitOut(t.wt, "add", "g.txt");
       gitOut(t.wt, "commit", "-q", "-m", "計画の後の commit");
@@ -127,7 +129,8 @@ export const runPrEntryChecks = async (eq) => {
     {
       const t = setup();
       const x = await run(t, ["--confirmed", "--title", "変更の要約"], { tty: true });
-      eq("brw-core-slim/4.3 有効な計画が無い pr --confirmed は、書き込みなしで pr --dry-run を案内して止まる", [x.code, x.err.includes("--dry-run"), t.fake.writeCount, remoteHas(t)], [1, true, 0, false]);
+      // 作業が 0 件なので、作業 ID を選ばず brw resume の 1 件を示す（8.2。計画が無い作業の案内は別の試験で確かめる）
+      eq("brw-core-slim/4.3 有効な計画が無い pr --confirmed は、書き込みなしで止まり、案内を示す（作業 0 件のときは brw resume）", [x.code, x.err.includes("resume"), t.fake.writeCount, remoteHas(t)], [1, true, 0, false]);
       t.cleanup();
     }
 
@@ -135,7 +138,7 @@ export const runPrEntryChecks = async (eq) => {
     {
       const t = setup({ config: { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop", afterPublish: { cleanup: false } } });
       await startAndReady(t);
-      await run(t, ["--dry-run"]);
+      await run(t, ["--dry-run", "--title", "変更の要約"]);
       const pub = await run(t, ["--confirmed", "--title", "変更の要約"], { tty: true });
       eq("brw-core-slim/4.3 試験の前提: 端末での --confirmed で公開済みの作業を作る", [pub.code, t.fake.writeCount], [0, 1]);
       const before = snap(t, t.wt);
@@ -157,7 +160,7 @@ export const runPrEntryChecks = async (eq) => {
     {
       const t = setup();
       await startAndReady(t);
-      await run(t, ["--dry-run"]);
+      await run(t, ["--dry-run", "--title", "変更の要約"]);
       const before = snap(t, t.wt);
       const x = await run(t, ["--confirmed", "--title", "変更の要約"]);
       eq("brw-core-slim/4.3 開発ブランチの非端末の --confirmed は、計画・push・PR を行わず終了コード 1 で止まる", [x.code, x.err.includes("端末"), snap(t, t.wt)], [1, true, before]);

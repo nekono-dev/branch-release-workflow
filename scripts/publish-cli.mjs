@@ -122,7 +122,7 @@ function sessionOf(d) {
 // ---- GitHub の照合 ----
 
 /** push 先の GitHub リポジトリを、GitHub の応答で照合して ID を確定する。通信は確認のための読み取りだけ。 */
-async function resolveRepo(cwd, session, branch, repositoryId) {
+export async function resolveRepo(cwd, session, branch, repositoryId) {
   const remote = publish.remoteNameOf(cwd, branch);
   const pushUrl = git(cwd, "remote", "get-url", "--push", remote);
   const gh = publish.githubRepoOf(pushUrl);

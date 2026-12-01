@@ -170,7 +170,7 @@
   - _Depends: 5.4_
   - _Requirements: 1.5, 3.3, 4.3_
 
-- [ ] 8.2 `--confirmed` の照合と失効
+- [x] 8.2 `--confirmed` の照合と失効
   - `--confirmed` は対話端末からだけ受け付ける。実行時に照合項目を再計算して比べ、差があれば何も実行せず、差の項目名と再計画の 1 件を示す（完了の判定: headSha を変えた後の `--confirmed` が実行されず、差の項目名が出る）
   - 宣言・作業の禁止・作業の準備・push 先の版のいずれかが変わったら、`<キー>-changed` の理由で計画を失効させる（完了の判定: work restrict を後から加えた後の `--confirmed` が止まる）
   - 作業 ID が 0 件のときは、ID を自動選択せず、`brw resume` の 1 件を示して止まる。2 件以上のときは、ID を自動選択せず、`work list` の 1 件を示して止まる。どちらの場合も計画を作らないことを試験する（完了の判定: 0 件では `brw resume` が、2 件以上では `work list` が示され、計画が作られない）
@@ -310,3 +310,4 @@
 - 7.1 の記録: `create` の実装は 5.2 の整理で既に `create <名前> [--base <ブランチ>] [--carry]`・配置先 `<本体>/.worktree/`・`--carry` の移動を満たしていた。不足していた「`--base` 省略は宣言の baseBranch から、`--base` はその値から分岐する」の直接の試験を足した。提案（任意）: 宣言値を別名にして HEAD・宣言値・明示指定をそれぞれ異なるコミットにする（固定値・HEAD の誤実装も検出）。
 - 7.2 の記録: `resume` の順序は既に設計どおり（旧パス検査 → 引数解析 → 最新化 → ブランチ判定 → fetch → worktree 作成）。不足していた試験（最新化の失敗時に作業場所・参照が作られないこと、保護ブランチの判定より前に最新化が止まること、知らせが先に出ること）を足した。提案（任意）: 試験の `dev/undeclared-zz` は宣言の `dev/*` に一致するため、宣言外の名前（例 `feature/zz`）にすると説明どおりのケースになる。出力順の検査は標準出力と標準エラーを同じストリームにまとめると直接検証できる。
 - 8.1 の記録: 計画は状態ファイル直下の `plans` 配列に保存する（分岐元の計画は作業 ID を持たないため作業 ID は null。同じ作業・ブランチの有効な計画は 1 件。旧い `work.plan` は読まない）。計画 ID は 10 項目（workId・branch・headSha・pushUrl・pushBranch・repoId・base・targetClass・title・bodySha256）の辞書順キーの正規化 JSON（欠落は null）の SHA-256 の先頭 16 桁。pushUrl・title は原文を状態に残さないため SHA-256 で保存する。pushUrl は `git remote get-url --push` の値を `normalizePushUrl` で正規化（http・https の userinfo とコロンを含む userinfo は除く、ssh のユーザー名は残す、scp 形式は `ssh://` に直す、ポートは残す）。分岐元の経路（`base-pr.mjs`）にも `--dry-run` と計画の保存を入れ、承認が要る経路は案内の前に計画を保存する。分岐元の `--dry-run` は fetch とローカルの fast-forward を行う（remote への書き込みなし）。残件: 題名・本文ファイル無しの dry-run の計画に、後で題名・本文を変えて `--confirmed` しても止まらない（8.2 の再計算と比較で閉じる）、`consumed` への遷移（8.3）、分岐元の autoApprove の経路（8.5）。URL の `.git` 接尾辞・パスの大文字小文字は別 ID になりうる（許容）。
+- 8.2 の記録: `--confirmed` の順序は「対話端末の確認 → 版の確認（宣言・禁止・準備・push 先。違えば `<キー>-changed` で計画を失効）→ GitHub で repoId を取り直す（失敗なら何も実行せず、元の引数を保持した `pr --confirmed` の 1 件）→ 10 項目の再計算と比較（差があれば項目名と `pr --dry-run` の 1 件）→ `checkPlan` → 公開」。分岐元（`base-pr.mjs`）も、取り込み（fetch・fast-forward）より前に、宣言と push 先の版・遠隔の分岐元の head（`ls-remote` で読むだけ）・repoId を保存計画と比べる（分岐元の計画に `versions: { declaration, destination }` を保存）。作業 ID は進行中（公開済み以外）の作業を数え、0 件は `brw resume`、2 件以上は `brw work list` の 1 件を示して計画を作らない（`--work <id>` の明示で計画を作れる）。版のキー名は `destination-changed`（design U1 の `destination` と一致）。表示用の `displayArgsOf` が明示された `--target` を保持する。残件（FYI）: 作業側の `expirePlan` の更新失敗を確認していない（失効の更新に失敗しても公開には進まないが、計画が有効のまま残る。8.3 の状態ロックの整理で扱う）。`pr --confirmed` の行は 500 字を超えると `brw check` に戻る。

@@ -238,4 +238,22 @@ export const runPublishPlanChecks = async (eq) => {
     const text = stateText(d);
     eq("enforcement/4.3 状態ファイルに資格情報らしい値や PR 本文を残さない", [x.ok, text.includes("ghp_"), text.includes("本文")], [true, false, false]);
   });
+
+  // ---- 承認の照合と失効（brw-core-slim 8.2）: 作り直した照合項目を保存計画と比べる ----
+  withReady({ recorded: "dev/parent" }, (d, id) => {
+    const x = issuePlan(d, id, { repository: REPO, title: "題名A", body: "本文A" });
+    const stored = planOf(d, id).items;
+    eq("brw-core-slim/8.2 変わっていなければ、作り直した照合項目は保存計画と一致する（差の項目は無い）", publish.diffPlanItems(stored, publish.freshPlanItems(d, id, { title: "題名A", body: "本文A" }).items), []);
+    eq("brw-core-slim/8.2 題名を変えると、差の項目は title だけになる", publish.diffPlanItems(stored, publish.freshPlanItems(d, id, { title: "題名B", body: "本文A" }).items), ["title"]);
+    eq("brw-core-slim/8.2 本文を変えると、差の項目は bodySha256 だけになる", publish.diffPlanItems(stored, publish.freshPlanItems(d, id, { title: "題名A", body: "本文C" }).items), ["bodySha256"]);
+    eq("brw-core-slim/8.2 計画で題名が無く、後から題名を渡すと title が差になる", publish.diffPlanItems(publish.planItemsOf({ workId: "w-x-00000000" }), publish.planItemsOf({ workId: "w-x-00000000", title: "後から" })), ["title"]);
+    gitOut(d, "commit", "-q", "--allow-empty", "-m", "計画の後の commit");
+    eq("brw-core-slim/8.2 headSha を変えると、差の項目は headSha だけになる", publish.diffPlanItems(stored, publish.freshPlanItems(d, id, { title: "題名A", body: "本文A" }).items), ["headSha"]);
+  });
+  withReady({ recorded: "dev/parent" }, (d, id) => {
+    const x = issuePlan(d, id, { repository: REPO });
+    eq("brw-core-slim/8.2 計画を失効させると、以後は有効な計画として使えない（consumed とは別の状態）", [publish.expirePlan(d, id, x.plan.planId, "restrictions-changed").ok, planOf(d, id) ?? null, checkPlan(d, id, x.plan.planId).error?.code], [true, null, "plan-not-found"]);
+    const s = JSON.parse(readFileSync(publish.stateFileOf(d), "utf8"));
+    eq("brw-core-slim/8.2 失効の状態は expired で、失効の理由を残す（consumed にはしない）", [s.plans.find((p) => p.planId === x.plan.planId)?.status, s.plans.find((p) => p.planId === x.plan.planId)?.expiredReason], ["expired", "restrictions-changed"]);
+  });
 };

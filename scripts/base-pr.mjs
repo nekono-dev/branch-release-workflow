@@ -16,8 +16,9 @@ import { createOrReusePr } from "./publish-pr.mjs";
 import { defaultSession, readBody } from "./publish-cli.mjs";
 import { githubRepoOf, unknownDestinationText } from "./remote-url.mjs";
 import { findBasePlan, issueBasePlan, planIdOf, planItemsOf, remoteNameOf } from "./publish.mjs";
+import * as publish from "./publish.mjs";
 import { bodyPathOf, UNFILLED_MARK } from "./pr-template.mjs";
-import { renderApproval } from "./guidance.mjs";
+import { renderApproval, renderMessage } from "./guidance.mjs";
 
 const consoleIo = { out: (s) => console.log(s), err: (s) => console.error(s) };
 const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
@@ -75,6 +76,67 @@ function judgeCreate({ cwd, repo, target, branch, title, confirmed }) {
   if (d.verdict === "eligibleForApproval") return null;
   if (confirmed) return null;
   return { ok: false, kind: "needsApproval", code: "normal-approval", message: "PR 作成には通常の承認が必要なため、作成していません。" };
+}
+
+/**
+ * 分岐元の --confirmed の照合（brw-core-slim 8.2）。取り込み（fetch・fast-forward）より前に行い、読み取りだけで比べる。
+ * 1. 宣言の版: 計画の発行後に変わっていれば、計画を失効させて止める
+ * 2. 照合項目: 遠隔の分岐元の commit は git ls-remote で読み、対象リポジトリ ID は GitHub で取り直して、保存計画の項目と比べる
+ * 差があれば何も実行せず、差の項目名と pr --dry-run の 1 件を示す。一致すれば null を返す（呼び出し側は取り込みへ進む）。
+ * 戻り値: null（一致）、または終了コード 1（止めた）。
+ */
+async function confirmBeforeSync(d, { config, branch, target, title, body, bodyFile }) {
+  const dryLine = rerunLine({ title, bodyFile, target }, "--dry-run");
+  // 再照会の失敗（通信・認証）は、同じ --confirmed の再実行を案内する（利用者の端末で実行する 1 件。元の引数を保持する）
+  const retryConfirm = rerunLine({ title, bodyFile, target }, "--confirmed");
+  const stopWith = (message, command = null) => { d.io.err(renderMessage(message, command)); return 1; };
+
+  const cur = publish.currentBasePlan(d.cwd, branch);
+  if (!cur.ok) return stopWith(cur.error.message);
+  if (!cur.plan) return stopWith("この分岐元の PR に有効な計画がありません。承認の前に計画を作ってください。", dryLine);
+  const stored = cur.plan;
+
+  // 1. 版（宣言・push 先）: 項目の照合や通信より前に確かめる。変わっていれば、項目の差に関わらず計画を失効させて止める
+  const stale = publish.staleBaseVersionOf(d.cwd, branch, stored);
+  if (stale) {
+    // 失効の更新が失敗したときは、失効したとは扱わず、その旨を示して止める（成功扱いにしない）
+    const exp = publish.expirePlan(d.cwd, null, stored.planId, stale);
+    if (!exp.ok) return stopWith(`計画の発行後に版（${stale}）が変わりましたが、計画を失効させられませんでした（${exp.error?.message ?? "原因不明"}）。何も実行していません。`, dryLine);
+    const label = stale.startsWith("declaration") ? "宣言" : "push 先";
+    return stopWith(`計画の発行後に${label}が変わったため、計画は失効しました（理由: ${stale}）。`, dryLine);
+  }
+
+  // 2. 照合項目の作り直し（読み取りだけ。ローカルの ref は変えない）
+  const remote = remoteNameOf(d.cwd, branch);
+  const pushUrl = git(d.cwd, "remote", "get-url", "--push", remote);
+  const gh = githubRepoOf(pushUrl ?? "");
+  if (!gh) return stopWith(unknownDestinationText(remote, pushUrl));
+  const ls = git(d.cwd, "ls-remote", remote, `refs/heads/${branch}`);
+  if (ls === null) return stopWith(`遠隔の ${remote}/${branch} を確認できないため、何も実行していません。通信を確認して、同じ --confirmed を再実行してください。`, retryConfirm);
+  const headSha = ls === "" ? null : ls.split(/\s+/)[0];
+  let session;
+  try {
+    session = d.session();
+  } catch (e) {
+    return stopWith(`GitHub に接続できません（${e?.message ?? "原因不明"}）。何も実行していません。`, retryConfirm);
+  }
+  const confirmedTarget = await session.confirmTarget({ host: session.host, owner: gh.owner, name: gh.name });
+  if (!confirmedTarget.ok) return stopWith(`GitHub で対象リポジトリ ${gh.owner}/${gh.name} を確認できませんでした。何も実行していません。`, retryConfirm);
+  const fresh = planItemsOf({
+    workId: null,
+    branch,
+    headSha,
+    pushUrl,
+    pushBranch: branch,
+    repoId: confirmedTarget.target.repositoryId,
+    base: target,
+    targetClass: classifyBranch(config, target),
+    title,
+    body,
+  });
+  const diff = publish.diffPlanItems(stored.items, fresh);
+  if (diff.length > 0) return stopWith(`計画の発行後に次の項目が変わったため、何も実行していません（差の項目: ${diff.join("、")}）。`, dryLine);
+  return null;
 }
 
 /**
@@ -148,6 +210,12 @@ export async function runBasePr(args, deps = {}, ctx = {}) {
   const status = git(d.cwd, "status", "--porcelain");
   const uncommitted = status ? status.split("\n").filter(Boolean).length : 0;
   if (uncommitted > 0) d.io.out(`未コミットの変更が ${uncommitted} 件あり、PR には含まれません（commit はしません）。`);
+
+  // 6-0. --confirmed の照合（8.2）: 取り込み（fetch・fast-forward）より前に、読み取りだけで保存計画と比べる。違えば何も変えずに止める
+  if (o["--confirmed"] === true) {
+    const pre = await confirmBeforeSync(d, { config, branch, target, title: o["--title"], body, bodyFile });
+    if (pre !== null) return pre;
+  }
 
   // 6. 取り込み: リモートの分岐元へ fast-forward で追いつかせる。先行・分岐・取得失敗は更新せず止める
   const remote = remoteNameOf(d.cwd, branch);

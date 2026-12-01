@@ -10,7 +10,7 @@ import { branchBase, classifyBranch, currentBranch, git, legacyOnlyDeclaration, 
 import { cleanupAfterPr } from "./cleanup.mjs";
 import { runBasePr } from "./base-pr.mjs";
 import * as publish from "./publish.mjs";
-import { runPublish, runPlan, runWork } from "./publish-cli.mjs";
+import { defaultSession, readBody, resolveRepo, runPublish, runPlan, runWork } from "./publish-cli.mjs";
 import { basePrGuidance, bodyPathOf, instruction, prepareBody, UNFILLED_MARK } from "./pr-template.mjs";
 import { resolveTarget } from "./base-sync.mjs";
 import { BRW_CLI_PATH, BRW_RUN } from "./brw-cmd.mjs";
@@ -66,6 +66,24 @@ function rerunLine(o, extra = "") {
   for (const k of VALUED) if (o[k] !== undefined && k !== "--work") s += ` ${k} ${shq(o[k])}`;
   if (o["--failed"]) s += " --failed";
   return `${s}${extra}`;
+}
+
+/** 計画の引数（planArgsOf の結果）を、表示する 1 行のコマンドにする。値は必要なときだけ引用する。 */
+const planCommandLine = (prefix, args) => `${prefix}${args.map((a, i) => (i % 2 === 0 ? ` ${a}` : ` ${/^[\w./:@=-]+$/.test(a) ? a : shq(a)}`)).join("")}`;
+
+/**
+ * 作業 ID を指定せず計画を作る・承認するとき（--dry-run・--confirmed）の作業の選び方（brw-core-slim 8.2）。
+ * 進行中（公開済み以外）の作業が 1 件ならその作業。0 件なら brw resume、2 件以上なら brw work list の 1 件を示して止める（自動では選ばない）。
+ */
+function workForPlan(cwd) {
+  const file = publish.stateFileOf(cwd);
+  if (!file) return { error: "Git リポジトリの中で実行してください。" };
+  const { state, error } = publish.load(file);
+  if (error) return { error };
+  const open = Object.values(state.works).filter((w) => w.status !== "published");
+  if (open.length === 1) return { work: open[0] };
+  if (open.length === 0) return { halt: renderMessage("この worktree に進行中の作業がないため、計画は作りません。\n再開する作業は brw resume で確かめてください。", `${BRW_RUN} resume`) };
+  return { halt: renderMessage(`進行中の作業が ${open.length} 件あるため、作業 ID は自動で選ばず、計画は作りません。\n一覧を確かめてから、--work <作業 ID> で 1 件を指定してください。`, `${BRW_RUN} work list`) };
 }
 
 /**
@@ -133,6 +151,14 @@ export async function runPr(args, deps = {}) {
     }
   }
 
+  // 計画の作成・承認（--dry-run・--confirmed）で作業 ID を指定していないときは、自動で選ばず止める（brw-core-slim 8.2）
+  if ((o["--dry-run"] === true || o["--confirmed"] === true) && o["--work"] === undefined) {
+    const pick = workForPlan(d.cwd);
+    if (pick.error) return stop("work", pick.error);
+    if (pick.halt) { d.io.err(pick.halt); return 1; }
+    work = pick.work;
+  }
+
   let workId = work?.workId;
   // 取り込み先と本文（保護対象への PR のときだけ使う）。計画の作成と公開で同じ値を使う
   const target = o["--target"] ?? branchBase(d.cwd, config, branch);
@@ -172,12 +198,57 @@ export async function runPr(args, deps = {}) {
 
   // --confirmed（利用者の端末での承認）: 準備・計画を作り直さず、--dry-run で保存した計画だけを使う。照合は公開の実行時に行う（U1）
   if (o["--confirmed"] === true) {
-    const cur = work ? publish.currentPlan(d.cwd, work.workId) : null;
-    if (!cur?.plan) {
-      d.io.err(renderMessage("この作業に有効な公開の計画がありません。", `${BRW_RUN} pr --dry-run`));
+    const cur = publish.currentPlan(d.cwd, work.workId);
+    if (!cur.ok) return stop("plan", cur.error.message);
+    // 計画を作るときの引数（題名・本文）。計画の作成（planArgsOf）と同じ条件で本文を読む
+    const replan = planCommandLine(`${BRW_RUN} pr --dry-run`, displayArgsOf(work.workId, o, mayCreatePr, bodyFile));
+    if (!cur.plan) {
+      d.io.err(renderMessage("この作業に有効な公開の計画がありません。", replan));
       return 1;
     }
-    return publishNow(cur.plan.planId);
+    const planId = cur.plan.planId;
+    // (1) 版の照合（8.2）: 項目の比較より先に確かめる。版が変わっていれば、項目の差に関わらず計画を失効させ、実行しない
+    const stale = publish.staleVersionOf(d.cwd, work.workId, planId);
+    if (!stale.ok) return stop("plan", stale.error.message);
+    if (stale.code) {
+      publish.expirePlan(d.cwd, work.workId, planId, stale.code);
+      d.io.err(renderMessage(`計画の発行後に版が変わったため、計画は失効しました（理由: ${stale.code}）。`, replan));
+      return 1;
+    }
+    // (2) 対象リポジトリの ID を GitHub で取り直す（読み取りのみ。push・PR より前）。取れなければ何も実行せず止める
+    let repoRes;
+    try {
+      repoRes = await resolveRepo(d.cwd, (d.session ?? defaultSession)(), work.branch);
+    } catch (e) {
+      repoRes = { error: `GitHub に接続できません（${e?.message ?? "原因不明"}）` };
+    }
+    if (repoRes.error) {
+      // 次に実行するのは、利用者の端末で再実行する pr --confirmed の 1 件（元の引数を保持する。実在の作業 ID・引用済みの値）
+      const retryConfirm = planCommandLine(`${BRW_RUN} pr --confirmed`, displayArgsOf(work.workId, o, mayCreatePr, bodyFile));
+      d.io.err(renderMessage(`GitHub で対象リポジトリを確認できないため、何も実行していません（${repoRes.error}）。通信と認証を確認してから、同じ --confirmed を再実行してください。`, retryConfirm));
+      return 1;
+    }
+    // (3) 項目の照合（8.2）: 保存した計画の照合項目を、実行の直前の値で作り直して比べる。差があれば何も実行しない
+    let bodyText;
+    if (mayCreatePr && existsSync(bodyFile)) {
+      const b = readBody(d.cwd, bodyFile);
+      if (b.error) return stop("plan", b.error);
+      bodyText = b.text;
+    }
+    const fresh = publish.freshPlanItems(d.cwd, work.workId, { title: o["--title"], body: bodyText, repositoryId: repoRes.repo.id });
+    if (!fresh.ok) return stop("plan", fresh.error.message);
+    const diff = publish.diffPlanItems(cur.plan.items, fresh.items);
+    if (diff.length > 0) {
+      d.io.err(renderMessage(`計画の発行後に次の項目が変わったため、何も実行していません（差の項目: ${diff.join("、")}）。`, replan));
+      return 1;
+    }
+    // (4) 作業の状態（HEAD・作業ツリー・作業の記録）の照合。通らなければ止める
+    const v = publish.checkPlan(d.cwd, work.workId, planId);
+    if (!v.ok) {
+      d.io.err(renderMessage(`${v.error.message}（理由: ${v.error.code ?? v.error.kind}）`, replan));
+      return 1;
+    }
+    return publishNow(planId);
   }
 
   const needDeclaration = () => stop("ready", "--completion（完了の申告）と --verification（検証の要約）が必要です。", "例: brw pr --title '<タイトル>' --completion '<何を完了したか>' --verification '<何をどう確かめたか>'");
@@ -243,12 +314,22 @@ function bodyProblem(bodyFile) {
   return null;
 }
 
-/** 計画の作成に渡す引数。題名と本文は計画の照合項目になるため、公開の実行と同じ値を渡す。 */
+/** 計画の作成に渡す引数（内部の runPlan 用）。題名と本文は計画の照合項目になるため、公開の実行と同じ値を渡す。runPlan は --target を受け付けないため含めない。 */
 function planArgsOf(workId, o, mayCreatePr, bodyFile) {
   const a = ["--work", workId];
   if (o["--title"] !== undefined) a.push("--title", o["--title"]);
   // 本文ファイルが無ければ、本文の照合項目は空（SHA-256 の空文字列）として計画する。公開の実行時は本文の確認で止まる
   if (mayCreatePr && existsSync(bodyFile)) a.push("--body-file", bodyFile);
+  return a;
+}
+
+/**
+ * 利用者に案内する pr の引数（表示用）。planArgsOf と同じ値に、利用者が明示した --target を加える。
+ * 案内された行を端末で実行したときも同じ取り込み先になるよう、明示された値だけを保持する（推定した値は加えない）。
+ */
+function displayArgsOf(workId, o, mayCreatePr, bodyFile) {
+  const a = planArgsOf(workId, o, mayCreatePr, bodyFile);
+  if (o["--target"] !== undefined) a.push("--target", o["--target"]);
   return a;
 }
 
@@ -272,7 +353,8 @@ async function dryRun({ d, work, workId, o, mayCreatePr, bodyFile }) {
   for (const line of plan.out) d.io.out(line);
   const writes = publish.currentPlan(d.cwd, workId).plan?.writes?.length ?? 0;
   d.io.out(writes > 0
-    ? renderApproval({ line: "公開の計画を保存しました（push・PR はまだ行っていません）。", reason: "利用者が自分の端末で実行します（エージェントは --confirmed を付けない）。", command: `${BRW_RUN} pr --confirmed --work ${workId}` })
+    // 承認の全文は、計画と同じ題名・本文の引数を含める（照合項目が一致するように）
+    ? renderApproval({ line: "公開の計画を保存しました（push・PR はまだ行っていません）。", reason: "利用者が自分の端末で実行します（エージェントは --confirmed を付けない）。", command: planCommandLine(`${BRW_RUN} pr --confirmed`, displayArgsOf(workId, o, mayCreatePr, bodyFile)) })
     : renderMessage("この計画では実行する書き込みがありません（禁止・承認の対象外などのため）。"));
   return 0;
 }

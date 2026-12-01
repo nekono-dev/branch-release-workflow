@@ -451,4 +451,80 @@ export const runBasePrChecks = async (eq) => {
       eq("brw-pr-handoff/7.3 r 食い違いの後の再実行は PR を重複して作らない（書き込みは増えない）", [again.code, gh.fake.writeCount], [1, 1]);
     } finally { s.restore(); }
   }
+
+  // brw-core-slim 8.2: 分岐元の --confirmed は、取り込み（fetch・fast-forward）より前に、保存計画の項目と比べる
+  {
+    // 題名を変えた --confirmed は、PR を作らず、差の項目名（title）と pr --dry-run の 1 件を示す
+    const s = setup({ config: { ...CONFIG, autoApprove: { pullRequest: false } } });
+    try {
+      const gh = github();
+      const planned = await run(s, { args: [...ARGS(s), "--dry-run"], gh, stdinIsTTY: false });
+      eq("brw-core-slim/8.2 分岐元の計画を保存する（前提）", [planned.code, gh.fake.writeCount], [0, 0]);
+      const changed = await run(s, { args: ["--title", "別の題名", "--body-file", s.body, "--confirmed"], gh, stdinIsTTY: true });
+      eq("brw-core-slim/8.2 分岐元で題名を変えた --confirmed は PR を作らず止まり、差の項目 title と pr --dry-run を示す", [changed.code, changed.err.includes("title"), changed.err.includes("--dry-run"), gh.fake.writeCount], [1, true, true, 0]);
+    } finally { s.restore(); }
+  }
+  {
+    // 遠隔の分岐元が進んだ（headSha が変わった）場合、取り込み（fetch・fast-forward）より前に止まり、ローカルの ref は動かない
+    const s = setup({ config: { ...CONFIG, autoApprove: { pullRequest: false } } });
+    try {
+      const gh = github();
+      await run(s, { args: [...ARGS(s), "--dry-run"], gh, stdinIsTTY: false });
+      // 別の環境から develop に commit を push して、遠隔の分岐元だけを進める（ローカルの ref は変えない）
+      commitFile(s.other, "o1.txt", "別環境の commit");
+      git(s.other, "push", "-q", "origin", "develop");
+      const beforeRemote = git(s.w, "rev-parse", "refs/remotes/origin/develop");
+      const beforeLocal = git(s.w, "rev-parse", "refs/heads/develop");
+      const x = await run(s, { args: [...ARGS(s), "--confirmed"], gh, stdinIsTTY: true });
+      eq("brw-core-slim/8.2 遠隔の分岐元の headSha が変わった --confirmed は、差の項目 headSha で止まり、取り込みも PR も行わない", [x.code, x.err.includes("headSha"), gh.fake.writeCount], [1, true, 0]);
+      eq("brw-core-slim/8.2 照合の前に、ローカルの分岐元と遠隔追跡の ref は変わらない", [git(s.w, "rev-parse", "refs/remotes/origin/develop") === beforeRemote, git(s.w, "rev-parse", "refs/heads/develop") === beforeLocal], [true, true]);
+    } finally { s.restore(); }
+  }
+  // 再照会の失敗（遠隔の ls-remote の通信失敗・GitHub の認証失敗）: 書き込みも ref の変更もせず、同じ --confirmed の 1 件を示す（8.2 の修正）
+  {
+    const s = setup({ config: { ...CONFIG, autoApprove: { pullRequest: false } } });
+    try {
+      const gh = github();
+      await run(s, { args: [...ARGS(s), "--dry-run"], gh, stdinIsTTY: false });
+      const beforeRemote = git(s.w, "rev-parse", "refs/remotes/origin/develop");
+      const beforeLocal = git(s.w, "rev-parse", "refs/heads/develop");
+      // 遠隔に届かない状態にする（試験用 ssh の向き先の bare を実在しない場所にし、ls-remote を失敗させる）。
+      // push 先の URL は変えない（URL を変えると、版の失効が先に働き、ls-remote の失敗の試験にならないため）
+      const realBare = process.env.BRW_TEST_BARE;
+      process.env.BRW_TEST_BARE = join(s.w, "no-such-bare.git");
+      const x = await run(s, { args: [...ARGS(s), "--confirmed"], gh, stdinIsTTY: true });
+      process.env.BRW_TEST_BARE = realBare;
+      const next = x.err.split("\n").find((l) => l.startsWith("次に実行: ")) ?? "";
+      eq("brw-core-slim/8.2 遠隔に届かない（ls-remote の失敗）では、PR・取り込み・ref の変更をせず止まる", [x.code, gh.fake.writeCount, git(s.w, "rev-parse", "refs/remotes/origin/develop") === beforeRemote, git(s.w, "rev-parse", "refs/heads/develop") === beforeLocal], [1, 0, true, true]);
+      eq("brw-core-slim/8.2 ls-remote の失敗の 2 行目は、同じ --confirmed の 1 件（引数を保持し、brw check にしない）", [next.includes("--confirmed"), next.includes("--title"), next.includes("brw check")], [true, true, false]);
+    } finally { s.restore(); }
+  }
+  {
+    const s = setup({ config: { ...CONFIG, autoApprove: { pullRequest: false } } });
+    try {
+      const gh = github();
+      await run(s, { args: [...ARGS(s), "--dry-run"], gh, stdinIsTTY: false });
+      const bad = github({ routes: { [REPO_KEY]: { status: 401, body: { message: "Bad credentials" } } } });
+      const beforeLocal = git(s.w, "rev-parse", "refs/heads/develop");
+      const x = await run(s, { args: [...ARGS(s), "--confirmed"], gh: bad, stdinIsTTY: true });
+      const next = x.err.split("\n").find((l) => l.startsWith("次に実行: ")) ?? "";
+      eq("brw-core-slim/8.2 GitHub の認証失敗（再照会）では、書き込みも取り込みもせず止まる", [x.code, bad.fake.writeCount, git(s.w, "rev-parse", "refs/heads/develop") === beforeLocal], [1, 0, true]);
+      eq("brw-core-slim/8.2 認証失敗の 2 行目は、同じ --confirmed の 1 件（引数を保持し、brw check にしない）", [next.includes("--confirmed"), next.includes("--title"), next.includes("brw check")], [true, true, false]);
+    } finally { s.restore(); }
+  }
+  {
+    // 分岐元で計画した後に push 先の URL を別の GitHub URL に変えると、項目の照合・通信より前に destination-changed で失効させて止まる。
+    // URL を元に戻しても、失効した計画では承認できず、pr --dry-run の 1 件を示す（8.2 の修正・U1）
+    const s = setup({ config: { ...CONFIG, autoApprove: { pullRequest: false } } });
+    try {
+      const gh = github();
+      await run(s, { args: [...ARGS(s), "--dry-run"], gh, stdinIsTTY: false });
+      git(s.w, "remote", "set-url", "--push", "origin", "git@github.com:acme/other.git");
+      const x = await run(s, { args: [...ARGS(s), "--confirmed"], gh, stdinIsTTY: true });
+      eq("brw-core-slim/8.2 分岐元で push 先を変えた --confirmed は、destination-changed で止まり、計画を失効させる（PR・書き込み 0）", [x.code, x.err.includes("destination-changed"), gh.fake.writeCount, publish.currentBasePlan(s.w, "develop").plan], [1, true, 0, null]);
+      git(s.w, "remote", "set-url", "--push", "origin", ORIGIN_URL);
+      const back = await run(s, { args: [...ARGS(s), "--confirmed"], gh, stdinIsTTY: true });
+      eq("brw-core-slim/8.2 push 先を元に戻しても、失効した計画では承認せず pr --dry-run の 1 件を示す（書き込み 0）", [back.code, back.err.includes("--dry-run"), gh.fake.writeCount], [1, true, 0]);
+    } finally { s.restore(); }
+  }
 };
