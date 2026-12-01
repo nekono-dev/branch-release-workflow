@@ -354,6 +354,8 @@ g(openWt, "push", "-q", "origin", "dev/fin-open");
 const swept = run(fin, "finish", "dev/fin-squash");
 const keptOpen = run(fin, "finish", "dev/fin-open");
 eq("branch-guard/AC-8 finish <ブランチ> は squash merge で取り込まれたブランチを片付け、未取り込みのブランチは残す", [swept.status, existsSync(sqWt), keptOpen.status, existsSync(openWt)], [0, false, 1, true]);
+// brw-core-slim 8.7: finish <ブランチ> は取り込み済みのローカルブランチも消し、未取り込みのローカルブランチは残す
+eq("brw-core-slim/8.7 finish <ブランチ> は取り込み済みのローカルブランチを消し、未取り込みのローカルブランチは残す", [hasBranch("dev/fin-squash"), hasBranch("dev/fin-open")], [false, true]);
 // submodule を含む worktree も片付けられる
 const sub = mkRepo("main", null);
 g(fin, "pull", "-q", "--no-rebase", "origin", "develop"); // land で進んだ origin/develop に追いつく

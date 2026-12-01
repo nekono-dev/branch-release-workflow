@@ -208,7 +208,7 @@
   - _Depends: 8.3_
   - _Requirements: 1.5, 3.3, 7.4_
 
-- [ ] 8.7 公開の後に片付ける
+- [x] 8.7 公開の後に片付ける
   - PR の作成が成功し、宣言の cleanup が有効なとき、worktree とローカルのブランチを片付ける。`finish` は取り込み済みの作業ブランチを片付ける（完了の判定: PR 後に worktree とローカルのブランチが消え、`finish` で取り込み済みの作業が消える）
   - _Boundary: C7 公開・片付け_
   - _Requirements: 1.6, 6.4_
@@ -316,3 +316,4 @@
 - 8.4 の記録: PR の作成・再利用の直前（再利用経路・作成経路の両方、GitHub への書き込みより前）に遠隔の head を読んで承認した headSha と比べ、一致しない（`remote-mismatch`）・読めない（`remote-unconfirmed-before`）なら PR を作らず止める（`started.pr` は記録済みで計画は `consumed` のまま。`pr --dry-run` からやり直す）。直後にも確認し、不一致（`remote-mismatch-after`）・読めない（`remote-unconfirmed-after`）なら PR は取り消さず番号・URL・事実を報告する（記録は failed・作業は pushed）。CLI は「遠隔の head: <値>」または「確認できませんでした」を出す。公開済みの作業への同じ引数の `pr`（`--confirmed` を含む）の再実行は `workForPlan` を通さず、記録済みの PR URL を報告して書き込みを行わない（`afterPublish.cleanup` が有効なら従来どおり片付ける）。残件: 分岐元（`base-pr.mjs`）の PR 経路には直前・直後の確認が無い（8.5 の分岐元の経路で扱う）、`cleanup: true` の公開済み再実行で非対話端末の `--confirmed` が片付け前に拒否されることの試験（11.x）。
 - 8.5 の記録: 分岐元（`base-pr.mjs`）の autoApprove の対象は、PR の作成が必要なときに計画を保存→`consumeBasePlan` で消費→作成の順で `--confirmed` なしに完了する（既存 PR の再利用では計画を保存・消費しない）。分岐元の PR の作成・再利用にも遠隔 head の直前（`remoteHeadStop`）・直後の確認を入れた（作業ブランチ側と共有）。直前の不一致・確認不能は PR を作らず止め、直後の不一致は番号・URL・事実を報告して終了コード 1。作業ブランチ側の auto 経路は既存の実装で動いており、試験を追加した。確認省略の値の解決は `evaluateAll` の 1 か所。残件: `push` が対象で `pullRequest` が対象外のときに push だけ行われる挙動は design U1 の「承認が要る `pr` は push と PR を行わず停止」に反するため 8.6 で直す（8.6 に追記）。`tests/integration-base-pr.mjs` の `worksOf` が読み込み失敗で `-1` を返し `keptOf` が `> 0` で判定するため、状態ファイルが壊れていても「作業の記録なし」と判定しうる（読み込み失敗は試験失敗にする。11.x で補う）。
 - 8.6 の記録: 計画に `approvalHeld`（通常の承認が要る操作の一覧）を保存し（計画 ID の 10 項目には入れない）、`--confirmed` なしの `pr` は、承認が要る操作が 1 つでもあれば push も PR も行わず、計画を保存して承認の案内で全体を止める（`autoApprove: { push: true, pullRequest: false }` でも push しない）。承認後の `--confirmed` で push と PR を一緒に行う（push 済みからの続きは 8.3 の `continuingPlanOf` の経路を維持）。同じ作業の有効な計画は最新の 1 件だけで、古い計画 ID は `plan-not-found`。同時の 2 つの `--confirmed` は 8.3 の試験で検査済み。決定: 確認省略の push が有効で PR が `work restrict` で「禁止」のときは、push してから PR 禁止で止まる（承認ではなく禁止の扱い。変えない）。`approvalHeld` を持たない旧い計画は空配列として扱う（新規の計画から新しい挙動）。残件: 公開 CLI 全体での競合・重複防止の試験（11.x）。
+- 8.7 の記録: 実装は既に要件どおりで、不足の試験を 1 件足した。対応づけ: PR 後に worktree とローカルのブランチが消える = `tests/pr-flow.mjs` の `brw-pr-handoff/1.2`、cleanup 無効なら残る = `brw-pr-handoff/5.5`、安全確認で残る = `tests/cleanup.mjs` の `brw-pr-handoff/4.3・4.5`、`finish <ブランチ>` で取り込み済みが消え未取り込みは止まる = `tests/selftest.mjs` の `branch-guard/AC-8`・`brw-core-slim/8.7`（ローカルのブランチの有無）と `tests/branch-ops.mjs` の `branch-ops/7.1`。`afterPublish.cleanup` の既定は有効（`lib.mjs`: `cleanup !== false`）。この追加はコードの変更を伴わないため、独立レビューは行わず、1 行の検査として親が差分を確認した。
