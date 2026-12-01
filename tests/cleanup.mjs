@@ -135,7 +135,7 @@ export const runCleanupChecks = async (eq) => {
   try { execFileSync("node", [BRW, "finish", "dev/foo", "--base", "develop"], { cwd: lg.main, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { lcode = e.status; }
   eq("brw-branch-gate/7.6 brw finish は旧置き場の worktree を持つブランチを終了コード 1 で止め、worktree もブランチも残す", [lcode, exists(lg).wt, exists(lg).branch], [1, true, true]);
 
-  // finish --merged: 旧置き場のブランチは「残します」の行になり、.worktree/ の取り込み済みブランチは従来どおり片付く（要件 7.7）
+  // finish: 旧置き場のブランチは片付けず止め、.worktree/ の取り込み済みブランチは従来どおり片付く（要件 7.7）。--merged は削除したので使い方の誤り（brw-core-slim 5.2）
   const addWork = (t, branch, rel) => {
     const p = join(t.main, rel);
     g(t.main, "worktree", "add", "-q", "-b", branch, p);
@@ -150,8 +150,13 @@ export const runCleanupChecks = async (eq) => {
   g(mg.main, "merge", "-q", "--no-ff", "-m", "取り込み", "dev/foo");
   g(mg.main, "merge", "-q", "--no-ff", "-m", "取り込み", "dev/legacy");
   g(mg.main, "push", "-q", "origin", "develop");
-  const mout = execFileSync("node", [BRW, "finish", "--merged", "--base", "develop"], { cwd: mg.main, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).toString();
-  eq("brw-branch-gate/7.7 finish --merged は旧置き場のブランチを「残します」の行にし、.worktree/ の取り込み済みブランチは従来どおり片付ける", [mout.includes("残します: dev/legacy — "), mout.includes("片付けました: dev/foo"), existsSync(mgLegacyWt), hasBranch(mg.main, "dev/legacy"), exists(mg).wt, hasBranch(mg.main, "dev/foo")], [true, true, true, true, false, false]);
+  const finishCode = (branch) => { try { execFileSync("node", [BRW, "finish", branch, "--base", "develop"], { cwd: mg.main, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); return 0; } catch (e) { return e.status; } };
+  const legacyCode = finishCode("dev/legacy");
+  const fooCode = finishCode("dev/foo");
+  eq("brw-branch-gate/7.7 finish <ブランチ> は旧置き場のブランチを終了コード 1 で残し、.worktree/ の取り込み済みブランチは従来どおり片付ける", [legacyCode, existsSync(mgLegacyWt), hasBranch(mg.main, "dev/legacy"), fooCode, exists(mg).wt, hasBranch(mg.main, "dev/foo")], [1, true, true, 0, false, false]);
+  let mergedCode = 0;
+  try { execFileSync("node", [BRW, "finish", "--merged", "--base", "develop"], { cwd: mg.main, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); } catch (e) { mergedCode = e.status; }
+  eq("brw-core-slim/5.2 finish --merged は使い方の誤り（終了コード 2）", mergedCode, 2);
 
   // 配置先（.worktree）がシンボリックリンクのとき、worktree の所属を判定できないため片付けない（要件 5.1）
   const sy = setup();

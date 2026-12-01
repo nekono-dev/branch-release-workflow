@@ -196,6 +196,29 @@ function cmdPause(args, d) {
   return 0;
 }
 
+// ---- work list（作業の一覧。作業 ID は自動で選ばない）----
+
+/** この worktree の作業を、作成時刻の古い順に一覧にする。作業 ID・ブランチ・作成時刻・完了の申告の有無だけを出す（申告の本文は出さない）。 */
+function cmdList(args, d) {
+  if (args.length) return usage(d.io, "使い方: brw work list（引数はありません。この worktree の作業を一覧にします）");
+  const file = publish.stateFileOf(d.cwd);
+  if (!file) return fail(d.io, "Git リポジトリ内で実行してください。");
+  const { state, error } = publish.load(file);
+  if (error) return fail(d.io, error);
+  const works = Object.values(state.works).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  if (works.length === 0) {
+    d.io.out("作業はありません。再開する作業は brw resume で確かめてください。");
+    return 0;
+  }
+  d.io.out(`作業 ${works.length} 件（この worktree の記録）:`);
+  for (const w of works) {
+    const marks = [w.workId === state.current ? "現在の作業" : null, w.pausedReason ? "中断中" : null, w.status === "published" ? "公開済み" : null].filter(Boolean);
+    d.io.out(`  - 作業 ${w.workId}　ブランチ ${w.branch}　作成 ${w.createdAt}　完了の申告: ${w.ready ? "あり" : "なし"}${marks.length ? `（${marks.join("・")}）` : ""}`);
+  }
+  d.io.out("対象の作業は --work <作業 ID> で指定してください（作業 ID は自動では選びません）。");
+  return 0;
+}
+
 // ---- work ready（完了申告と公開の準備） ----
 
 async function cmdReady(args, d) {
@@ -396,7 +419,8 @@ export async function runWork(args, deps) {
     case "restrict": return cmdRestrict(rest, d);
     case "ready": return cmdReady(rest, d);
     case "plan": return cmdPlan(rest, d);
-    default: return usage(d.io, "使い方: brw work <start|resume|restrict|ready|plan> ...");
+    case "list": return cmdList(rest, d);
+    default: return usage(d.io, "使い方: brw work <start|resume|restrict|ready|plan|list> ...");
   }
 }
 

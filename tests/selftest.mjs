@@ -39,6 +39,7 @@ import { runBranchOpsChecks } from "./branch-ops.mjs";
 import { runPlacementChecks } from "./placement.mjs";
 import { runPlacementIntegrationChecks } from "./placement-integration.mjs";
 import { runPublishCliChecks } from "./publish-cli.mjs";
+import { runCliSurfaceChecks } from "./cli-surface.mjs";
 import { runSetupCliChecks } from "./setup-cli.mjs";
 import { runIntegrationPublishChecks } from "./integration-publish.mjs";
 import { runIntegrationEnforcementChecks } from "./integration-enforcement.mjs";
@@ -247,10 +248,10 @@ eq("branch-guard/AC-4 リダイレクトは送り先と見なさない", [d("git
 eq("branch-guard/AC-4 リダイレクトがあっても保護ブランチへの push は deny", d("git push origin main 2>&1", onDev), "deny");
 
 const created = mkRepo("develop", cfg);
-const bad = run(created, "create", "Bad_Name", "--branch-only");
+const bad = run(created, "create", "Bad_Name");
 eq("branch-guard/AC-5 命名規則違反は終了コード 1", bad.status, 1);
 eq("branch-guard/AC-5 命名規則違反はブランチを作らない", spawnSync("git", ["branch", "--list", "dev/*"], { cwd: created, encoding: "utf8" }).stdout.trim(), "");
-eq("branch-guard/AC-5 規則に合う名前は作成される", run(created, "create", "good-name", "--branch-only").status, 0);
+eq("branch-guard/AC-5 規則に合う名前は作成される", run(created, "create", "good-name").status, 0);
 
 // 導入: 未登録の宣言は新しい worktree へ移り、そこで commit すると登録される
 const setup = mkRepo("develop", cfg, { register: false });
@@ -307,8 +308,10 @@ run(fin, "create", "fin-open");
 const openWt = join(fin, ".worktree/dev-fin-open");
 g(openWt, "commit", "-q", "--allow-empty", "-m", "o");
 g(openWt, "push", "-q", "origin", "dev/fin-open");
-const swept = run(fin, "finish", "--merged");
-eq("branch-guard/AC-8 --merged は squash merge で取り込まれたブランチを片付け、未取り込みのブランチは残す", [swept.status, existsSync(sqWt), existsSync(openWt)], [0, false, true]);
+// 1 件ずつの finish: squash merge で取り込まれたブランチは片付き、未取り込みのブランチは残す（brw-core-slim 5.2 で --merged を削除）
+const swept = run(fin, "finish", "dev/fin-squash");
+const keptOpen = run(fin, "finish", "dev/fin-open");
+eq("branch-guard/AC-8 finish <ブランチ> は squash merge で取り込まれたブランチを片付け、未取り込みのブランチは残す", [swept.status, existsSync(sqWt), keptOpen.status, existsSync(openWt)], [0, false, 1, true]);
 // submodule を含む worktree も片付けられる
 const sub = mkRepo("main", null);
 g(fin, "pull", "-q", "--no-rebase", "origin", "develop"); // land で進んだ origin/develop に追いつく
@@ -503,6 +506,8 @@ await runPlacementIntegrationChecks(eq);
 
 // ---- 完了公開の CLI（brw-enforcement 7.2） ----
 await runPublishCliChecks(eq);
+// ---- CLI の表面（brw-core-slim 5.2: 削除した引数と work list） ----
+await runCliSurfaceChecks(eq);
 
 // ---- 導入・移行と状態検査の CLI（brw-enforcement 7.3） ----
 await runSetupCliChecks(eq);

@@ -179,7 +179,6 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved, here }
   const safe = (v) => typeof v === "string" && v !== "" && SAFE_VALUE.test(v);
   const name = safe(branch) ? branch : "<名前>";
   const main = facts?.mainRoot ?? "<本体>";
-  const flags = op.branchOnly === true ? " --branch-only" : "";
   // 案内の 2 行目に出してよい形か（brw-core-slim 3.2 追記）。
   // 単独の git 操作（先頭が git で、cd・git -C・複合・展開のない 1 件）で、今いる場所（here）と操作の対象（facts.cwd）が同じ実体のときだけ直接の形になる。
   // 対象を移す形（cd・-C）は、シェルでの意味を再現して確かめない。直接の形でなければ、案内は brw check の 1 件にする（要件 3.4）。
@@ -196,7 +195,7 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved, here }
     ? denied(code, conclusion, commands, notes)
     : denied(code, conclusion, [`${BRW_RUN} check`], [`${notes[0]}（${UNCONFIRMED}）`]));
   // 案内用の brw create の 1 件。名前が規則に合い、直接の形のときだけ、今いる場所で実行する形を示す
-  const cmd = (extra = "") => (creatable && direct ? `${BRW_RUN} create ${shellQuote(name)}${extra}${flags}` : `${BRW_RUN} check`);
+  const cmd = (extra = "") => (creatable && direct ? `${BRW_RUN} create ${shellQuote(name)}${extra}` : `${BRW_RUN} check`);
   // 案内用の既存ブランチの再開（brw resume）の 1 件。直接の形のときだけ
   const guideResume = direct && safe(branch) ? `${BRW_RUN} resume ${shellQuote(branch)}` : `${BRW_RUN} check`;
 

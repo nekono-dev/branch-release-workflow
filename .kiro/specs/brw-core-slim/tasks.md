@@ -113,7 +113,7 @@
   - _Depends: 5.3, 5.4_
   - _Requirements: 4.1, 4.2, 4.6, 4.7_
 
-- [ ] 5.2 引数の表に合わせて各コマンドを整える
+- [x] 5.2 引数の表に合わせて各コマンドを整える
   - `create` に `--base`・`--carry` を残し、`--branch-only` を削除する。`finish` に `--base` を残し、`--merged` を削除する（完了の判定: 削除した引数を渡すと使い方の誤りになる）
   - 新設の `work list` を追加する（引数なし、作業の一覧と詳細を出す）。作業 ID の自動選択はしない（完了の判定: `work list` の出力に作業 ID・ブランチ・作成時刻・完了の申告の有無が出る。最上位のコマンドは 9 件のまま）
   - _Boundary: C5 CLI の表面_
@@ -299,3 +299,4 @@
 - 4.6 の記録: 同値性は、(1) 3 経路（Claude PreToolUse・Codex PreToolUse・Codex PermissionRequest）の `decide` の結果（code・verdict・理由・案内）の完全一致、(2) deny・ask の guard 出力（`[verdict] ` を除く）とフックの理由文の完全一致、(3) Codex の verdict と guard の終了コードの対応表、で固定した。allow の理由は、guard が従来どおり固定の `[allow] `（2.19 の固定、4.3 の決定）、フックは理由を返す、という非対称を契約とする。code は guard の出力に出ないため、decide の結果の比較で確かめる。不明な cwd の guard 側は試験できない（guard は自分の cwd を使う）。
 - 順序の変更（5.1 の実装担当の指摘による）: 5.1 の差し替え先（`pr --template`・`pr --dry-run`・`work pause`）は 5.3・5.4 で作るため、実装の順序を 5.4 → 5.3 → 5.2 → 5.1 → 5.5 に入れ替える（5.1 に `_Depends: 5.3, 5.4_` を足した）。5.1 の完了時に、案内・試験の文言から削除したコマンドの参照を一括で消す。`tests/real-env/` の `brw pr-template` の参照は、brw-test-rebuild が実環境の試験を整理する（削除・統合）ため、この仕様では触らない。
 - 5.4 の記録: `pr --template`（`pr-template` と同じ関数）・`pr --dry-run`（計画を作って保存・表示。push・PR は行わない）を実装し、`pr` の内部の計画は `runPlan` を直接呼ぶ形にした。`--confirmed` は入口で非対話端末を副作用より前に止める（分岐元・公開済み・開発ブランチの 3 経路で試験）。旧入口（`publish`・`pr-template`・`work plan`）は 5.1 で削除する。`pr --dry-run` は準備（`work ready`）を行わず、計画の保存は作業ごとに 1 件（`work.plan`）。`plans` 配列・consumed・照合項目の一式は 8.1〜8.3、分岐元の `--dry-run` は 8.1、複数作業の案内（`work list`）は 5.2・8.2 の担当。
+- 5.2 の記録: `create --branch-only`・`finish --merged` を削除（使い方の誤り、終了コード 2）。`--base` は共通の `baseValueOf` で全件を副作用の前に検査する（値の欠落・空文字・`--` 始まり・異なる値の重複は終了コード 2）。`work list` を新設（この worktree の作業状態ファイルを読み、作業 ID・ブランチ・作成時刻・完了の申告の有無を出す。ID は自動選択しない）。`finish --merged` の一括片付けは無くなり、`brw finish <ブランチ>` を 1 件ずつ実行する（設計の削除の表どおり）。残件: SKILL.md の `--branch-only`・`--merged` の記述と `evals/cleans-up-merged-worktree/graders/01-check.md`（brw-entry-unify・brw-test-rebuild で書き換え）。

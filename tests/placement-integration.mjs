@@ -275,16 +275,6 @@ export const runPlacementIntegrationChecks = async (eq) => {
     }
   }
   {
-    // --branch-only は worktree を作らないので警告は出ない
-    const t = mkTeam();
-    try {
-      const r = brw(t.dir, ["create", "bo", "--branch-only"]);
-      eq("brw-branch-gate/7.9 --branch-only では警告を出さない", [r.status, warnCount(out(r))], [0, 0]);
-    } finally {
-      t.cleanup();
-    }
-  }
-  {
     // 既存の worktree の再利用（resume の 2 回目）では警告を出さない。作成のときは 1 回出る
     const t = mkTeam();
     try {

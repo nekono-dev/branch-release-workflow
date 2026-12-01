@@ -201,8 +201,8 @@ export const runFreshStartBrwChecks = async (eq) => {
       const all = run(["resume", "--all"]);
       eq("6.3 resume --all（一覧）: 最新化の確認は行わない", [all.status, text(all).includes("[fresh-start]")], [0, false]);
 
-      const usage = run(["create", "x", "--carry", "--branch-only"]);
-      eq("6.3 使い方の検査（--carry と --branch-only）: 最新化の確認より前に返り、配布元を止めていても使い方のエラーが出る", [usage.status, text(usage).includes("--carry と --branch-only は同時に使えません"), text(usage).includes("[fresh-start]"), snapshotOf(project) === before], [2, true, false, true]);
+      const usage = run(["create", "x", "--branch-only"]);
+      eq("6.3 使い方の検査（削除したオプション --branch-only）: 最新化の確認より前に返り、配布元を止めていても使い方のエラーが出る", [usage.status, text(usage).includes("引数が不正です"), text(usage).includes("[fresh-start]"), snapshotOf(project) === before], [2, true, false, true]);
     } finally {
       d.cleanup();
       rmSync(project, { recursive: true, force: true });
@@ -266,14 +266,14 @@ export const runFreshStartBrwChecks = async (eq) => {
       return next.startsWith("次に実行: ") ? next.slice("次に実行: ".length) : null;
     };
 
-    // 最新のとき: 従来どおり成功する（create・--branch-only・--carry・名前つきの resume）
+    // 最新のとき: 従来どおり成功する（create・--carry・名前つきの resume）
     await withFixtures(async ({ d, f, tmp }) => {
       const r = runAt(join(d.clone, "scripts", "brw.mjs"), ["create", "x"], f.clone, tmp);
       eq("6.5 最新: create x は従来どおり成功し、ブランチと worktree を作る", [r.status, hasBranch(f.clone, "dev/x"), worktreePaths(f.clone).length], [0, true, 2]);
     });
     await withFixtures(async ({ d, f, tmp }) => {
       const r = runAt(join(d.clone, "scripts", "brw.mjs"), ["create", "y", "--branch-only"], f.clone, tmp);
-      eq("6.5 最新: create --branch-only は従来どおり、ブランチだけを作り worktree は作らない", [r.status, hasBranch(f.clone, "dev/y"), worktreePaths(f.clone).length], [0, true, 1]);
+      eq("6.5 最新: 削除したオプション --branch-only は使い方の誤り（終了コード 2）で、ブランチを作らない", [r.status, hasBranch(f.clone, "dev/y")], [2, false]);
     });
     await withFixtures(async ({ d, f, tmp }) => {
       writeFileSync(join(f.clone, "a.txt"), "変更\n");
@@ -293,11 +293,11 @@ export const runFreshStartBrwChecks = async (eq) => {
     // 遅れた配布元（目印つき）: 更新 → 起動し直し。更新後の版の目印が出る（旧い版では出ない）。元の引数（オプション）は保たれる
     await withFixtures(async ({ d, f, tmp }) => {
       advanceWithMarker(d);
-      const r = runMerged(join(d.clone, "scripts", "brw.mjs"), ["create", "x", "--branch-only"], f.clone, tmp);
+      const r = runMerged(join(d.clone, "scripts", "brw.mjs"), ["create", "x", "--carry"], f.clone, tmp);
       const text = out(r);
       const noticeAt = text.indexOf("を更新しました");
-      const createdAt = text.indexOf("ブランチを作成しました");
-      eq("6.5 遅れた配布元（目印つき・--branch-only）: 更新後の版で続き（目印）、--branch-only が効く（worktree は作らない）、更新の知らせは作成より前", [r.status, text.includes("BRW-UPDATED-VERSION"), hasBranch(f.clone, "dev/x"), worktreePaths(f.clone).length, noticeAt >= 0 && createdAt > noticeAt, git(d.clone, ["rev-parse", "HEAD"]).out === d.originHead()], [0, true, true, 1, true, true]);
+      const createdAt = text.indexOf("ブランチと worktree を作成しました");
+      eq("6.5 遅れた配布元（目印つき・--carry）: 更新後の版で続き（目印）、--carry が効く（worktree を作る）、更新の知らせは作成より前", [r.status, text.includes("BRW-UPDATED-VERSION"), hasBranch(f.clone, "dev/x"), worktreePaths(f.clone).length, noticeAt >= 0 && createdAt > noticeAt, git(d.clone, ["rev-parse", "HEAD"]).out === d.originHead()], [0, true, true, 2, true, true]);
     });
     await withFixtures(async ({ d, f, tmp }) => {
       advanceWithMarker(d);
@@ -499,7 +499,7 @@ export const runFreshStartBrwChecks = async (eq) => {
       return [...new Set(toks)].sort();
     };
     // 固定集合: 本体にある "--xxx" の文字列の全て（brw のオプションと、本体が呼ぶ git の引数）。新しい文字列が入ると一致しなくなり FAIL する（確認の省略を足していないかを見る）
-    eq("8.2 (b) create の本体の \"--xxx\" 文字列は、固定の集合と完全一致する（オプション 3 つと、本体が呼ぶ git の引数）", acceptedOf("async function create(args) {"), ["--base", "--branch-only", "--carry", "--no-track", "--quiet", "--verify"]);
+    eq("8.2 (b) create の本体の \"--xxx\" 文字列は、固定の集合と完全一致する（オプション 3 つと、本体が呼ぶ git の引数）", acceptedOf("async function create(args) {"), ["--base", "--carry", "--no-track", "--quiet", "--verify"]);
     eq("8.2 (b) resume の本体の \"--xxx\" 文字列は、固定の集合と完全一致する（オプションは --all だけ。ほかは本体が呼ぶ git の引数）", acceptedOf("async function resume(args) {"), ["--all", "--ff-only", "--is-ancestor", "--porcelain", "--quiet", "--track", "--verify"]);
 
     // (c) 挙動: 未知のオプションは create が使い方エラーで拒否し、何も書かない。resume は未知のオプションで確認を省かない（停止した配布元で中止）
@@ -525,7 +525,7 @@ export const runFreshStartBrwChecks = async (eq) => {
     }
 
     // (d) 許可された create のオプションは、どれも付けても確認を省かない（古い配布元は更新される）。各オプションごとに古い配布元を作る
-    for (const opts of [["--base", "main"], ["--branch-only"], ["--carry"]]) {
+    for (const opts of [["--base", "main"], ["--carry"]]) {
       const stale = createBrwDistClone();
       const sj = mkdtempSync(join(tmpdir(), "brw-fs-brw-allow-"));
       const stmp = mkdtempSync(join(tmpdir(), "brw-fs-brw-allowenv-"));

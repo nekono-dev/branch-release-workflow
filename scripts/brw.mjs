@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // branch-release-workflow の CLI。サブコマンド:
-//   create <名前> [--base b] [--branch-only|--carry]   作業ブランチ（と worktree）を命名規則に従って作成（--carry は追跡済みの未コミットの変更も新しい worktree へ移す）
-//   finish [ブランチ] | --merged  切り出し元へ取り込まれた（保護ブランチへの PR がある）作業ブランチの worktree を片付ける
+//   create <名前> [--base b] [--carry]   作業ブランチ（と worktree）を命名規則に従って作成（--carry は追跡済みの未コミットの変更も新しい worktree へ移す）
+//   finish [ブランチ] [--base b]  切り出し元へ取り込まれた（保護ブランチへの PR がある）作業ブランチの worktree を片付ける（1 件ずつ）
 //   pr-template                PR 本文の雛形（本文置き場のファイル）と記入指示を出す。本文は、書き手が記入する
 //   pr --completion <申告> --verification <要約> [--title <タイトル>] [--body-file <ファイル>] [--failed] [--target <取り込み先>]
 //                              PR 作成の入口。作業外の変更の別コミット・準備・計画・公開・片付け（宣言で有効なとき）を順に行う
@@ -10,6 +10,7 @@
 //   resume <ブランチ>          作業ブランチの続きを始める（無ければリモートかローカルのブランチから worktree を作る）
 //   resume                     再開できる作業ブランチの一覧を表示する（ネットワークは使わない）
 //   work start                 変更作業を始め、作業 ID を 1 つ出力する（調査だけの依頼では使わない）
+//   work list                  この worktree の作業の一覧（作業 ID・ブランチ・作成時刻・完了の申告の有無）を出す。作業 ID は自動で選ばない
 //   work resume --work <id>    中断した作業を明示して再開する（作業 ID を 1 つ出力する）
 //   work restrict --work <id> --no-push|--no-pr   作業で push・PR 作成を禁止する（追加のみ。外せない）
 //   work ready --work <id> --completion <申告> --verification <要約> [--failed] [--target <取り込み先>]   完了を申告して公開の準備を確定する
@@ -121,20 +122,36 @@ function carryInto({ root, main, wt, branch, start, rel, moved }) {
 // 配置先の所属を判定できないときの理由（create・resume で共通。要件 5.1）
 const UNKNOWN_PLACEMENT = "配置先の状態を判定できません（配置先やその親のディレクトリがシンボリックリンクなど。この構成には対応していません）。worktree とブランチは作っていません。";
 
+/**
+ * --base の値を全件検査して 1 つに決める（brw-core-slim 5.2）。
+ * 値が欠落・空・"--" で始まるものは使い方の誤り。値が食い違う重複は曖昧なので使い方の誤り。同じ値の重複は許容。指定が無ければ null。
+ * 副作用より前に呼ぶ（この関数は書き込みをしない）。
+ */
+function baseValueOf(args, usage) {
+  const values = args.flatMap((a, i) => (a === "--base" ? [args[i + 1]] : []));
+  for (const v of values) if (v === undefined || v === "" || v.startsWith("--")) fail(`--base に値が必要です（使い方: ${usage}）。`, 2);
+  const distinct = [...new Set(values)];
+  if (distinct.length > 1) fail(`--base の値が食い違います（${distinct.join(" / ")}）。1 つに決めてください（使い方: ${usage}）。`, 2);
+  return distinct[0] ?? null;
+}
+
 async function create(args) {
   const root = repoRoot(process.cwd()) ?? fail("git リポジトリ内で実行してください。", 2);
   const config = need(root);
-  let name, base = config.baseBranch, branchOnly = false, carry = false;
+  // --base は全件を副作用の前に検査する（値の欠落・空・"--" 始まり・異なる値の重複は使い方の誤り）
+  let name, base = baseValueOf(args, "create <名前> [--base <ブランチ>] [--carry]") ?? config.baseBranch, carry = false;
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--base") base = args[++i] ?? fail("--base に値が必要です。", 2);
-    else if (args[i] === "--branch-only") branchOnly = true;
+    if (args[i] === "--base") {
+      i++; // 値は検査済み
+    }
     else if (args[i] === "--carry") carry = true;
+    // 削除したオプションを含め、知らない「--」付きの引数は名前にせず使い方の誤りにする（brw-core-slim 5.2）
+    else if (args[i].startsWith("--")) fail(`引数が不正です（不明なオプション: ${args[i]}）。`, 2);
     else if (!name) name = args[i];
     else fail("引数が不正です。", 2);
   }
-  if (!name) fail("使い方: create <名前> [--base <ブランチ>] [--branch-only | --carry]", 2);
-  if (carry && branchOnly) fail("--carry と --branch-only は同時に使えません（--carry は新しい worktree へ変更を移すため、worktree を作る形だけです）。", 2);
-  // 最新化の確認（6.3・要件 1.6）: 使い方の検査（名前の有無・--carry と --branch-only の同時指定）の直後。ブランチの分類・命名の判定より前に行う（古い版の命名規則で拒否されて最新化に届かないのを避けるため）。止めるときは何も作らない
+  if (!name) fail("使い方: create <名前> [--base <ブランチ>] [--carry]", 2);
+  // 最新化の確認（6.3・要件 1.6）: 使い方の検査（名前の有無・不明なオプション）の直後。ブランチの分類・命名の判定より前に行う（古い版の命名規則で拒否されて最新化に届かないのを避けるため）。止めるときは何も作らない
   const fresh = await freshStart(["create", ...args]);
   if (!fresh.proceed) {
     process.exitCode = fresh.exitCode;
@@ -158,47 +175,41 @@ async function create(args) {
   // 導入時は、宣言ファイルが分岐元にまだ無い。作業ブランチで登録するため、新しい worktree へ移す
   const rel = configRel(root);
   const unregistered = git(root, "cat-file", "-e", `${start}:${rel}`) === null;
-  if (branchOnly) {
-    execFileSync("git", ["branch", "--no-track", branch, start], { cwd: root, stdio: "inherit" });
-    console.log(`ブランチを作成しました: ${branch}（分岐元: ${start}）`);
-    if (unregistered) console.log(`注意: ${rel} は ${start} に登録されていません。このブランチで commit して登録してください。`);
-  } else {
-    // 配置先は常にリポジトリ本体の .worktree/（連携 worktree から実行しても入れ子にしない。brw-branch-gate 7.1・7.3）
-    const main = worktrees(root)[0]?.path ?? root;
-    const wt = placementOf(main, branch);
-    // 配置先やその親がシンボリックリンクなどで所属を判定できないときは、worktree を作る前に止める（5.1）
-    if (placementZone(main, wt) === "unknown")
-      fail(UNKNOWN_PLACEMENT);
-    if (existsSync(wt) || worktrees(root).some((w) => w.path === wt))
-      fail(`配置先 ${wt} が既に存在する、または worktree として登録されているため、worktree を作りません（既存のものは変更していません）。`);
-    mkdirSync(placementRoot(main), { recursive: true });
+  // 配置先は常にリポジトリ本体の .worktree/（連携 worktree から実行しても入れ子にしない。brw-branch-gate 7.1・7.3）
+  const main = worktrees(root)[0]?.path ?? root;
+  const wt = placementOf(main, branch);
+  // 配置先やその親がシンボリックリンクなどで所属を判定できないときは、worktree を作る前に止める（5.1）
+  if (placementZone(main, wt) === "unknown")
+    fail(UNKNOWN_PLACEMENT);
+  if (existsSync(wt) || worktrees(root).some((w) => w.path === wt))
+    fail(`配置先 ${wt} が既に存在する、または worktree として登録されているため、worktree を作りません（既存のものは変更していません）。`);
+  mkdirSync(placementRoot(main), { recursive: true });
+  try {
+    execFileSync("git", ["worktree", "add", "--no-track", "-b", branch, wt, start], { cwd: root, stdio: "inherit" });
+  } catch (error) {
+    // 作成の途中で失敗したときは、作りかけの worktree とブランチを残さない
+    cleanupCreated(main, wt, branch);
+    fail(`worktree の作成に失敗しました（${error.message.split("\n")[0]}）。作りかけのものは残していません。原因を直して、もう一度 brw create を実行してください。`);
+  }
+  console.log(`ブランチと worktree を作成しました: ${branch}\n  worktree: ${wt}`);
+  hooksForWorktree(main, wt);
+  let moved = false;
+  if (unregistered) {
     try {
-      execFileSync("git", ["worktree", "add", "--no-track", "-b", branch, wt, start], { cwd: root, stdio: "inherit" });
+      mkdirSync(dirname(join(wt, rel)), { recursive: true });
+      renameSync(join(root, rel), join(wt, rel));
+      moved = true;
+      console.log(`${rel} は ${start} に登録されていないため、worktree へ移しました。この作業ブランチで commit して登録してください。`);
     } catch (error) {
-      // 作成の途中で失敗したときは、作りかけの worktree とブランチを残さない
-      cleanupCreated(main, wt, branch);
-      fail(`worktree の作成に失敗しました（${error.message.split("\n")[0]}）。作りかけのものは残していません。原因を直して、もう一度 brw create を実行してください。`);
+      rollbackCreate({ root, main, wt, branch, rel, moved: false, why: `宣言ファイルを worktree へ移せませんでした（${error.message}）` });
     }
-    console.log(`ブランチと worktree を作成しました: ${branch}\n  worktree: ${wt}`);
-    hooksForWorktree(main, wt);
-    let moved = false;
-    if (unregistered) {
-      try {
-        mkdirSync(dirname(join(wt, rel)), { recursive: true });
-        renameSync(join(root, rel), join(wt, rel));
-        moved = true;
-        console.log(`${rel} は ${start} に登録されていないため、worktree へ移しました。この作業ブランチで commit して登録してください。`);
-      } catch (error) {
-        rollbackCreate({ root, main, wt, branch, rel, moved: false, why: `宣言ファイルを worktree へ移せませんでした（${error.message}）` });
-      }
-    }
-    if (carry) carryInto({ root, main, wt, branch, start, rel, moved });
-    // 最終成功の後に、配置先が無視されていなければ警告を 1 回だけ出す（巻き戻しで止まったときはここに来ない。導入先の設定は書き換えない）
-    if (ignoreStatus(main) === "not-ignored") {
-      const [first, ...rest] = ignoreWarning();
-      console.log(`警告: ${first}`);
-      for (const line of rest) console.log(line);
-    }
+  }
+  if (carry) carryInto({ root, main, wt, branch, start, rel, moved });
+  // 最終成功の後に、配置先が無視されていなければ警告を 1 回だけ出す（巻き戻しで止まったときはここに来ない。導入先の設定は書き換えない）
+  if (ignoreStatus(main) === "not-ignored") {
+    const [first, ...rest] = ignoreWarning();
+    console.log(`警告: ${first}`);
+    for (const line of rest) console.log(line);
   }
   git(root, "config", `branch.${branch}.brwBase`, base); // finish が取り込み先を判定するため
 }
@@ -220,31 +231,19 @@ function hooksForWorktree(parent, wt) {
 // 作業ブランチの切り出し元。create が記録したもの、無ければ宣言の baseBranch
 const baseOf = branchBase;
 
-// 切り出し元へ取り込まれた（または保護ブランチへの PR を作った）作業ブランチの worktree とローカルブランチを消す。
-// --merged なら、そうなっている作業ブランチをまとめて片付ける。自分の worktree の中からも実行できるよう、git の操作は本体の作業ツリーで行う
+// 切り出し元へ取り込まれた（または保護ブランチへの PR を作った）作業ブランチの worktree とローカルブランチを消す（1 件ずつ）。
+// 自分の worktree の中からも実行できるよう、git の操作は本体の作業ツリーで行う
 function finish(args) {
   const cwd = process.cwd();
   repoRoot(cwd) ?? fail("git リポジトリ内で実行してください。", 2);
   const [main, ...others] = worktrees(cwd);
   const config = need(main.path);
-  const baseArg = args.includes("--base") ? args[args.indexOf("--base") + 1] ?? fail("--base に値が必要です。", 2) : null;
-  if (args.includes("--merged")) {
-    const branches = (git(main.path, "for-each-ref", "--format=%(refname:short)", "refs/heads") ?? "").split("\n")
-      .filter((b) => b && classifyBranch(config, b) === "development");
-    let n = 0;
-    for (const b of branches) {
-      const why = finishBlocker(main, others, config, b, baseArg ?? baseOf(main.path, config, b));
-      if (why) console.log(`残します: ${b} — ${why}`);
-      else {
-        const wt = removeBranch(main, others, b);
-        console.log(`片付けました: ${b}${wt ? `（worktree: ${wt.path}）` : ""}`);
-        n++;
-      }
-    }
-    if (!n) console.log("片付けられる作業ブランチはありませんでした。");
-    return;
-  }
-  const branch = args.find((a, i) => !a.startsWith("--") && args[i - 1] !== "--base") ?? currentBranch(cwd) ?? fail("使い方: finish [ブランチ] [--base <切り出し元>] | finish --merged", 2);
+  // 知らない "--" 付きの引数（削除した --merged を含む）は、ブランチとして扱わず使い方の誤りにする（brw-core-slim 5.2）
+  const unknown = args.find((a) => a.startsWith("--") && a !== "--base");
+  if (unknown) fail(`引数が不正です（不明なオプション: ${unknown}）。使い方: finish [ブランチ] [--base <切り出し元>]`, 2);
+  // --base は全件を副作用の前に検査する（brw-core-slim 5.2）
+  const baseArg = baseValueOf(args, "finish [ブランチ] [--base <切り出し元>]");
+  const branch = args.find((a, i) => !a.startsWith("--") && args[i - 1] !== "--base") ?? currentBranch(cwd) ?? fail("使い方: finish [ブランチ] [--base <切り出し元>]", 2);
   const base = baseArg ?? baseOf(main.path, config, branch);
   const why = finishBlocker(main, others, config, branch, base);
   if (why) fail(`${why}\n  ${branch} は片付けません。worktree は、切り出し元（${base}）へのマージか、保護ブランチへの PR 作成の後に片付けます。`);

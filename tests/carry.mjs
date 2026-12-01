@@ -189,7 +189,7 @@ export const runCarryChecks = async (eq) => {
     const r = brw(c1, "create", "plain");
     return [r.status, readFileSync(join(c1, "a.txt"), "utf8"), readFileSync(join(c1, ".worktree", "dev-plain", "a.txt"), "utf8")];
   })(), [0, "keep\n", "a\n"]);
-  eq("brw-branch-gate/1.11 --carry と --branch-only の併用は終了コード 2", brw(c1, "create", "x", "--carry", "--branch-only").status, 2);
+  eq("brw-branch-gate/1.11 削除したオプション --branch-only との併用は使い方の誤り（終了コード 2）", brw(c1, "create", "x", "--carry", "--branch-only").status, 2);
   // 失敗の巻き戻し: 宣言ファイルが分岐元に未登録で、開始点が元の HEAD と異なる（--carry が失敗する）
   const c2 = mk(false);
   git(c2, "checkout", "-q", "-b", "side");

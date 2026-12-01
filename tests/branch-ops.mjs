@@ -57,10 +57,10 @@ export const runBranchOpsChecks = async (eq) => {
   // ---- create: 共通判定（classifyBranch）で作れるブランチを決める ----
   {
     const t = mkTeam();
-    eq("branch-ops/7.1 既存の create は開発ブランチを作る", [brw(t.dir, ["create", "fresh", "--branch-only"]).status, hasRef(t.dir, "refs/heads/dev/fresh")], [0, true]);
+    eq("branch-ops/7.1 既存の create は開発ブランチを作る", [brw(t.dir, ["create", "fresh"]).status, hasRef(t.dir, "refs/heads/dev/fresh")], [0, true]);
     t.cleanup();
     const l = mkTeam(CFG_LEGACY);
-    const r = brw(l.dir, ["create", "legacy", "--branch-only"]);
+    const r = brw(l.dir, ["create", "legacy"]);
     eq("branch-ops/7.1 恒常的な分岐元に指定された dev/ 名は作業ブランチとして作らない", [r.status, hasRef(l.dir, "refs/heads/dev/legacy")], [1, false]);
     l.cleanup();
   }
@@ -106,13 +106,6 @@ export const runBranchOpsChecks = async (eq) => {
     writeFileSync(join(t.dir, ".gitignore"), "/.worktree/\n");
     const r = brw(t.dir, ["create", "quiet"]);
     eq("brw-branch-gate/7.9 配置先が無視されていれば警告は出ない", [r.status, warnCount(r.stdout), existsSync(join(t.dir, ".worktree/dev-quiet"))], [0, 0, true]);
-    t.cleanup();
-  }
-  {
-    // --branch-only は worktree を作らないので、警告は出ない
-    const t = mkTeam();
-    const r = brw(t.dir, ["create", "bo", "--branch-only"]);
-    eq("brw-branch-gate/7.9 --branch-only では警告を出さない", [r.status, warnCount(r.stdout)], [0, 0]);
     t.cleanup();
   }
   {
