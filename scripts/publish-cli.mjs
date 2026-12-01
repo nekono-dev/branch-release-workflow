@@ -1,4 +1,5 @@
-// 完了公開の CLI（brw-enforcement 7.2）: `brw work start|resume|restrict|ready|plan`・`brw publish`・`brw pause` の入口。
+// 完了公開の CLI（brw-enforcement 7.2）: `brw work start|resume|restrict|ready|pause|plan|list`・`brw publish`・`brw pause` の入口。
+// `brw pause` は 5.1 で外す旧入口。`brw work pause`（brw-core-slim 5.3）と同じ処理（cmdPause）を呼ぶ。
 // 実処理は publish.mjs（作業の状態・準備・計画・push）と publish-pr.mjs（PR）に任せる。ここでは引数の検査、
 // GitHub の照合（対象のリポジトリ ID・既存 PR）、利用者へ返す文言・次の操作の案内だけを扱う。
 // 出力: work start・resume は作業 ID を 1 つだけ標準出力に出す（PostToolUse が読む）。
@@ -138,7 +139,7 @@ async function existingFor(session, repo, branch, base, head) {
   return { ok: false, error: { kind: "conflict", code: ex.code, message: ex.code } };
 }
 
-// ---- work start・resume・restrict・pause ----
+// ---- work start・resume・restrict・pause（`brw work pause` と旧入口の `brw pause` が共有する）----
 
 function cmdStart(args, d) {
   const p = parseArgs(args, []);
@@ -189,7 +190,7 @@ function cmdPause(args, d) {
   const p = parseArgs(args, ["--work", "--reason"]);
   const id = workIdOf(p.opts ?? {});
   if (p.error || p.pos.length || !id || p.opts["--reason"] === undefined)
-    return usage(d.io, "使い方: brw pause --work <作業 ID> --reason <理由>");
+    return usage(d.io, "使い方: brw work pause --work <作業 ID> --reason <理由>");
   const r = publish.pauseWork(d.cwd, id, p.opts["--reason"]);
   if (!r.ok) return fail(d.io, r.error.message);
   d.io.out(`作業 ${id} を中断しました。再開は brw work resume --work ${id} を実行してください。`);
@@ -418,9 +419,11 @@ export async function runWork(args, deps) {
     case "resume": return cmdResume(rest, d);
     case "restrict": return cmdRestrict(rest, d);
     case "ready": return cmdReady(rest, d);
+    case "pause": return cmdPause(rest, d);
+    // plan は 5.1 で削除する旧入口（pr --dry-run に統合済み）。5.1 まで残すため、usage の一覧には載せない
     case "plan": return cmdPlan(rest, d);
     case "list": return cmdList(rest, d);
-    default: return usage(d.io, "使い方: brw work <start|resume|restrict|ready|plan|list> ...");
+    default: return usage(d.io, "使い方: brw work <start|resume|restrict|ready|pause|list> ...");
   }
 }
 

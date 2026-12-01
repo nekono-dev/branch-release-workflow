@@ -16,7 +16,8 @@
 //   work ready --work <id> --completion <申告> --verification <要約> [--failed] [--target <取り込み先>]   完了を申告して公開の準備を確定する
 //   work plan --work <id>      公開の計画を作り、計画 ID を出力する（読み取りと記録だけ。遠隔は書き換えない）
 //   publish --work <id> --plan <計画 ID> [--title <t> --body-file <path>]   計画どおりに push し、保護対象は PR を作成・再利用する（--confirmed は利用者が自分の端末で実行するときだけ有効）
-//   pause --work <id> --reason <理由>   作業の次の公開を保留する（再開は work resume）
+//   work pause --work <id> --reason <理由>   作業の次の公開を保留する（再開は work resume）。旧入口の pause は 5.1 で外す
+//   pause --work <id> --reason <理由>   （旧入口。5.1 で削除し、終了コード 2 で work pause を案内する）
 //   pr-merge <PR 番号>         取り込み先が恒常的な分岐元の PR を、利用者の端末で確認してから squash でマージする（エージェントからは実行できない）。終了コード: 0 マージ済み、1 実行せず・失敗、2 使い方
 //   check [--branches-only]    宣言・workflow の整合検査と、読み捨てた項目の注意を出す。続けてフックの稼働を経路ごとに表示する（--branches-only は宣言と分岐の整合だけを見る）
 //                              終了コード: 0 問題なし、1 宣言・整合の誤り（フックの状態と読み捨ての注意は終了コードに含めない）

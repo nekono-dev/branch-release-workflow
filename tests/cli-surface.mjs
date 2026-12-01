@@ -162,4 +162,51 @@ export const runCliSurfaceChecks = async (eq) => {
       t.cleanup();
     }
   }
+
+  // ---- work の usage: 6 件（start・resume・restrict・ready・pause・list）を示す（5.3） ----
+  {
+    const t = mkRepo();
+    try {
+      const u = run(t.dir, "work");
+      eq("cli-surface/5.3 work の usage は 6 件（start・resume・restrict・ready・pause・list）を示し、終了コード 2",
+        [u.status, u.stderr.includes("start|resume|restrict|ready|pause|list")], [2, true]);
+    } finally {
+      t.cleanup();
+    }
+  }
+
+  // ---- work pause（5.3）: 既存の pause と同じ結果・使い方の誤り・副作用なし ----
+  {
+    const t = mkRepo();
+    try {
+      const id = run(t.dir, "work", "start").stdout.trim();
+      const p = run(t.dir, "work", "pause", "--work", id, "--reason", "依頼の変更");
+      eq("cli-surface/5.3 work pause は作業を中断し、理由を記録し、終了コード 0 で案内を出す",
+        [p.status, publish.readWork(t.dir, id).work.pausedReason, p.stdout.includes("中断しました"), p.stdout.includes(`brw work resume --work ${id}`)],
+        [0, "依頼の変更", true, true]);
+
+      // 旧入口 pause と同じ結果（状態・終了コード・出力）。作業 ID 以外は同じ文言になる
+      const id2 = run(t.dir, "work", "start").stdout.trim();
+      const old = run(t.dir, "pause", "--work", id2, "--reason", "依頼の変更");
+      const oldRec = publish.readWork(t.dir, id2).work.pausedReason;
+      const id3 = run(t.dir, "work", "start").stdout.trim();
+      const neu = run(t.dir, "work", "pause", "--work", id3, "--reason", "依頼の変更");
+      const neuRec = publish.readWork(t.dir, id3).work.pausedReason;
+      eq("cli-surface/5.3 work pause は旧入口 pause と同じ終了コード・出力・記録になる",
+        [neu.status, neu.stdout.replaceAll(id3, "ID"), neuRec],
+        [old.status, old.stdout.replaceAll(id2, "ID"), oldRec]);
+
+      // 使い方の誤り（終了コード 2）は、どれも作業の状態を変えない
+      const id4 = run(t.dir, "work", "start").stdout.trim();
+      const before = JSON.stringify(publish.readWork(t.dir, id4).work);
+      const noReason = run(t.dir, "work", "pause", "--work", id4);
+      const noWork = run(t.dir, "work", "pause", "--reason", "理由");
+      const extra = run(t.dir, "work", "pause", "w-x", "--work", id4, "--reason", "理由");
+      eq("cli-surface/5.3 work pause の --work・--reason の欠落と余分な引数は使い方の誤り（終了コード 2）で、副作用が無い",
+        [noReason.status, noWork.status, extra.status, JSON.stringify(publish.readWork(t.dir, id4).work) === before],
+        [2, 2, 2, true]);
+    } finally {
+      t.cleanup();
+    }
+  }
 };
