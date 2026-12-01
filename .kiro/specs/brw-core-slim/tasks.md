@@ -110,6 +110,7 @@
   - 最上位の `guard`・`create`・`resume`・`work`・`pr`・`finish`・`pr-merge`・`check`・`setup` だけを残す（完了の判定: 一覧が 9 件）
   - 削除した `hook`・`merge`・`pr-template`・`publish`・`pause` を呼ぶと、終了コード 2 と代わりの 1 件を 1 行で示す（完了の判定: 各コマンドの試験で終了コードと案内を確認できる）
   - _Boundary: C5 CLI の表面_
+  - _Depends: 5.3, 5.4_
   - _Requirements: 4.1, 4.2, 4.6, 4.7_
 
 - [ ] 5.2 引数の表に合わせて各コマンドを整える
@@ -295,3 +296,4 @@
 - 4.4 の記録（逸脱）: `guard --finish` は、HEAD の時点で Stop と同じ残りの判定（`remainderGuidanceForCwd`）を使い、未 push があれば終了コード 1 になり、案内に `git push` の手順を含む。タスクの「1 件の案内」の形（3 行）に畳む試行を 5 回行ったが、旧い案内の項目（brw-enforcement 要件 2.9〜2.19: 秘密情報の注意、失敗時の報告項目、対象の表示、押し先の確認など）を 3 行に収めきれず、独立レビューが毎回それらの欠落を指摘した。案内の整形を 4.4 で行うのは範囲が大きすぎると判断し、コードを取り下げた（試行は `~/.cache/cc-sdd-bootstrap-scratch/4.4-full-attempt.patch` に残す）。整形は 9.2 で、未コミットがある場合と合わせて一度に行う。4.4 のコードの変更は無い。
 - 4.5 の記録: `judgeCommand`・`pushTargets`・`autoApprovable`・`hook`・`merge` と、旧「フック用」節の補助関数を削除した。旧 autoApprovable の確認省略の試験は削除し、守る振る舞いは `decide` の試験に向け直した。`git push --no-verify` は確認省略の対象から外した（旧 autoApprovable と同じ。`PUSH_SAFE_FLAGS` から削除。以後は deny `unresolved`）。タグの push・宣言不正・`--all` の期待値は deny（decide の golden と同じ）。案内文の `brw merge` は `git merge <実在名>` または山括弧なしの文に直した。残件: `ALT_SYNC`・`ALT_PULL_PLAIN` の `<基底>`・`<その作業ツリー>` のプレースホルダ（5.1 で扱う）、SKILL.md 152・172 行と references/setup.md 95 行の `brw merge`（brw-entry-unify 4.3・4.4・5.1・5.2 で書き直し・退役）。
 - 4.6 の記録: 同値性は、(1) 3 経路（Claude PreToolUse・Codex PreToolUse・Codex PermissionRequest）の `decide` の結果（code・verdict・理由・案内）の完全一致、(2) deny・ask の guard 出力（`[verdict] ` を除く）とフックの理由文の完全一致、(3) Codex の verdict と guard の終了コードの対応表、で固定した。allow の理由は、guard が従来どおり固定の `[allow] `（2.19 の固定、4.3 の決定）、フックは理由を返す、という非対称を契約とする。code は guard の出力に出ないため、decide の結果の比較で確かめる。不明な cwd の guard 側は試験できない（guard は自分の cwd を使う）。
+- 順序の変更（5.1 の実装担当の指摘による）: 5.1 の差し替え先（`pr --template`・`pr --dry-run`・`work pause`）は 5.3・5.4 で作るため、実装の順序を 5.4 → 5.3 → 5.2 → 5.1 → 5.5 に入れ替える（5.1 に `_Depends: 5.3, 5.4_` を足した）。5.1 の完了時に、案内・試験の文言から削除したコマンドの参照を一括で消す。`tests/real-env/` の `brw pr-template` の参照は、brw-test-rebuild が実環境の試験を整理する（削除・統合）ため、この仕様では触らない。
