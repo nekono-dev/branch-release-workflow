@@ -419,6 +419,85 @@ export const runFreshStartBrwChecks = async (eq) => {
     }
   }
 
+  // 7.2: resume の順序。最新化の確認は、ブランチの判定より前に行い、失敗したら作業場所を作らない。通信なし・一時の状態
+  {
+    const cfgText72 = readFileSync(join(REPO_ROOT, ".branch-release-workflow.json"), "utf8");
+    // 作業リポジトリ（origin つき・宣言つき）。失敗したら作りかけを消す
+    const project72 = () => {
+      const f = createFixture();
+      try {
+        writeFileSync(join(f.clone, ".branch-release-workflow.json"), cfgText72);
+        git(f.clone, ["add", "-A"]);
+        git(f.clone, ["commit", "-q", "-m", "宣言"]);
+        git(f.clone, ["push", "-q", "origin", "main"]);
+        return f;
+      } catch (e) {
+        f.cleanup();
+        throw e;
+      }
+    };
+    const out72 = (r) => `${r.stdout ?? ""}${r.stderr ?? ""}`;
+    // worktree の数（本体を含む）。作業場所が作られていないことの確認に使う
+    const wtCount72 = (dir) => git(dir, ["worktree", "list", "--porcelain"]).out.split("\n").filter((l) => l.startsWith("worktree ")).length;
+    const refs72 = (dir) => git(dir, ["for-each-ref", "--format=%(refname) %(objectname)"]).out;
+    const run72 = (entry, args, cwd, tmp) => spawnSync(process.execPath, [entry, ...args], { cwd, encoding: "utf8", env: brwEnv(tmp), timeout: 120000 });
+    // 配布元が止まっている: 最新化の確認が中止する（ブランチの判定より前）。リモートにだけある開発ブランチ・保護ブランチ・宣言外のブランチ
+    {
+      const d = createBrwDistClone();
+      const f = project72();
+      const tmp = mkdtempSync(join(tmpdir(), "brw-fs-brw-o72-"));
+      try {
+        // 配布元を止める前に、リモートにだけある開発ブランチを用意する
+        git(f.seed, ["pull", "-q", "--ff-only", "origin", "main"]);
+        git(f.seed, ["branch", "dev/s1"]);
+        git(f.seed, ["push", "-q", "origin", "dev/s1"]);
+        d.stopOrigin();
+        const wtBefore = wtCount72(f.clone);
+        const refsBefore = refs72(f.clone);
+        const snapBefore = snapshotOf(f.clone);
+        const entry = join(d.clone, "scripts", "brw.mjs");
+        const r = run72(entry, ["resume", "dev/s1"], f.clone, tmp);
+        eq("7.2 resume <開発ブランチ>（最新化に届かない）: 中止して終了コード 1、worktree・ブランチ・参照・取得の痕跡を作らない",
+          [r.status, out72(r).includes("[fresh-start] 中止: unknown-latest"), wtCount72(f.clone) === wtBefore, git(f.clone, ["branch", "--list", "dev/s1"]).out === "", refs72(f.clone) === refsBefore, snapshotOf(f.clone) === snapBefore],
+          [1, true, true, true, true, true]);
+        // 保護ブランチ・宣言外のブランチでも、判定の拒否より前に最新化の確認で止まる（何も作らない）
+        for (const b of ["main", "dev/undeclared-zz"]) {
+          const rb = run72(entry, ["resume", b], f.clone, tmp);
+          eq(`7.2 resume ${b}（最新化に届かない）: ブランチの判定（作業ブランチとして再開できない）より前に中止する`,
+            [rb.status, out72(rb).includes("[fresh-start] 中止: unknown-latest"), out72(rb).includes("作業ブランチとして再開できません"), wtCount72(f.clone) === wtBefore, snapshotOf(f.clone) === snapBefore],
+            [1, true, false, true, true]);
+        }
+      } finally {
+        f.cleanup();
+        d.cleanup();
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+    // 配布元が古い: まず更新され（知らせが先）、起動し直した版がブランチの判定で拒否する。何も作らない
+    {
+      const d = createBrwDistClone();
+      const f = project72();
+      const tmp = mkdtempSync(join(tmpdir(), "brw-fs-brw-o72b-"));
+      try {
+        d.advanceOrigin("resume-order.txt");
+        const want = d.originHead();
+        const wtBefore = wtCount72(f.clone);
+        const refsBefore = refs72(f.clone);
+        const r = run72(join(d.clone, "scripts", "brw.mjs"), ["resume", "main"], f.clone, tmp);
+        const text = out72(r);
+        const noticeAt = text.indexOf("を更新しました");
+        const classAt = text.indexOf("作業ブランチとして再開できません");
+        eq("7.2 resume main（配布元が古い）: 更新の知らせが先で、その後にブランチの判定の拒否になる。何も作らない",
+          [r.status, noticeAt >= 0, classAt > noticeAt, git(d.clone, ["rev-parse", "HEAD"]).out === want, wtCount72(f.clone) === wtBefore, refs72(f.clone) === refsBefore],
+          [1, true, true, true, true, true]);
+      } finally {
+        f.cleanup();
+        d.cleanup();
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+  }
+
   // 導入候補が決まらないとき（修正 2）: 候補の scope・projectPath が、中止の表示（brw の確認の入口と同じ freshStartFor）まで届く
   {
     const base10 = mkdtempSync(join(tmpdir(), "brw-fs-brw-cand-"));
