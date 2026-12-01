@@ -32,7 +32,7 @@
   - _Depends: 2.1, 2.3_
   - _Requirements: 1.1, 1.3, 1.4, 1.5, 2.2, 2.3, 3.3, 5.3, 5.4_
 
-- [ ] 2.3 導入（setup）をフックと移行だけにする
+- [x] 2.3 導入（setup）をフックと移行だけにする
   - `setup` の `--ruleset` の解析を外す。使い方の表示を `brw setup` と `brw setup --migrate` に更新する（完了の判定: `brw setup --ruleset on` が終了コード 2）
   - `runSetup` を、フックの導入と移行だけにする。`runStateCheck` を `(cwd, deps)` の形にし、リポジトリ外は 2、内は 0 を返す。`brw.mjs` の呼び出し元は 2.2 で直す（完了の判定: `setup` が GitHub へ通信せず、`runStateCheck` の戻り値が契約どおり）
   - Ruleset の関数（対象の決定・採否・適用・検査・作業経路）、認証の定数、`norm` の不要な依存（`stdinIsTTY`・`ask`・`env`・`makeSession`）を削除する（完了の判定: `setup-cli.mjs` に Ruleset の語が無い）
@@ -62,6 +62,7 @@
 - [ ] 3.1 selftest の取り込み・走査・呼び出し・区切りを整理する
   - 取り込みのうち、削除対象（preview・deploy・providers・cloudflare・Ruleset 系）を外し、`deliveryOf`・`resolveVars` も外す。走査から `scripts/providers` を外す（完了の判定: selftest が削除対象のモジュールを import しない）
   - preview・deploy の節と、Ruleset の節と呼び出しを削除する。核の試験（389–398 行の `undeclaredCiBranches`・workflow・glob）と、666–667 行のフックの試験は残す（完了の判定: 残る試験の区切りに preview・deploy・Ruleset の語が無く、フックと workflow の試験が残る）
+  - 実装タスクで作った新しい単体試験（`tests/lib-declaration.mjs` の `runLibDeclarationChecks`、`tests/setup-cli-slim.mjs` の `runSetupCliSlimChecks`、以降のタスクで足すもの）を、selftest に登録する（完了の判定: selftest の出力にこれらの試験の項目が含まれ、通る）
   - `check --branches-only` の試験は、preview を含まない宣言で作り直して残す。宣言のフィクスチャの `preview` を外す（完了の判定: `--branches-only` の試験が通る）
   - _Boundary: C7 試験_
   - _Depends: 2.1, 2.2, 2.3, 2.4_
@@ -187,3 +188,4 @@
 - 1.1 基準（2026-12-01、削除前の `main` 取り込み後の `dev/simplify-discovery-roadmap`）: `node tests/selftest.mjs` は終了コード 0、約 3 分、成功 3798 件・失敗 0 件（`すべて成功`）。残す振る舞いの試験の系統（件数）: 拒否・判定 = enforcement(628)・branch-gate(330)・branch-guard(74)・decision、作成・再開 = brw-branch-gate・integration(169)・stop-observe、公開・PR = brw-pr-handoff(561)・base-pr-observe(91)・pr-merge(80)、片付け = cleanup・remainder-guidance・work-remainder、導入 = hook-install(32)・hook-diagnose(44)・setup-cli、`--branches-only` = setup-cli・instructions(119)。削除対象の系統: ruleset(52)・ruleset-int(32)・inspect(40)・preflight(32)・preview(39) ほか。
 - 1.2 `BRW_` で始まる変数を読む `gh` の呼び出しは、`scripts/` に無い（該当は `BRW_NO_GH`＝gh を使わない試験用の印と、削除対象の `deploy/cloudflare-workers.mjs` の子プロセスへの変数の付与だけ）。`ghEnv` の除外の列挙は `BRW_SETUP_GH_TOKEN`・`BRW_WORK_GH_TOKEN` の 2 つ（2.5 で `BRW_` の接頭辞の規則に替える）。
 - 2.1 の計画の修正（2026-12-01）: 2.1 の「補助関数の削除」は、削除対象のモジュール（providers・deploy）と `brw.mjs`・`selftest.mjs` がまだ import しているため完了できず、後から消す担当のタスクも無かった（レビューで判明）。import 元が無くなる 4.1 へ移した。要件・設計は変えていない。
+- 2.3 の追記（2026-12-01）: 新しい単体試験の selftest への登録の担当が無かったため、3.1 に加えた。`brw.mjs` 804 行のコメントの「フックと Ruleset の状態」は、2.2 で `check` の注意文を直すときに合わせて直す。
