@@ -451,7 +451,6 @@ export const runFreshStartBrwChecks = async (eq) => {
     const envFiles = [join(REPO_ROOT, "scripts", "brw.mjs"), join(REPO_ROOT, "scripts", "brw-fresh.mjs"), ...readdirSync(join(REPO_ROOT, "scripts", "fresh-start")).filter((n) => n.endsWith(".mjs")).map((n) => join(REPO_ROOT, "scripts", "fresh-start", n))];
     // 許可する行（trim 後の完全一致。行に式を 1 つでも足すと一致しないので FAIL する）
     const ALLOWED_ENV = [
-      ["scripts/brw.mjs", "cur = join(cur, t[1].replace(/^~$/, process.env.HOME ?? \"~\"));"],
       ["scripts/fresh-start/core.mjs", "function defaultRunChild({ entry, args, env }) {"],
       ["scripts/fresh-start/core.mjs", "const r = spawnSync(process.execPath, [entry, ...args], { stdio: \"inherit\", env });"],
       ["scripts/fresh-start/core.mjs", "const d = { now: Date.now, env: process.env, base: join(tmpdir(), \"fresh-start-state\"), runChild: defaultRunChild, notify: () => {}, ...deps };"],

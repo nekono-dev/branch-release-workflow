@@ -283,7 +283,7 @@ export const runPublishCliChecks = async (eq) => {
       const id = startId(r.dir);
       const pid = await readyAndPlan(r.dir, id, github());
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid]);
-      eq("enforcement/7.2 開発ブランチへの公開は push で完了し、PR を作らず、ローカル取り込みを案内する", [x.code, x.out.includes("brw merge dev/foo"), workOf(r.dir, id).status, workOf(r.dir, id).results?.pr ?? null], [0, true, "published", null]);
+      eq("enforcement/7.2 開発ブランチへの公開は push で完了し、PR を作らず、ローカル取り込みを案内する", [x.code, x.out.includes("git merge dev/foo"), workOf(r.dir, id).status, workOf(r.dir, id).results?.pr ?? null], [0, true, "published", null]);
     });
     await withRepo({}, async (r) => {
       const id = startId(r.dir);

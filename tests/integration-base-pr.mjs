@@ -403,7 +403,7 @@ export const runIntegrationBasePrChecks = async (eq) => {
       const beforeDev = snapshotOf(dev);
       const beforeDevB = snapshotOf(devB);
       const beforeMain = snapshotOf(mainR);
-      // 作れる組（brw pr の手順を示し、URL は示さない）・作れない組（URL を示し、brw pr は示さない）・開発ブランチ間（brw merge を示す）
+      // 作れる組（brw pr の手順を示し、URL は示さない）・作れない組（URL を示し、brw pr は示さない）・開発ブランチ間（git merge を示す）
       const cases = [
         { name: "開発→保護", repo: dev, base: "main", head: "dev/foo", url: null, pr: true, merge: false },
         { name: "開発→分岐元", repo: dev, base: "develop", head: "dev/foo", url: null, pr: true, merge: false },
@@ -419,7 +419,7 @@ export const runIntegrationBasePrChecks = async (eq) => {
         const reason = String(d.permissionDecisionReason ?? "").replace(HOOK_PREFIX, "");
         const url = reason.match(/https:\/\/\S+/)?.[0] ?? null;
         const shownPr = /brw(\.mjs)?['"`]?\s+pr(\s|$|`)/.test(reason);
-        eq(`integration/8.1 フック（${c.name}）: 拒否し、案内に作れる手順（brw pr）・作成画面の URL・brw merge を正しく示す`, [d.permissionDecision, shownPr, url, reason.includes("brw merge")], ["deny", c.pr, c.url, c.merge]);
+        eq(`integration/8.1 フック（${c.name}）: 拒否し、案内に作れる手順（brw pr）・作成画面の URL・git merge を正しく示す`, [d.permissionDecision, shownPr, url, reason.includes("git merge")], ["deny", c.pr, c.url, c.merge]);
         // 案内は 3 行以内で、各行は 500 文字以内（render の上限）。連結の全体の長さは行の数で置き換えた（brw-core-slim 2.2）
         eq(`integration/8.1 フック（${c.name}）: 案内は 3 行以内で、各行が 500 文字に収まる`, [reason.split("\n").length <= 3, reason.split("\n").every((l) => l.length <= 500)], [true, true]);
       }

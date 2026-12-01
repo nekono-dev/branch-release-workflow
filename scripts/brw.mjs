@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 // branch-release-workflow の CLI。サブコマンド:
-//   hook                       旧経路の PreToolUse フック（手動実行用。標準入力の JSON を判定して deny/ask/allow を返す）。
-//                              現行のフック登録は agent-hooks.mjs（Claude Code・Codex 共通）が行い、このサブコマンドは登録しない
 //   create <名前> [--base b] [--branch-only|--carry]   作業ブランチ（と worktree）を命名規則に従って作成（--carry は追跡済みの未コミットの変更も新しい worktree へ移す）
 //   finish [ブランチ] | --merged  切り出し元へ取り込まれた（保護ブランチへの PR がある）作業ブランチの worktree を片付ける
 //   pr-template                PR 本文の雛形（本文置き場のファイル）と記入指示を出す。本文は、書き手が記入する
@@ -9,7 +7,6 @@
 //                              PR 作成の入口。作業外の変更の別コミット・準備・計画・公開・片付け（宣言で有効なとき）を順に行う
 //   resume <ブランチ>          作業ブランチの続きを始める（無ければリモートかローカルのブランチから worktree を作る）
 //   resume                     再開できる作業ブランチの一覧を表示する（ネットワークは使わない）
-//   merge <取り込み元>         開発ブランチ同士の取り込みをローカルでマージする（PR は作らない。取り込み先は現在の worktree のブランチ）
 //   work start                 変更作業を始め、作業 ID を 1 つ出力する（調査だけの依頼では使わない）
 //   work resume --work <id>    中断した作業を明示して再開する（作業 ID を 1 つ出力する）
 //   work restrict --work <id> --no-push|--no-pr   作業で push・PR 作成を禁止する（追加のみ。外せない）
@@ -22,14 +19,11 @@
 //                              終了コード: 0 問題なし、1 宣言・整合の誤り（フックの状態と読み捨ての注意は終了コードに含めない）
 //   setup                      導入: フックを登録する
 //   setup --migrate [--keep-confirm push|pullRequest|all]   旧パス .claude/branch-release-workflow.json の宣言を新しいパスへ移行する（明示時のみ書き込み。旧パスは残す）
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  CONFIG_REL, autoApproveOf, configRel, branchBase, checkName, classifyBranch, configCommitted, configMatchesHead, currentBranch, enabledInRepo, git, globToRegExp, judgeBranch, loadConfig, matchesAny, repoRoot,
-  scanWorkflows, shortRef, undeclaredCiBranches, aliasOf, worktrees,
-} from "./lib.mjs";
+import { CONFIG_REL, configRel, branchBase, checkName, classifyBranch, configCommitted, currentBranch, git, loadConfig, matchesAny, repoRoot, scanWorkflows, undeclaredCiBranches, worktrees } from "./lib.mjs";
 import { remainderGuidanceForCwd } from "./agent-hooks.mjs";
 import { decide } from "./decide.mjs";
 import { mainWorktreeOf, visible } from "./work-remainder.mjs";
@@ -50,310 +44,6 @@ import { ignoreStatus, ignoreWarning, legacyMoveGuidance, placementOf, placement
 import { freshStart } from "./brw-fresh.mjs";
 import { render, renderMessage } from "./guidance.mjs";
 import { BRW_RUN } from "./brw-cmd.mjs";
-
-// ---- フック用: シェルコマンドから git commit / push を抽出 --------------------------
-
-function tokenize(seg) {
-  const toks = [];
-  const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g;
-  let m;
-  while ((m = re.exec(seg))) toks.push(m[1] ?? m[2] ?? m[3]);
-  return toks;
-}
-
-// リダイレクト（2>&1、> file、2>/dev/null など）を引数から除く。送り先のブランチと取り違えないため
-export function stripRedirects(args) {
-  const out = [];
-  for (let k = 0; k < args.length; k++) {
-    const a = args[k];
-    if (/^\d*(>>?|<|&>)$/.test(a)) k++; // 演算子だけのトークンは、次のトークン（ファイル名）も除く
-    else if (!/^\d*(>>?|<|&>)/.test(a)) out.push(a);
-  }
-  return out;
-}
-
-// コマンド文字列を解析し、{ kind: "commit"|"push", cwd, args }[] を返す
-export function extractGitOps(command, cwd) {
-  const ops = [];
-  let cur = cwd;
-  for (const seg of command.split(/&&|\|\||;|\||\n/)) {
-    const t = tokenize(seg.trim());
-    if (t[0] === "cd" && t[1]) {
-      cur = join(cur, t[1].replace(/^~$/, process.env.HOME ?? "~"));
-      if (t[1].startsWith("/")) cur = t[1];
-      continue;
-    }
-    const gi = t.indexOf("git");
-    if (gi < 0 || !t.slice(0, gi).every((x) => /^\w+=/.test(x))) continue; // 前置は環境変数代入のみ許容
-    let dir = cur;
-    let i = gi + 1;
-    while (i < t.length && t[i].startsWith("-")) {
-      if (t[i] === "-C" && t[i + 1]) {
-        dir = t[i + 1].startsWith("/") ? t[i + 1] : join(dir, t[i + 1]);
-        i += 2;
-      } else if (t[i] === "-c") i += 2;
-      else i += 1;
-    }
-    if (t[i] === "commit" || t[i] === "push") ops.push({ kind: t[i], cwd: dir, args: stripRedirects(t.slice(i + 1)) });
-  }
-  return ops;
-}
-
-// push の対象ブランチ一覧。null は特定不能（--all / --mirror）
-export function pushTargets(args, cwd) {
-  if (args.some((a) => a === "--all" || a === "--mirror" || a === "--branches")) return null;
-  const pos = args.filter((a) => !a.startsWith("-"));
-  const refspecs = pos.slice(1); // 先頭はリモート名
-  if (!refspecs.length) {
-    const b = currentBranch(cwd);
-    return b ? [b] : [];
-  }
-  const out = [];
-  for (const r of refspecs) {
-    if (r.startsWith("refs/tags/") || args.includes("--tags")) continue;
-    const dst = r.includes(":") ? r.split(":")[1] : r;
-    if (dst === "HEAD" || dst === "") {
-      const b = currentBranch(cwd);
-      if (b) out.push(b);
-    } else out.push(shortRef(dst));
-  }
-  return out;
-}
-
-const rank = { allow: 0, ask: 1, deny: 2 };
-
-export function judgeCommand(command, cwd) {
-  const ops = extractGitOps(command, cwd);
-  let worst = { decision: "allow", reason: "" };
-  for (const op of ops) {
-    const root = repoRoot(op.cwd);
-    if (!root) continue;
-    const { config, error } = loadConfig(root);
-    let r;
-    if (error) r = { decision: "ask", reason: error };
-    else if (!config) {
-      // 宣言の無いリポジトリは運用の対象外（プラグインはどのリポジトリでも有効になりうる）。
-      // ただしリポジトリの設定でプラグインを有効にしているのに宣言が無いのは導入の途中なので、宣言を作るまで止める
-      if (!enabledInRepo(root)) continue;
-      r = { decision: "deny", reason: `このリポジトリはプラグインを有効にしていますが、宣言ファイル ${CONFIG_REL} がありません。宣言ファイルを作ってリポジトリに登録してください（スキル branch-release-workflow の references/setup.md）。` };
-    }
-    else if (op.kind === "commit") r = judgeBranch(config, currentBranch(op.cwd));
-    else {
-      const targets = pushTargets(op.args, op.cwd);
-      if (targets === null) r = { decision: "ask", reason: "--all / --mirror は保護ブランチを含みうるため確認が必要です。" };
-      else {
-        r = { decision: "allow", reason: "" };
-        for (const b of targets) {
-          const j = judgeBranch(config, b);
-          if (rank[j.decision] > rank[r.decision]) r = j;
-        }
-      }
-    }
-    if (rank[r.decision] > rank[worst.decision]) worst = r;
-  }
-  return worst;
-}
-
-// ---- フック用: 作業ブランチ運用の操作の確認を省けるか ---------------------------
-// 宣言の autoApprove で有効にした操作について、フックは許可（allow）を返し、利用者への確認を省く。
-//   push        作業ブランチへの通常の push
-//   pullRequest 作業ブランチから切り出し元（baseBranch）への PR の作成（gh pr create）
-// allow は Bash コマンド全体に効くため、コマンド全体がこれらの操作（と cd）だけのときに限る。
-// 少しでも外れるものは省かず、通常の確認に回す（拒否はしない）。
-
-// コマンドを引用符を考慮して区切る。戻り値: { segments: [{ tokens, pipes }] } か、解釈しきれないとき null。
-// 区切り: && と改行。パイプ（|）は直前の部分に付ける。; || & と、展開（$ ` \）は解釈しきれないので null
-export function splitCommand(command) {
-  const segments = [];
-  let tokens = [];
-  let pipes = null; // パイプの後ろのトークン列の配列
-  let cur = null; // 作りかけのトークン（null は無し）
-  let q = null; // 引用符の種類
-  const target = () => (pipes ? pipes[pipes.length - 1] : tokens);
-  const flush = () => {
-    if (cur !== null) target().push(cur);
-    cur = null;
-  };
-  const endSegment = () => {
-    flush();
-    if (tokens.length || pipes) segments.push({ tokens, pipes: pipes ?? [] });
-    tokens = [];
-    pipes = null;
-  };
-  for (let i = 0; i < command.length; i++) {
-    const c = command[i];
-    if (q === "'") {
-      if (c === "'") q = null;
-      else cur += c;
-      continue;
-    }
-    if (q === '"') {
-      if (c === '"') q = null;
-      else if (c === "$" || c === "`" || c === "\\") return null;
-      else cur += c;
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      q = c;
-      cur ??= "";
-    } else if (c === "$" || c === "`" || c === "\\" || c === ";" || c === "(" || c === ")") return null;
-    else if (c === "&" && command[i + 1] === "&") {
-      endSegment();
-      i++;
-    } else if (c === "\n") endSegment();
-    else if (c === "|") {
-      if (command[i + 1] === "|") return null;
-      flush();
-      (pipes ??= []).push([]);
-    } else if (c === "&") {
-      // 2>&1・&>/dev/null の & だけを許す（後回しの & は許さない）
-      if (!(cur !== null && /^\d?>$/.test(cur)) && command[i + 1] !== ">") return null;
-      cur = (cur ?? "") + c;
-    } else if (c === " " || c === "\t") flush();
-    else cur = (cur ?? "") + c;
-  }
-  if (q) return null;
-  endSegment();
-  return segments;
-}
-
-// 許すリダイレクト（出力を捨てる・まとめるだけ）。ファイルへの書き出しは含めない
-const SAFE_REDIRECT = /^(\d?>&\d|\d?>\/dev\/null|&>\/dev\/null)$/;
-// パイプの後ろに許すのは、出力の末尾・先頭を切り出すだけのコマンド
-const safePipe = (t) => (t[0] === "tail" || t[0] === "head") && (t.length === 1 || (t.length === 2 && /^-\d+$/.test(t[1])) || (t.length === 3 && t[1] === "-n" && /^\d+$/.test(t[2])));
-
-// 確認を省ける push のオプション。強制・削除・タグ・pre-push の省略・任意のコマンド実行につながるものは含めない
-const SAFE_PUSH_OPTS = new Set(["-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--porcelain", "-n", "--dry-run", "--progress", "--no-progress"]);
-
-// git push の部分が確認を省ける形か。省けるなら { kind, cwd, args } を返す
-function safePush(t, cur) {
-  if (t[0] !== "git") return null; // 環境変数の前置（GIT_SSH_COMMAND など）は許さない
-  let dir = cur;
-  let i = 1;
-  while (i < t.length && t[i].startsWith("-")) {
-    if (t[i] !== "-C" || !t[i + 1]) return null; // -c（設定の上書き）などは許さない
-    dir = t[i + 1].startsWith("/") ? t[i + 1] : join(dir, t[i + 1]);
-    i += 2;
-  }
-  if (t[i] !== "push") return null;
-  const args = [];
-  for (const a of t.slice(i + 1)) {
-    if (SAFE_REDIRECT.test(a)) continue;
-    if (/[<>]/.test(a)) return null;
-    if (a.startsWith("-")) {
-      if (!SAFE_PUSH_OPTS.has(a)) return null;
-    } else if (a.startsWith("+") || a.startsWith(":") || a.includes(":+") || a.includes("refs/tags/")) return null; // 強制・削除・タグ
-    args.push(a);
-  }
-  return { kind: "push", cwd: dir, args };
-}
-
-// gh pr create のオプション。値を取るものと取らないもの。他のリポジトリを指す -R・ブラウザを開く -w などは含めない
-const PR_VALUE_OPTS = { "-B": "base", "--base": "base", "-H": "head", "--head": "head", "-t": null, "--title": null, "-b": null, "--body": null, "-F": null, "--body-file": null, "-l": null, "--label": null, "-a": null, "--assignee": null, "-r": null, "--reviewer": null, "-m": null, "--milestone": null, "-p": null, "--project": null, "-T": null, "--template": null };
-const PR_FLAG_OPTS = new Set(["-d", "--draft", "-f", "--fill", "--fill-first", "--fill-verbose", "--no-maintainer-edit", "--dry-run"]);
-
-// gh pr create の部分が確認を省ける形か。省けるなら { kind, cwd, base, head } を返す
-function safePullRequest(t, cur) {
-  if (t[0] !== "gh" || t[1] !== "pr" || t[2] !== "create") return null;
-  let base = null;
-  let head = null;
-  for (let i = 3; i < t.length; i++) {
-    let a = t[i];
-    if (SAFE_REDIRECT.test(a)) continue;
-    let value;
-    const eqAt = a.startsWith("--") ? a.indexOf("=") : -1;
-    if (eqAt > 0) {
-      value = a.slice(eqAt + 1);
-      a = a.slice(0, eqAt);
-    }
-    if (a in PR_VALUE_OPTS) {
-      if (value === undefined) {
-        if (i + 1 >= t.length) return null;
-        value = t[++i];
-      }
-      if (PR_VALUE_OPTS[a] === "base") base = value;
-      if (PR_VALUE_OPTS[a] === "head") head = value;
-    } else if (!PR_FLAG_OPTS.has(a) || value !== undefined) return null;
-  }
-  if (!base) return null; // 省くと gh はリポジトリの既定ブランチ（保護ブランチのことが多い）を使うので、明示を求める
-  if (head?.includes(":")) return null; // 別のリポジトリのブランチは対象外
-  return { kind: "pullRequest", cwd: cur, base, head: head ?? currentBranch(cur) };
-}
-
-export function autoApprovable(command, cwd) {
-  const segments = splitCommand(command);
-  if (!segments) return false;
-  let cur = cwd;
-  const ops = [];
-  for (const { tokens: t, pipes } of segments) {
-    if (pipes.some((p) => !safePipe(p))) return false;
-    if (t.length === 0) return false;
-    if (t[0] === "cd" && t.length === 2 && pipes.length === 0) {
-      cur = t[1].startsWith("/") ? t[1] : join(cur, t[1]);
-      continue;
-    }
-    const op = safePush(t, cur) ?? safePullRequest(t, cur);
-    if (!op) return false;
-    ops.push(op);
-  }
-  if (ops.length === 0) return false;
-  for (const op of ops) {
-    const root = repoRoot(op.cwd);
-    if (!root) return false;
-    const { config, error } = loadConfig(root);
-    // 未指定は有効・明示的な false は無効・未登録/編集中は無効（lib.mjs の autoApproveOf と同じ規則）
-    if (error || !config || !autoApproveOf(config, configMatchesHead(root))[op.kind]) return false;
-    if (op.kind === "push") {
-      if (!sameNamePush(op.args, op.cwd)) return false;
-      const targets = pushTargets(op.args, op.cwd);
-      if (!targets || targets.length === 0) return false;
-      if (targets.some((b) => judgeBranch(config, b).decision !== "allow")) return false;
-    } else {
-      // 取り込み先は切り出し元だけ。取り込み元は作業ブランチ（保護ブランチでない）
-      if (op.base !== config.baseBranch) return false;
-      if (!op.head || judgeBranch(config, op.head).decision !== "allow") return false;
-    }
-  }
-  return true;
-}
-// 送り先が、判定に使ったブランチ名そのものになるか。git の設定で別のブランチへ送られうるときは false
-function sameNamePush(args, cwd) {
-  // remote.<名前>.push は送り先の対応を書き換える（develop を main へ送る、など）
-  if (git(cwd, "config", "--get-regexp", "^remote\\..*\\.push$")) return false;
-  const refspecs = args.filter((a) => !a.startsWith("-")).slice(1);
-  if (refspecs.length > 0) return true;
-  // 送り先を省いた push は push.default と追跡先で決まる。同じ名前へ送る設定でなければ省かない
-  const mode = git(cwd, "config", "--get", "push.default") ?? "simple";
-  if (!["simple", "current"].includes(mode)) return false;
-  const branch = currentBranch(cwd);
-  if (!branch) return false;
-  const merge = git(cwd, "config", "--get", `branch.${branch}.merge`);
-  return merge === null || merge === `refs/heads/${branch}`;
-}
-
-async function hook() {
-  let input = "";
-  for await (const c of process.stdin) input += c;
-  let ev;
-  try {
-    ev = JSON.parse(input);
-  } catch {
-    return; // 判定不能なときは何もしない
-  }
-  if (ev.tool_name !== "Bash" || !ev.tool_input?.command) return;
-  const r = judgeCommand(ev.tool_input.command, ev.cwd ?? process.cwd());
-  if (r.decision === "allow") {
-    if (autoApprovable(ev.tool_input.command, ev.cwd ?? process.cwd())) {
-      process.stdout.write(JSON.stringify({
-        hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: "[branch-release-workflow] 作業ブランチ運用の操作です（宣言の autoApprove により確認を省きます）。" },
-      }));
-    }
-    return;
-  }
-  process.stdout.write(JSON.stringify({
-    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: r.decision, permissionDecisionReason: `[branch-release-workflow] ${r.reason}` },
-  }));
-}
 
 // ---- 各サブコマンド -------------------------------------------------------------
 
@@ -569,41 +259,6 @@ function finish(args) {
     console.log(r.ok ? "作業状態の記録も取り除きました。" : `注意: 作業状態の記録を取り除けませんでした（${r.error.message}）: ${recorded.file}`);
   }
   console.log(`同じブランチで続けるときは \`brw resume ${branch}\`、新しい作業は \`brw create <名前>\` で、リモートから取得し直して作ります。`);
-}
-
-// 開発ブランチ同士の取り込み。取り込み元は、確かめた時点のローカルの commit（OID）に固定してマージする。
-// PR は作らず、GitHub（gh）にも接続しない。競合は自動解決せず、中断している旨と解決方法を示す。
-function merge(args) {
-  const cwd = process.cwd();
-  const root = repoRoot(cwd) ?? fail("git リポジトリ内で実行してください。", 2);
-  const config = need(root);
-  const pos = args.filter((a) => !a.startsWith("--"));
-  if (args.length !== 1 || pos.length !== 1) fail("使い方: merge <取り込み元の開発ブランチ>（取り込み先は現在の worktree のブランチ）", 2);
-  const source = pos[0];
-  const target = currentBranch(root) ?? fail("detached HEAD のため、取り込み先のブランチを確定できません。");
-  // 共通判定: 取り込み元・先がともに宣言上の開発ブランチであること
-  const tCls = classifyBranch(config, target);
-  if (tCls !== "development") fail(`取り込み先 '${target}' は${CLASS_LABEL[tCls]}のため、ローカルマージできません。マージ先は開発ブランチだけです。`);
-  const sCls = classifyBranch(config, source);
-  if (sCls !== "development") fail(`取り込み元 '${source}' は${CLASS_LABEL[sCls]}のため、ローカルマージできません。開発ブランチ間の取り込みだけが対象です。`);
-  if (source === target) fail(`取り込み元と取り込み先が同じブランチ（${target}）です。`);
-  if (git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD") !== null) fail("前の取り込みが終わっていません。競合を解決して commit するか、`git merge --abort` で取り消してから再実行してください。");
-  const status = git(root, "status", "--porcelain");
-  if (status === null || status !== "") fail("未コミットの変更があるため取り込みません。commit するか退避してから再実行してください。");
-  // 取り込み元はローカルのブランチの現在の commit に固定する（リモートの状態は見ない）
-  const oid = git(root, "rev-parse", "--verify", "--quiet", `refs/heads/${source}`);
-  if (!oid) fail(`取り込み元 '${source}' がローカルにありません。`);
-  const r = spawnSync("git", ["merge", "--no-edit", "-m", `Merge branch '${source}' into ${target}`, oid], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  process.stdout.write(r.stdout ?? "");
-  process.stderr.write(r.stderr ?? "");
-  if (r.status === 0) return console.log(`取り込みました: ${source}（${oid.slice(0, 12)}）→ ${target}。PR は作成していません。`);
-  if (git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD") !== null) {
-    const files = (git(root, "diff", "--name-only", "--diff-filter=U") ?? "").split("\n").filter(Boolean);
-    console.log(`競合が起きたため、取り込みを中断しています（自動解決はしていません）。\n競合ファイル:\n${files.map((f) => `  - ${f}`).join("\n")}`);
-    console.log("解決する場合は競合を手で直して commit してください。取り消す場合は `git merge --abort` を実行してください。");
-    process.exit(1);
-  }
-  fail(`取り込みに失敗しました（${source} → ${target}）。取り込みは行われていません。`);
 }
 
 // 引数なしの resume の一覧（brw-pr-handoff 7.3・9.3）の上限
@@ -848,7 +503,7 @@ const isMain = process.argv[1] && fileURLToPath(import.meta.url) === realpathSyn
 if (isMain) {
   const [sub, ...rest] = process.argv.slice(2);
   const cmds = {
-    guard, hook, create, finish, resume, merge, "pr-template": prTemplate,
+    guard, create, finish, resume, "pr-template": prTemplate,
     pr: async (a) => { process.exitCode = await runPr(a); },
     // 導入・移行と状態検査（7.3）。終了コードは各関数が返す
     check: async (a) => { process.exitCode = await check(a); },

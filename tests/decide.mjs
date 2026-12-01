@@ -316,6 +316,39 @@ export const runDecideChecks = async (eq) => {
       r.cleanup();
     }
   }
+  // 確認省略の回帰: autoApprove が有効で宣言も登録済みでも、--no-verify や危険な複合コマンドの push は allow にしない（確認を省かない）。対照として通常の push は allow
+  {
+    const r = repoOf({ config: { ...CONFIG, autoApprove: { push: true } } });
+    try {
+      const cases = [
+        ["git push --no-verify origin dev/foo", ["deny", "unresolved"]],
+        ["git push --no-verify origin dev/foo && rm -rf x", ["deny", "unresolved"]],
+        ["git push origin dev/foo && rm -rf x", ["pass", ""]],
+        ["git push origin dev/foo; rm -rf x", ["pass", ""]],
+        ["git push origin dev/foo || true", ["pass", ""]],
+        ["git push origin dev/foo | sh", ["deny", "unresolved"]],
+        ["git push origin dev/foo", ["allow", "push-development"]],
+      ];
+      const got = cases.map(([c]) => { const x = decide("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: c }, cwd: r.dir }); return [x.verdict, x.code]; });
+      eq("decide 確認省略の回帰: --no-verify・危険な複合の push は allow にならない（通常の push は allow）", got, cases.map(([, w]) => w));
+    } finally {
+      r.cleanup();
+    }
+  }
+  // 拒否の案内: 取り込み元が確定できないときは山括弧のプレースホルダを出さず、確定できるときだけ具体名の git merge を示す（判定の全文で確かめる）
+  {
+    const r = repoOf({ config: CONFIG });
+    try {
+      gitOut(r.dir, "branch", "other/z");
+      gitOut(r.dir, "branch", "dev/other");
+      const unknown = decide("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: "git merge other/z" }, cwd: r.dir });
+      eq("decide 拒否の案内（取り込み元が確定できない）: 拒否の全文に山括弧を含まず、取り込み元を確かめる旨の素の git merge の案内を示す", [unknown.verdict, unknown.code, /[<>]/.test(JSON.stringify(unknown)), JSON.stringify(unknown).includes("取り込み元のブランチを確かめてから素の git merge")], ["deny", "merge-non-development", false, true]);
+      const known = decide("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: "gh pr create --base dev/other --title t --body b" }, cwd: r.dir });
+      eq("decide 拒否の案内（開発ブランチ間の PR・取り込み元が確定できる）: 拒否の全文に山括弧を含まず、具体名の git merge dev/foo を示す", [known.verdict, known.code, /[<>]/.test(JSON.stringify(known)), JSON.stringify(known).includes("git merge dev/foo")], ["deny", "pr-create-development", false, true]);
+    } finally {
+      r.cleanup();
+    }
+  }
   // 確認省略: 宣言の autoApprove.push が有効なら allow、無効なら pass（既定は有効）
   {
     const on = repoOf({ config: { ...CONFIG, autoApprove: { push: true } } });

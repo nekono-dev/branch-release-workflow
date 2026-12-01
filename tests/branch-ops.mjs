@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { decide } from "../scripts/decide.mjs";
 import { installCodexHooks } from "../scripts/hook-install.mjs";
 import { diagnoseHooks } from "../scripts/hook-diagnose.mjs";
 import { realpathSync } from "node:fs";
@@ -302,12 +303,16 @@ export const runBranchOpsChecks = async (eq) => {
     commitFile(b, "b.txt", "b");
     return { ...t, a, b };
   };
+  // 取り込みは素の git merge で行い、判定だけを decide で見る（brw merge は廃止した）
+  const judge = (cwd, cmd) => decide("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: cmd }, cwd }).verdict;
+  const gitMerge = (cwd, src, env = {}) => spawnSync("git", ["merge", "--no-ff", "--no-edit", src], { cwd, encoding: "utf8", env: { ...process.env, ...ID, ...env } });
   {
     const m = mm();
     const before = remoteRefs(m.remote);
     const bOid = gitOut(m.dir, "rev-parse", "refs/heads/dev/b");
-    const r = brw(m.a, ["merge", "dev/b"]);
-    eq("branch-ops/7.1 開発ブランチ同士を取り込める", [r.status, existsSync(join(m.a, "b.txt"))], [0, true]);
+    const v = judge(m.a, "git merge dev/b");
+    const r = gitMerge(m.a, "dev/b");
+    eq("branch-ops/7.1 開発ブランチ同士の取り込みは判定で allow になり、取り込める", [v, r.status, existsSync(join(m.a, "b.txt"))], ["allow", 0, true]);
     eq("branch-ops/7.1 取り込みは確定した元コミットを親に持つマージ commit になる", secondParent(m.a), bOid);
     eq("branch-ops/7.1 取り込みで遠隔の ref は変わらない", remoteRefs(m.remote), before);
     m.cleanup();
@@ -316,57 +321,53 @@ export const runBranchOpsChecks = async (eq) => {
     // 開発間の取り込みで gh（GitHub）を呼ばない＝PR は作られない
     const m = mm();
     const gh = fakeGh();
-    const r = brw(m.a, ["merge", "dev/b"], gh.env);
-    eq("branch-ops/7.1 開発間の取り込みは PR を作らず gh も呼ばない", [r.status, existsSync(gh.log)], [0, false]);
+    const v = judge(m.a, "git merge dev/b");
+    const r = gitMerge(m.a, "dev/b", gh.env);
+    eq("branch-ops/7.1 開発間の取り込みは判定で allow になり、PR を作らず gh も呼ばない", [v, r.status, existsSync(gh.log)], ["allow", 0, false]);
     rmSync(gh.dir, { recursive: true, force: true });
     m.cleanup();
   }
   {
-    // 競合は報告して中断状態にし、自動解決しない
+    // 競合は git が報告して中断状態にし、自動解決しない
     const m = mm();
     const d = mkWorktree(m.dir, "dev/d");
     const e = mkWorktree(m.dir, "dev/e");
     commitFile(d, "x.txt", "d-side");
     commitFile(e, "x.txt", "e-side");
-    const r = brw(d, ["merge", "dev/e"]);
+    const v = judge(d, "git merge dev/e");
+    const r = gitMerge(d, "dev/e");
     const inProgress = spawnSync("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: d }).status === 0;
-    eq("branch-ops/7.1 競合は競合ファイルを示して中断状態にし、自動解決しない", [r.status !== 0, inProgress, readFileSync(join(d, "x.txt"), "utf8").includes("<<<<<<<"), `${r.stdout}${r.stderr}`.includes("x.txt")], [true, true, true, true]);
+    eq("branch-ops/7.1 競合は競合ファイルを示して中断状態にし、自動解決しない", [v, r.status !== 0, inProgress, readFileSync(join(d, "x.txt"), "utf8").includes("<<<<<<<"), `${r.stdout}${r.stderr}`.includes("x.txt")], ["allow", true, true, true, true]);
     spawnSync("git", ["merge", "--abort"], { cwd: d }); // 競合が無くても後始末は失敗させない
     m.cleanup();
   }
   {
-    // 保護・分岐元・宣言外・未解決・作業中の変更がある場合は、どの組み合わせも HEAD を動かさない
+    // 保護・分岐元・宣言外・未解決・引数なしの取り込みは、判定で拒否される（取り込み先と取り込み元の組で判定する）
     const m = mm();
     const other = mkWorktree(m.dir, "feature/z");
     const det = mkWorktree(m.dir, "dev/det");
     gitOut(det, "checkout", "-q", "--detach");
     gitOut(m.dir, "branch", "other/x", "develop");
     const cases = [
-      ["取り込み先が分岐元（develop 上の本体）", m.dir, ["merge", "dev/b"]],
-      ["取り込み先が保護ブランチ（main）", m.dir, ["merge", "dev/b"], () => gitOut(m.dir, "checkout", "-q", "main"), () => gitOut(m.dir, "checkout", "-q", "develop")],
-      ["取り込み先が宣言外のブランチ", other, ["merge", "dev/b"]],
-      ["取り込み先が detached HEAD", det, ["merge", "dev/b"]],
-      ["取り込み元が保護ブランチ", m.a, ["merge", "main"]],
-      ["取り込み元が分岐元", m.a, ["merge", "develop"]],
-      ["取り込み元が宣言外", m.a, ["merge", "other/x"]],
-      ["取り込み元が存在しない", m.a, ["merge", "dev/none"]],
-      ["取り込み元が取り込み先と同じ", m.a, ["merge", "dev/a"]],
-      ["取り込み元が引数にない", m.a, ["merge"]],
+      ["取り込み先が分岐元（develop 上の本体）", m.dir, "git merge dev/b"],
+      ["取り込み先が保護ブランチ（main）", m.dir, "git merge dev/b", () => gitOut(m.dir, "checkout", "-q", "main"), () => gitOut(m.dir, "checkout", "-q", "develop")],
+      ["取り込み先が宣言外のブランチ", other, "git merge dev/b"],
+      ["取り込み先が detached HEAD", det, "git merge dev/b"],
+      ["取り込み元が保護ブランチ", m.a, "git merge main"],
+      ["取り込み元が分岐元", m.a, "git merge develop"],
+      ["取り込み元が宣言外", m.a, "git merge other/x"],
+      ["取り込み元が存在しない", m.a, "git merge dev/none"],
+      ["取り込み元が取り込み先と同じ", m.a, "git merge dev/a"],
+      ["取り込み元が引数にない", m.a, "git merge"],
     ];
-    const results = cases.map(([, cwd, args, pre, post]) => {
+    const results = cases.map(([, cwd, cmd, pre, post]) => {
       pre?.();
-      const h = head(cwd);
-      const r = brw(cwd, args);
-      const same = head(cwd) === h;
+      const v = judge(cwd, cmd);
       post?.();
-      return [r.status !== 0, same];
+      return v;
     });
-    eq("branch-ops/7.1 保護・分岐元・宣言外・存在しない・detached の取り込みは拒否し、HEAD を動かさない", results, cases.map(() => [true, true]));
-    // 未コミットの変更がある作業ツリーへは取り込まない
-    writeFileSync(join(m.a, "dirty.txt"), "x");
-    const h = head(m.a);
-    const dirty = brw(m.a, ["merge", "dev/b"]);
-    eq("branch-ops/7.1 未コミットの変更がある作業ツリーには取り込まない", [dirty.status, head(m.a) === h], [1, true]);
+    // 同名（dev/a へ dev/a）の取り込みは git の no-op で、判定器は allow を返す（旧 brw merge の同名拒否は引き継がれない。判定器は変更しない）
+    eq("branch-ops/7.1 保護・分岐元・宣言外・存在しない・detached の取り込みは判定で deny になる（同名の no-op は allow）", results, cases.map(([name]) => (name === "取り込み元が取り込み先と同じ" ? "allow" : "deny")));
     m.cleanup();
   }
 

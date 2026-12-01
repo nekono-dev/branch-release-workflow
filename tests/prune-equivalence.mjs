@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { judgeCommand } from "../scripts/brw.mjs";
+import { decide } from "../scripts/decide.mjs";
 import { checkName, classifyBranch, judgeBranch, loadConfig, normalizeConfig, validateConfig, worktrees } from "../scripts/lib.mjs";
 import * as publish from "../scripts/publish.mjs";
 import { gitOut, mkRepoWithRemote } from "./support/git-fixture.mjs";
@@ -39,13 +39,23 @@ const withRepo = (opts, fn) => {
   }
 };
 
-/** 保護ブランチ（main）上で、直接の commit・main への push・作業ブランチへの push の判定を返す（judgeCommand）。 */
+/** decide の verdict を 3 値にする（pass は allow と見なす）。 */
+const verdictOf = (cmd, cwd) => {
+  const v = decide("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: cmd }, cwd }).verdict;
+  return v === "pass" ? "allow" : v;
+};
+
+/** 保護ブランチ（main）上で、直接の commit・main への push・作業ブランチへの push の判定を返す（decide）。 */
 const judgeOf = (decl) =>
-  withRepo({ branch: "main", config: decl }, (r) => ({
-    commit: judgeCommand("git commit -m x", r.dir).decision,
-    pushMain: judgeCommand("git push origin main", r.dir).decision,
-    pushWork: judgeCommand("git push origin dev/foo", r.dir).decision,
-  }));
+  withRepo({ branch: "main", config: decl }, (r) => {
+    // 作業ブランチを実在させる（存在しないブランチへの push は、送り先を確定できないため decide は deny にする）
+    gitOut(r.dir, "branch", "dev/foo");
+    return {
+      commit: verdictOf("git commit -m x", r.dir),
+      pushMain: verdictOf("git push origin main", r.dir),
+      pushWork: verdictOf("git push origin dev/foo", r.dir),
+    };
+  });
 
 /**
  * 作業の流れ（create・check --branches-only・finish）の結果を返す。
@@ -140,7 +150,7 @@ export const runPruneEquivalenceChecks = async (eq) => {
   // ---- 5.1: 同等性（2 通りの宣言で、結果が一致する） ----
   const jW = judgeOf(WITH);
   const jO = judgeOf(WITHOUT);
-  eq("prune/5.1 保護ブランチへの直接の commit・push の判定（judgeCommand）は 2 通りで一致する", jW, jO);
+  eq("prune/5.1 保護ブランチへの直接の commit・push の判定（decide）は 2 通りで一致する", jW, jO);
   eq("prune/5.1 保護ブランチへの直接の commit・push の判定は宣言どおり（commit と main への push は拒否、作業ブランチへの push は許可）", jO, { commit: "deny", pushMain: "deny", pushWork: "allow" });
 
   const fW = flowOf(WITH);

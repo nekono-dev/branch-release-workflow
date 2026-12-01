@@ -29,11 +29,12 @@ const CLASS_LABEL = {
 };
 
 const ALT_CREATE = `ブランチや worktree は \`${BRW_RUN} create <名前>\` で作成してください（既存のブランチは \`${BRW_RUN} resume <名前>\`）。`;
-const ALT_RESUME = `既存の開発ブランチは \`${BRW_RUN} resume <名前>\` で再開してください。`;
-const ALT_MERGE = `開発ブランチ間の取り込みは PR を作らず、ローカルで \`${BRW_RUN} merge <取り込み元>\` を使ってください。`;
+// 開発ブランチ間の取り込みの案内。取り込み元は拒否の対象なので具体名を示さず、山括弧のプレースホルダも出さない
+const ALT_MERGE = "開発ブランチ間の取り込みは PR を作らず、取り込み元のブランチを確かめてから素の git merge で取り込んでください。";
+const ALT_RESUME =`既存の開発ブランチは \`${BRW_RUN} resume <名前>\` で再開してください。`;
 // フック経路は reason と alternative の連結を 500 文字で切るため、短く保つ（案内の 3 点が欠けないように）
 const ALT_SYNC = (b) => b === "<基底>"
-  ? `基底の更新は fast-forward に限ります。\`git pull --ff-only origin <基底>\`（基底を別の作業ツリーで確認中なら \`git -C <その作業ツリー> pull --ff-only origin <基底>\`）で更新し、分岐する反映は PR で、開発ブランチへの取り込みは \`git merge origin/<基底>\` で行ってください。`
+  ? `基底の更新は fast-forward に限ります。\`git pull --ff-only origin <基底>\`（基底を別の作業ツリーで確認中なら \`git -C <その作業ツリー> pull --ff-only origin <基底>\`）で更新し、分岐する反映は PR で、開発ブランチへの取り込みは、基底の名前を確かめてから素の git merge で行ってください。`
   : `fast-forward で更新してください: \`git pull --ff-only origin ${b}\`（${b} を別の作業ツリーで確認中なら \`git -C <その作業ツリー> pull --ff-only origin ${b}\`）。分岐する反映は PR で、開発ブランチへの取り込みは \`git merge origin/${b}\` で行ってください。`;
 // <元>:<先> の pull の拒否の案内（フック経路の 500 文字に収めるため短く保つ）
 const ALT_PULL_PLAIN = "取り込みは `git pull origin <ブランチ>` の形で行い、基底の更新は `git pull --ff-only origin <基底>`（別の作業ツリーで確認中なら `git -C <その作業ツリー> pull --ff-only origin <基底>`）で行ってください。";
@@ -98,7 +99,7 @@ const STEP_WEB = "GitHub の Web 画面（Pull requests の New）から、取�
 /**
  * PR の拒否の案内を、組（取り込み元の分類・取り込み先の分類）ごとに選ぶ（brw-pr-handoff 6.2）。
  * brw pr で作れる組は brw pr の手順を示す。作れない組は brw pr の手順を示さず、作れない理由と、利用者が GitHub 上で作る作成画面の URL を示す。
- * ただし開発ブランチ間は PR を作らない運用のため URL を出さず、ローカルの brw merge を示す。
+ * ただし開発ブランチ間は PR を作らない運用のため URL を出さず、ローカルの git merge を示す。
  * @param {string} headClass 取り込み元の分類（classifyBranch の結果）
  * @param {string} baseClass 取り込み先の分類
  * @param {{repository?: string|null, headOwner?: string|null, head?: string, base?: string, run?: string, limit?: number}} [where]
@@ -109,12 +110,14 @@ const STEP_WEB = "GitHub の Web 画面（Pull requests の New）から、取�
 export function prAlternative(headClass, baseClass, { repository = null, headOwner = null, head = "", base = "", run = BRW_RUN, limit = 500 } = {}) {
   const creatable = !headOwner && ((headClass === "development" && (baseClass === "protected" || baseClass === "base")) || (headClass === "base" && baseClass === "protected"));
   if (creatable) return prFlowAlternative(run);
-  // 同名（取り込み元と取り込み先が同じブランチ）は取り込みが要らない。brw merge も作成画面の URL も示さない（brw merge は同一ブランチを拒否する）
+  // 同名（取り込み元と取り込み先が同じブランチ）は取り込みが要らない。git merge の案内も作成画面の URL も示さない
   if (!headOwner && head !== "" && head === base)
     return "この組は BRW の PR の手順では作れません。取り込み元と取り込み先が同じブランチで、取り込みは不要です。";
-  // 開発ブランチ間（PR を作らない運用）は、作成画面の URL を出さず、ローカルの brw merge を示す
-  if (headClass === "development" && baseClass === "development" && !headOwner)
-    return `この組は BRW の PR の手順では作れません。開発ブランチ間の取り込みは PR を使わず、ローカルで \`brw merge <取り込み元>\` を使ってください（実行する形: ${run} merge <取り込み元>）。`;
+  // 開発ブランチ間（PR を作らない運用）は、作成画面の URL を出さず、ローカルの git merge を示す。取り込み元の名前が取り出せないときは brw check で確認させる
+  if (headClass === "development" && baseClass === "development" && !headOwner) {
+    const how = head !== "" ? `取り込み先のブランチの作業ツリーで \`git merge ${head}\` を実行してください。` : `取り込み元のブランチを確かめてから素の git merge で取り込んでください。`;
+    return `この組は BRW の PR の手順では作れません。開発ブランチ間の取り込みは PR を使わず、ローカルで行ってください。${how}`;
+  }
   // 並び: 作れない理由 → 手順の要点 → URL（残りの字数に全体が収まるときだけ。URL は末尾に置くので、切れるのは URL より後ろだけ）
   const lead = ["この組は BRW の PR の手順では作れません。", STEP_WEB];
   const url = compareUrlOf({ repository, headOwner, head, base });

@@ -157,7 +157,7 @@ export const runPrFlowChecks = async (eq) => {
     {
       const t = setup();
       const x = await run(t, ["--target", "dev/other", "--completion", DONE, "--verification", VERIFY]);
-      eq("brw-pr-handoff/1.5 開発ブランチへの取り込み（push で完了）は PR を作らず、片付けず、brw merge を案内する", [x.code, t.fake.writeCount, existsSync(t.wt), branchExists(t), x.out.includes("brw merge")], [0, 0, true, true, true]);
+      eq("brw-pr-handoff/1.5 開発ブランチへの取り込み（push で完了）は PR を作らず、片付けず、git merge を案内する", [x.code, t.fake.writeCount, existsSync(t.wt), branchExists(t), x.out.includes("git merge")], [0, 0, true, true, true]);
       t.cleanup();
     }
 

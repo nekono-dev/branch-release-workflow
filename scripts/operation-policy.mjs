@@ -350,7 +350,7 @@ function parseRefspec(cwd, spec, { forceAll, deleteAll }) {
 }
 
 const PUSH_VALUE_OPTS = ["--repo", "-o", "--push-option", "--receive-pack", "--exec", "--signed"];
-const PUSH_SAFE_FLAGS = new Set(["-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--porcelain", "--progress", "--no-progress", "--no-verify", "--verify", "--thin", "--no-thin", "--atomic", "--no-atomic", "--follow-tags", "--no-follow-tags", "--no-signed", "--ipv4", "-4", "--ipv6", "-6", "--no-recurse-submodules", "--no-force-with-lease", "--no-force-if-includes", "--prune", "-n", "--dry-run"]);
+const PUSH_SAFE_FLAGS = new Set(["-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--porcelain", "--progress", "--no-progress", "--verify", "--thin", "--no-thin", "--atomic", "--no-atomic", "--follow-tags", "--no-follow-tags", "--no-signed", "--ipv4", "-4", "--ipv6", "-6", "--no-recurse-submodules", "--no-force-with-lease", "--no-force-if-includes", "--prune", "-n", "--dry-run"]);
 
 function pushOp(args, cwd, add) {
   const flags = { force: false, delete: false, tags: false, bulk: false };

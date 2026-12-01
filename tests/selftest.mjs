@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { autoApprovable, judgeCommand } from "../scripts/brw.mjs";
+import { decide } from "../scripts/decide.mjs";
 import { globToRegExp, loadConfig, normalizeConfig, parsePushBranches, undeclaredCiBranches, validateConfig } from "../scripts/lib.mjs";
 import { runSupportChecks } from "./support/selftest-support.mjs";
 import { runEnforcementChecks } from "./enforcement.mjs";
@@ -115,10 +115,14 @@ const mkRepo = (branch, config, { register = true, settings } = {}) => {
 };
 const run = (cwd, ...args) => spawnSync("node", [brw, ...args], { cwd, encoding: "utf8" });
 const cfg = { workBranches: ["dev/*"], protectedBranches: ["main", "develop"], namePattern: "^dev/[a-z0-9]+(-[a-z0-9]+)*$" };
-const d = (cmd, repo) => judgeCommand(cmd, repo).decision;
+// 判定器 decide の verdict を 3 値にする（pass は allow と見なす）
+const d = (cmd, repo) => { const v = decide("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: cmd }, cwd: repo }).verdict; return v === "pass" ? "allow" : v; };
 
 const onMain = mkRepo("main", cfg);
 const onDev = mkRepo("dev/foo", cfg);
+// origin を登録したリポジトリ（push の送り先を確定できる実際の形）。origin の無いリポジトリでは送り先を確定できず deny になる
+const onDevRemote = mkRepo("dev/foo", cfg);
+g(onDevRemote, "remote", "add", "origin", (() => { const b = mkdtempSync(join(tmpdir(), "brw-bare-")); execFileSync("git", ["init", "-q", "--bare", b]); return b; })());
 const onOther = mkRepo("feature/x", cfg);
 const noCfg = mkRepo("main", null);
 const badCfg = mkRepo("dev/foo", { workBranches: "x" });
@@ -226,18 +230,19 @@ eq("branch-guard/AC-3 宣言ファイルが無ければ判定しない", d("git 
 const enabledNoCfg = mkRepo("main", null, { settings: { enabledPlugins: { "branch-release-workflow@nekono-dev": true } } });
 eq("branch-guard/AC-10 プラグインを有効にしたリポジトリで宣言が無ければ deny", d("git commit -m x", enabledNoCfg), "deny");
 eq("branch-guard/AC-10 無効にしていれば判定しない", d("git commit -m x", mkRepo("main", null, { settings: { enabledPlugins: { "branch-release-workflow@nekono-dev": false } } })), "allow");
-eq("branch-guard/AC-3 宣言が不正なら ask", d("git push", badCfg), "ask");
-eq("branch-guard/AC-3 --all は ask", d("git push --all origin", onDev), "ask");
+// 期待値は判定器 decide（フックと guard が使う唯一の判定）の結果。旧経路の ask は decide では deny（宣言の不正・送り先の未確定）
+eq("branch-guard/AC-3 宣言が不正なら deny（判定を行わず理由を示す）", d("git push", badCfg), "deny");
+eq("branch-guard/AC-3 --all は deny（更新先を確定できない）", d("git push --all origin", onDev), "deny");
 eq("branch-guard/AC-4 HEAD:main への push は deny", d("git push origin HEAD:main", onDev), "deny");
 eq("branch-guard/AC-4 refs/heads/main への push は deny", d("git push origin dev/foo:refs/heads/main", onDev), "deny");
-eq("branch-guard/AC-4 作業ブランチの push は allow", d("git push -u origin dev/foo", onDev), "allow");
+eq("branch-guard/AC-4 作業ブランチの push は allow", d("git push -u origin dev/foo", onDevRemote), "allow");
 eq("branch-guard/AC-4 引数なし push は現在のブランチで判定", d("git push", onMain), "deny");
-eq("branch-guard/AC-4 タグの push は allow", d("git push origin refs/tags/v1", onMain), "allow");
+eq("branch-guard/AC-4 タグの push は deny（直接更新。開発ブランチだけが対象）", d("git push origin refs/tags/v1", onMain), "deny");
 eq("branch-guard/AC-4 git -C を判定", d(`git -C ${onMain} commit -m x`, onDev), "deny");
 eq("branch-guard/AC-4 cd && git を判定", d(`cd ${onMain} && git commit -m x`, onDev), "deny");
 eq("branch-guard/AC-4 連結コマンドの2つ目も判定", d("git status && git push origin main", onDev), "deny");
 eq("branch-guard/AC-4 git 以外は allow", d("echo git commit", onMain), "allow");
-eq("branch-guard/AC-4 リダイレクトは送り先と見なさない", [d("git push origin dev/foo 2>&1", onDev), d("git push 2>/dev/null", onDev), d("git push -u origin dev/foo > log.txt", onDev)], ["allow", "allow", "allow"]);
+eq("branch-guard/AC-4 リダイレクトは送り先と見なさない", [d("git push origin dev/foo 2>&1", onDevRemote), d("git push 2>/dev/null", onDevRemote), d("git push -u origin dev/foo > log.txt", onDevRemote)], ["allow", "allow", "allow"]);
 eq("branch-guard/AC-4 リダイレクトがあっても保護ブランチへの push は deny", d("git push origin main 2>&1", onDev), "deny");
 
 const created = mkRepo("develop", cfg);
@@ -332,31 +337,7 @@ eq("branch-guard/AC-9 worktree が残っていれば、リモートの更新を�
   spawnSync("git", ["log", "-1", "--format=%s"], { cwd: finResumeWt, encoding: "utf8" }).stdout.trim(),
 ], [0, "from-other"]);
 
-// ---- 作業ブランチ運用の操作の確認を省く（autoApprove） ----
 const autoCfg = { ...cfg, workBranches: ["develop", "dev/*"], protectedBranches: ["main"], baseBranch: "develop", autoApprove: { push: true, pullRequest: true } };
-const auto = mkRepo("develop", autoCfg);
-const aa = (cmd, repo = auto) => autoApprovable(cmd, repo);
-eq("branch-guard/AC-14 作業ブランチへの push は確認を省く", [aa("git push origin develop"), aa("git push -u origin develop"), aa("git push"), aa("git push origin develop 2>&1 | tail -3"), aa(`cd ${auto} && git push -q origin dev/x`)], [true, true, true, true, true]);
-eq("branch-guard/AC-14 保護ブランチ・宣言外への push は省かない", [aa("git push origin main"), aa("git push origin HEAD:main"), aa("git push origin feature/x")], [false, false, false]);
-eq("branch-guard/AC-14 強制・削除・タグ・全ブランチは省かない", [aa("git push -f origin develop"), aa("git push --force-with-lease origin develop"), aa("git push origin +develop"), aa("git push origin :develop"), aa("git push --delete origin develop"), aa("git push --tags origin"), aa("git push --all origin"), aa("git push --no-verify origin develop")], [false, false, false, false, false, false, false, false]);
-eq("branch-guard/AC-14 push 以外を含むコマンドは省かない", [aa("git push origin develop && rm -rf x"), aa("git push origin develop; echo x"), aa("git push origin develop || true"), aa("git push origin develop | sh"), aa("git push origin develop > out.txt"), aa("git push origin $(echo develop)"), aa("git push origin develop | tail -3 | sh"), aa("GIT_SSH_COMMAND=x git push origin develop"), aa("git -c core.sshCommand=x push origin develop"), aa("git push origin develop &")], [false, false, false, false, false, false, false, false, false, false]);
-eq("branch-guard/AC-14 宣言で有効にしていなければ省かない", aa("git push origin develop", mkRepo("develop", { ...autoCfg, autoApprove: { push: false, pullRequest: true } })), false);
-// 新既定（未指定は有効）に旧判定を合わせた確認。autoApproveOf（lib.mjs）と同じ結果になる
-const autoUnset = mkRepo("develop", { ...autoCfg, autoApprove: undefined });
-eq("branch-guard/AC-14 autoApprove 未指定の登録済み宣言は確認を省く（新既定）", [aa("git push origin develop", autoUnset), aa("git push origin develop", mkRepo("develop", { ...autoCfg, autoApprove: { pullRequest: true } }))], [true, true]);
-const autoUnsetDirty = mkRepo("develop", { ...autoCfg, autoApprove: { push: false } });
-writeFileSync(join(autoUnsetDirty, ".claude/branch-release-workflow.json"), JSON.stringify({ ...autoCfg, autoApprove: undefined }));
-eq("branch-guard/AC-14 autoApprove 未指定でも、未登録（編集中）の宣言では省かない", aa("git push origin develop", autoUnsetDirty), false);
-const autoDirty = mkRepo("develop", { ...autoCfg, autoApprove: { push: false, pullRequest: true } });
-writeFileSync(join(autoDirty, ".claude/branch-release-workflow.json"), JSON.stringify(autoCfg));
-eq("branch-guard/AC-14 作業ツリーで書き換えた宣言では省かない", aa("git push origin develop", autoDirty), false);
-const autoMap = mkRepo("develop", autoCfg);
-g(autoMap, "config", "remote.origin.push", "refs/heads/develop:refs/heads/main");
-eq("branch-guard/AC-14 remote.<名前>.push で送り先を変えていれば省かない", aa("git push origin develop", autoMap), false);
-const autoUp = mkRepo("develop", autoCfg);
-g(autoUp, "config", "branch.develop.merge", "refs/heads/main");
-g(autoUp, "config", "push.default", "upstream");
-eq("branch-guard/AC-14 送り先を省き、追跡先が別名なら省かない", [aa("git push", autoUp), aa("git push origin develop", autoUp)], [false, true]);
 eq("brw-pr-handoff/5.1 宣言ファイルは、片付けの有効・無効を表す設定（afterPublish.cleanup）を持てる", [validateConfig({ ...autoCfg, afterPublish: { cleanup: false } }), validateConfig({ ...autoCfg, afterPublish: { cleanup: true } })], [[], []]);
 eq("brw-pr-handoff/5.2 片付けの設定が省略された宣言は有効として読まれ、false の明示だけが無効になる", [normalizeConfig(autoCfg).afterPublish.cleanup, normalizeConfig({ ...autoCfg, afterPublish: {} }).afterPublish.cleanup, normalizeConfig({ ...autoCfg, afterPublish: { cleanup: true } }).afterPublish.cleanup, normalizeConfig({ ...autoCfg, afterPublish: { cleanup: false } }).afterPublish.cleanup], [true, true, true, false]);
 eq("brw-pr-handoff/5.4 設定の無い既存の宣言も検証を通り、片付け有効・日本語で読まれる", [validateConfig(autoCfg), normalizeConfig(autoCfg).pullRequest.language], [[], "ja"]);
@@ -374,34 +355,23 @@ eq("branch-guard/AC-14 autoApprove の値が真偽値でない・未知のキー
 eq("enforcement/2.14 autoApprove.commit は省略・true・false を受け付け、型違いは不正", [validateConfig(autoCfg), validateConfig({ ...autoCfg, autoApprove: { commit: true } }), validateConfig({ ...autoCfg, autoApprove: { commit: false } }), validateConfig({ ...autoCfg, autoApprove: { commit: "yes" } }).length], [[], [], [], 1]);
 eq("enforcement/2.14 autoApprove の未知のキーのエラー文言は commit を含む項目名を示す", [validateConfig({ ...autoCfg, autoApprove: { merge: true } })[0].includes("（push・pullRequest・commit）"), validateConfig({ ...autoCfg, autoApprove: "on" })[0].includes("（push・pullRequest・commit）")], [true, true]);
 const onDevAuto = mkRepo("dev/feat", autoCfg);
-const ap = (cmd, repo = onDevAuto) => autoApprovable(cmd, repo);
-eq("branch-guard/AC-15 作業ブランチから切り出し元への PR の作成は確認を省く", [
-  ap('gh pr create --base develop --title "t" --body "a; b | c && d"'),
-  ap("gh pr create -B develop -H dev/feat -t 'x' -b 'y' --draft"),
-  ap("gh pr create --base=develop --fill"),
-  ap('git push -u origin dev/feat && gh pr create --base develop --title "t" --body "b"'),
-], [true, true, true, true]);
-eq("branch-guard/AC-15 切り出し元以外・取り込み先の省略・保護ブランチからの PR は省かない", [
-  ap('gh pr create --base main --title "t" --body "b"'),
-  ap('gh pr create --title "t" --body "b"'),
-  ap('gh pr create --base develop --title "t" --body "b"', mkRepo("main", autoCfg)),
-  ap('gh pr create --base develop --head other:dev/feat --title "t"'),
-], [false, false, false, false]);
-eq("branch-guard/AC-15 他のリポジトリ・ブラウザ・展開・別のコマンドを伴う PR は省かない", [
-  ap('gh pr create -R x/y --base develop --title "t"'),
-  ap("gh pr create --base develop --web"),
-  ap('gh pr create --base develop --title "t" --body "$(cat f)"'),
-  ap('gh pr create --base develop --title "t"; rm -rf x'),
-  ap("gh pr merge 1"),
-], [false, false, false, false, false]);
-// 新既定（未指定は有効）に合わせ、「無効」は明示的な false で表す。未指定は有効になる（lib.mjs の autoApproveOf と一致）
-eq("branch-guard/AC-15 pullRequest を明示的に false にしていれば省かない", ap('gh pr create --base develop --title "t"', mkRepo("dev/feat", { ...autoCfg, autoApprove: { push: true, pullRequest: false } })), false);
-eq("branch-guard/AC-15 pullRequest が未指定なら新既定で省く", ap('gh pr create --base develop --title "t"', mkRepo("dev/feat", { ...autoCfg, autoApprove: { push: true } })), true);
-const hookOut = (cmd, repo) => spawnSync("node", [brw, "hook"], { cwd: repo, input: JSON.stringify({ tool_name: "Bash", tool_input: { command: cmd }, cwd: repo }), encoding: "utf8" }).stdout;
-eq("branch-guard/AC-14 フックは省けるとき allow を返し、それ以外の許可では何も返さない", [JSON.parse(hookOut("git push origin develop", auto)).hookSpecificOutput.permissionDecision, hookOut("git commit -m x", auto), hookOut("git push origin develop && ls", auto)], ["allow", "", ""]);
+// 旧経路の PR の確認省略は廃止した（PR の作成は brw pr の計画経路で判定する）。ここでは省かれない（allow にならない）ことを判定の結果で確かめる
+eq("branch-guard/AC-15 切り出し元以外・取り込み先の省略・保護ブランチからの PR は allow にならない", [
+  d('gh pr create --base main --title "t" --body "b"', onDevAuto),
+  d('gh pr create --title "t" --body "b"', onDevAuto),
+  d('gh pr create --base develop --title "t" --body "b"', mkRepo("main", autoCfg)),
+  d('gh pr create --base develop --head other:dev/feat --title "t"', onDevAuto),
+].map((v) => v !== "allow"), [true, true, true, true]);
+eq("branch-guard/AC-15 他のリポジトリ・ブラウザ・展開・別のコマンドを伴う PR は allow にならない", [
+  d('gh pr create -R x/y --base develop --title "t"', onDevAuto),
+  d("gh pr create --base develop --web", onDevAuto),
+  d('gh pr create --base develop --title "t" --body "$(cat f)"', onDevAuto),
+  d('gh pr create --base develop --title "t"; rm -rf x', onDevAuto),
+  d("gh pr merge 1", onDevAuto),
+].map((v) => v !== "allow"), [true, true, true, true, true]);
 
 const t0 = Date.now();
-for (let i = 0; i < 16; i++) judgeCommand("git commit -m x", onDev);
+for (let i = 0; i < 16; i++) d("git commit -m x", onDev);
 eq("branch-guard/AC-6 判定 16 件が 10 秒以内", Date.now() - t0 <= 10_000, true);
 
 const imports = [];

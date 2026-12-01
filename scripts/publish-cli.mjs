@@ -374,7 +374,7 @@ async function cmdPublish(args, d) {
   // 完了
   if (x.publication === "push") {
     d.io.out(`取り込みは push で完了しました（取り込み先: ${x.base}）。PR は作成していません。`);
-    d.io.out(`取り込み先（${x.base}）の作業ツリーで brw merge ${w.work.branch} を実行して、取り込んでください。`);
+    d.io.out(`取り込み先（${x.base}）の作業ツリーで git merge ${w.work.branch} を実行して、取り込んでください。`);
     return 0;
   }
   d.io.out(`PR を${x.pr.created ? "作成しました" : "用意しました（既存の PR を再利用）"}: ${x.pr.url}`);

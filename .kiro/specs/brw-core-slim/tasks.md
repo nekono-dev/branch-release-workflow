@@ -91,7 +91,7 @@
   - _Boundary: C4 guard_
   - _Requirements: 6.3_
 
-- [ ] 4.5 旧経路を削除する
+- [x] 4.5 旧経路を削除する
   - `brw.mjs` の `judgeCommand`・`pushTargets`・`autoApprovable`・`hook`、`merge` 関数を削除する（完了の判定: これらの名前がコードに残らない）
   - _Boundary: C5 CLI の表面_
   - _Depends: 4.3_
@@ -293,3 +293,4 @@
 - 4.2 の記録: 実装は既に変換表どおりで、試験のみ追加。要件 2.6 の「フックと `guard` で同じ結果」の確認は 4.3 の完了時に行う。
 - 4.3 の記録: `guard` は `decide("claude","PreToolUse",…)` の結果を使い、deny・ask は案内付きで終了コード 1、allow・pass は `[allow] `（固定形）で 0。`git pull --rebase origin main`・`git merge main`・`gh pr merge` は guard でも拒否される（旧 5.2 の「取り込みは判定しない」を U3 に合わせて改定）。旧 `judgeCommand` は `hook` コマンドが使うため 4.5 まで残す。4.6 の試験に、`ask` を返す操作（`git update-ref`）と宣言の無いリポジトリの例を含める。
 - 4.4 の記録（逸脱）: `guard --finish` は、HEAD の時点で Stop と同じ残りの判定（`remainderGuidanceForCwd`）を使い、未 push があれば終了コード 1 になり、案内に `git push` の手順を含む。タスクの「1 件の案内」の形（3 行）に畳む試行を 5 回行ったが、旧い案内の項目（brw-enforcement 要件 2.9〜2.19: 秘密情報の注意、失敗時の報告項目、対象の表示、押し先の確認など）を 3 行に収めきれず、独立レビューが毎回それらの欠落を指摘した。案内の整形を 4.4 で行うのは範囲が大きすぎると判断し、コードを取り下げた（試行は `~/.cache/cc-sdd-bootstrap-scratch/4.4-full-attempt.patch` に残す）。整形は 9.2 で、未コミットがある場合と合わせて一度に行う。4.4 のコードの変更は無い。
+- 4.5 の記録: `judgeCommand`・`pushTargets`・`autoApprovable`・`hook`・`merge` と、旧「フック用」節の補助関数を削除した。旧 autoApprovable の確認省略の試験は削除し、守る振る舞いは `decide` の試験に向け直した。`git push --no-verify` は確認省略の対象から外した（旧 autoApprovable と同じ。`PUSH_SAFE_FLAGS` から削除。以後は deny `unresolved`）。タグの push・宣言不正・`--all` の期待値は deny（decide の golden と同じ）。案内文の `brw merge` は `git merge <実在名>` または山括弧なしの文に直した。残件: `ALT_SYNC`・`ALT_PULL_PLAIN` の `<基底>`・`<その作業ツリー>` のプレースホルダ（5.1 で扱う）、SKILL.md 152・172 行と references/setup.md 95 行の `brw merge`（brw-entry-unify 4.3・4.4・5.1・5.2 で書き直し・退役）。

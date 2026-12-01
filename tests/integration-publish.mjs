@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { decide } from "../scripts/decide.mjs";
 import * as publish from "../scripts/publish.mjs";
 import { gitOut, mkRepoWithRemote } from "./support/git-fixture.mjs";
 import { hookInput } from "./support/hook-fixtures.mjs";
@@ -182,8 +183,10 @@ export const runIntegrationPublishChecks = async (eq) => {
     git(dev, wt2, "add", "two.txt");
     git(dev, wt2, "commit", "-q", "-m", "two");
     // 取り込み先は現在の worktree のブランチ（dev/int-two）。開発ブランチ同士の取り込みは GitHub に触れない
-    const merged = brw({ ...dev, dir: wt2 }, ["merge", "dev/int-one"]);
-    eq("integration/8.1 merge は開発ブランチ同士をローカルで取り込み、PR を作らない", [created2.status, merged.status, existsSync(join(wt2, "one.txt")), writesOf(dev)], [0, 0, true, 0]);
+    // 開発ブランチ同士の取り込みは、判定（decide）で allow になり、素の git merge で行う（brw merge は廃止した）。GitHub には触れない
+    const mergeVerdict = decide("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: "git merge dev/int-one" }, cwd: wt2 }).verdict;
+    const merged = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "merge", "--no-ff", "--no-edit", "dev/int-one"], { cwd: wt2, encoding: "utf8", env: envOf(dev) });
+    eq("integration/8.1 merge は開発ブランチ同士をローカルで取り込み、PR を作らない", [created2.status, mergeVerdict, merged.status, existsSync(join(wt2, "one.txt")), writesOf(dev)], [0, "allow", 0, true, 0]);
     // 取り込み先（develop）へ取り込んだ後、片付け（finish）を行う
     git(dev, dev.dir, "merge", "--no-ff", "-q", "-m", "取り込み", "dev/int-one");
     git(dev, dev.dir, "push", "-q", "origin", "develop");

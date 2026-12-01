@@ -73,7 +73,7 @@ export const runAgentHookChecks = async (eq) => {
     gitOut(r.dir, "update-ref", "refs/remotes/origin/main", "main");
     gitOut(r.dir, "update-ref", "refs/remotes/origin/dev/bar", "dev/foo");
     gitOut(r.dir, "branch", "dev/bar");
-    const guide = (host, cmd) => { const t = preReasonOf(host, cmd, r.dir); return [/git -C <[^>]+> pull --ff-only origin/.test(t), /PR/.test(t), /merge origin\//.test(t)]; };
+    const guide = (host, cmd) => { const t = preReasonOf(host, cmd, r.dir); return [/git -C <[^>]+> pull --ff-only origin/.test(t), /PR/.test(t), /merge origin\/|素の git merge/.test(t)]; };
     gitOut(r.dir, "checkout", "-q", "main");
     gitOut(r.dir, "config", "pull.rebase", "true");
     const cases = [["main", "git pull --ff-only origin main"], ["main", "git pull origin main"], ["main", "git fetch origin dev/bar:dev/bar"]];
