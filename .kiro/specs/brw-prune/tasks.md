@@ -3,12 +3,12 @@
 凡例: `(P)` は並行して実行できるタスク（ファイルが重ならず、依存もない）。`_Boundary:_` は設計のコンポーネント名（C1 宣言の読み込み、C2 CLI の入口、C3 導入、C4 GitHub の土台、C5 案内文、C6 周辺モジュール、C7 試験、C8 実環境の観測、C9 評価、C10 資料・メタデータ）。
 
 - [ ] 1. 削除の前の基準を記録する
-- [ ] 1.1 削除前の全体の状態と、残す振る舞いの試験を記録する
+- [x] 1.1 削除前の全体の状態と、残す振る舞いの試験を記録する
   - `node tests/selftest.mjs` を実行し、終了コード 0 を記録する（完了の判定: 記録が残り、削除の前の基準が分かる）
   - 残す振る舞い（拒否・作成・公開・片付け・再開・導入・`--branches-only`）を検証する試験の項目を一覧にする（完了の判定: 一覧に各振る舞いの試験が 1 件以上ある）
   - _Requirements: 1.1, 6.1, 6.2, 6.4, 6.5, 6.6, 6.7, 7.1, 7.5_
 
-- [ ] 1.2 (P) 子プロセスの環境の非回帰の根拠を記録する
+- [x] 1.2 (P) 子プロセスの環境の非回帰の根拠を記録する
   - `git grep` で、`BRW_` で始まる変数を読む `gh` の呼び出しが無いことを確かめ、結果を記録する（完了の判定: 該当 0 件の確認結果が残る）
   - _Boundary: C4 GitHub の土台_
   - _Requirements: 6.3_
@@ -181,3 +181,7 @@
   - `.kiro/steering/product.md`・`tech.md`・`structure.md` から、プレビュー・配備・Ruleset の機能の説明と、削除した手順（検証の手順の `claude plugin` などは残す）を取り除き、残る機能に合わせる。`roadmap.md` は対象外（完了の判定: 3 ファイルにプレビュー・配備・Ruleset の機能の記述が無く、残る機能の説明と一致する）
   - _Depends: 5.5_
   - _Requirements: 7.2_
+
+## Implementation Notes
+- 1.1 基準（2026-12-01、削除前の `main` 取り込み後の `dev/simplify-discovery-roadmap`）: `node tests/selftest.mjs` は終了コード 0、約 3 分、成功 3798 件・失敗 0 件（`すべて成功`）。残す振る舞いの試験の系統（件数）: 拒否・判定 = enforcement(628)・branch-gate(330)・branch-guard(74)・decision、作成・再開 = brw-branch-gate・integration(169)・stop-observe、公開・PR = brw-pr-handoff(561)・base-pr-observe(91)・pr-merge(80)、片付け = cleanup・remainder-guidance・work-remainder、導入 = hook-install(32)・hook-diagnose(44)・setup-cli、`--branches-only` = setup-cli・instructions(119)。削除対象の系統: ruleset(52)・ruleset-int(32)・inspect(40)・preflight(32)・preview(39) ほか。
+- 1.2 `BRW_` で始まる変数を読む `gh` の呼び出しは、`scripts/` に無い（該当は `BRW_NO_GH`＝gh を使わない試験用の印と、削除対象の `deploy/cloudflare-workers.mjs` の子プロセスへの変数の付与だけ）。`ghEnv` の除外の列挙は `BRW_SETUP_GH_TOKEN`・`BRW_WORK_GH_TOKEN` の 2 つ（2.5 で `BRW_` の接頭辞の規則に替える）。
