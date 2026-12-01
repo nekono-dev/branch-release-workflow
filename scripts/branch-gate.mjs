@@ -22,9 +22,17 @@ import { hasParentSegment, legacyMoveGuidance, placementOf, placementPrefix, pla
  * @param {string} [input.reason] 補足の 1 行
  * @returns {string} 案内の文面（3 行以内）
  */
-export function guidance({ conclusion, commands, reason }) {
+export function guidance(input) {
+  return render(guidanceOf(input));
+}
+
+/**
+ * 案内の入力（C2 の形: 結論・次に実行する 1 件・補足）を作る。描画（guidance）と同じ規則で、判定の結果に持たせる。
+ * @returns {{line: string, command: string|null, reason: string|undefined}}
+ */
+export function guidanceOf({ conclusion, commands, reason }) {
   const command = Array.isArray(commands) ? commands[0] : commands;
-  return render({ line: conclusion, command, reason });
+  return { line: conclusion, command, reason };
 }
 
 // ---- 作成の置き換え（planGate） -----------------------------------------------
@@ -139,11 +147,10 @@ const HEADING = "[branch-release-workflow]";
 const successText = (conclusion, reason) => [`${HEADING} ${sanitize(conclusion)}`, sanitize(reason ?? "")].filter((l) => l.trim() !== "").join("\n");
 
 // 拒否の結果。案内は共通の render の 3 行の形（補足は先頭の 1 行）。作業場所は案内に出さない
-const denied = (code, conclusion, commands, notes) => ({
-  verdict: "deny",
-  code,
-  reason: guidance({ conclusion, commands, reason: notes[0] }),
-});
+const denied = (code, conclusion, commands, notes) => {
+  const g = guidanceOf({ conclusion, commands, reason: notes[0] });
+  return { verdict: "deny", code, reason: render(g), guidance: g };
+};
 
 /**
  * 旧置き場（`<本体>/.claude/` の下の既定の置き場）の worktree を指す操作の拒否（要件 1.5・2.6）。
@@ -390,11 +397,10 @@ export function planGate(input) {
 
 // ---- EnterWorktree の判定（judgeEnterWorktree） ---------------------------------
 
-const enterDenied = (code, conclusion, commands, notes) => ({
-  verdict: "deny",
-  code,
-  reason: guidance({ conclusion, commands, reason: notes[0] }),
-});
+const enterDenied = (code, conclusion, commands, notes) => {
+  const g = guidanceOf({ conclusion, commands, reason: notes[0] });
+  return { verdict: "deny", code, reason: render(g), guidance: g };
+};
 // 移れない環境の代替の次のコマンド（brw create・brw resume の後に cd で同じ worktree へ移る）。worktree のパスが確定しないときの書式
 const ENTER_CD_ALT = "cd <brw create または brw resume が作った worktree の絶対パス>（代替: Bash で cd して作業場所を移す）";
 // 実在するパスは実体へ解決し、無ければ絶対パスへ正規化する

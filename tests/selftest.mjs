@@ -12,6 +12,7 @@ import { globToRegExp, loadConfig, normalizeConfig, parsePushBranches, undeclare
 import { runSupportChecks } from "./support/selftest-support.mjs";
 import { runEnforcementChecks } from "./enforcement.mjs";
 import { runBranchGateChecks } from "./branch-gate.mjs";
+import { runDecideChecks } from "./decide.mjs";
 import { runGuidanceChecks } from "./guidance.mjs";
 import { runRefusalChecks } from "./refusal-subcommands.mjs";
 import { runCarryChecks } from "./carry.mjs";
@@ -438,6 +439,7 @@ await runSupportChecks(eq);
 // ---- 操作の分類と対象の確定（brw-enforcement 2.1） ----
 await runEnforcementChecks(eq);
 await runBranchGateChecks(eq);
+await runDecideChecks(eq);
 // 案内の書式（brw-core-slim 2.2）。render の単体試験を、ゲートの試験の直後に登録する
 await runGuidanceChecks(eq);
 // サブコマンドの代表的な拒否の出力（brw-core-slim 2.2）。一時リポジトリの上で brw を動かす

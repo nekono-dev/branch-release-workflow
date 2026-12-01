@@ -220,6 +220,7 @@ Decision {
   verdict: "allow" | "ask" | "deny" | "pass"
   code: string                 // 判定理由の識別子（ホスト間で比べる主な手がかり）
   guidance: Guidance | null    // deny・ask のときだけ（C2 の入力の形）
+  reason: string               // ホストの応答に出す文面。guidance があれば C2 の render と同じ文字列（ホスト間の同値の確認に使う）
 }
 ```
 - `allow` は確認省略の対象（宣言の `autoApprove` で、適合が確認できるもの）。`ask` は Claude の PreToolUse だけが返す確認要求で、Codex と `guard` では `deny` と同じく止める。

@@ -32,11 +32,12 @@
   - _Requirements: 3.7_
 
 - [ ] 3. 判定器を 1 本にする
-- [ ] 3.1 `decide.mjs` を作り、取り出し・規則・計画の順に呼ぶ
+- [x] 3.1 `decide.mjs` を作り、取り出し・規則・計画の順に呼ぶ（判定の本体と、それが依存する非公開の補助関数を `agent-hooks.mjs` から移す。4.1 から前倒し）
   - `classifyCommand`・`classifyMcpCall`、`evaluateAll`、`planGate` を、この順で呼ぶ Decision を返す。順序は変えない（完了の判定: 既存の判定の結果と、同じ入力で同じ verdict と code になる）
-  - 同じ入力について、verdict・code・理由（reason）・案内（guidance の結論・コマンド・補足）の 4 つが、フックの経路と guard の経路で一致する（完了の判定: 試験で 4 つの比較が通る。code だけの比較では完了としない）
-  - 確認省略（autoApprove）の判定も、この経路で行う（完了の判定: 宣言の autoApprove のあるなしで allow と pass が変わる）
-  - 判定の途中で例外が起きたら、Git と GitHub の書き込みだけを止める（完了の判定: 例外を起こす入力で deny になり、読み取りは止まらない）
+  - 同じ入力について、verdict・code・理由（reason）・案内（guidance の結論・コマンド・補足）の 4 つが、移動前のフックの判定（golden）と一致する（完了の判定: 試験で 4 つの比較が通る。code だけの比較では完了としない）。フックと `guard` の経路の同値は、`guard` を接続する 4.3 の後に 4.6 で試験する（2 つの経路の比較は 3.1 の範囲外）
+  - 確認省略（autoApprove）の判定も、この経路で行う（完了の判定: 宣言の `autoApprove` は未指定なら有効で、`push: false` のときだけ確認省略が pass になる。`allow` と `pass` が、この宣言で変わる）
+  - 判定の途中で例外が起きたら（内部エラーの異常時だけ）、Git と GitHub の操作をすべて止める（要件 2.5: 対象を確定できないときは止める側に倒す）。Git の読み取りでも、リポジトリの設定（外部 diff・textconv・fsmonitor・リモートヘルパー）で別プログラムを起動しうるため、コマンドの文字列だけでは「確実な読み取り」を保証できない。通すのは、書き込みも他の起動もしない無関係なコマンドの少数の許可形（`ls`・`pwd`・`cat`・`head`・`tail`・`wc`・`echo`・`node -v`）だけ。それ以外（`git`・`gh`・GitHub の MCP・展開・リダイレクト・間接の起動・読めない入力・EnterWorktree）は止め、理由と `brw check` の 1 件を示す（完了の判定: 例外を起こす入力で、`git status`・`git diff`・`git log`・`git ls-remote`・`gh pr view` を含むあらゆる `git`／`gh` の操作と、書き込み・別名・複合・間接実行（`make push`・`find . -exec ./deploy.sh +`・`xargs`・`awk`・`perl -e`・`./deploy.sh`・`npm run push`・`bash script.sh`・`python x.py`）・GitHub の MCP が deny になり、許可形の `ls`・`pwd`・`cat file`・`head -n 5 file`・`wc -l file`・`echo hi`・`node -v` だけが pass になる）
+  - `agent-hooks.mjs` の判定の本体（`judgeBash`・`gateJudge`・`restrictionsFor`）と、それが依存する非公開の補助関数（`publishCall`・`prCall`・`prMergeCall`・`decidePublish`・`decidePrCall`・`prMergeDenial`・`plainOperation` 系・`trustedRemote`・`refMovingIn` ほか）を `decide.mjs` へ、動作を変えずに移す。`agent-hooks.mjs` は `decide.mjs` から読み込む（逆向きの依存を作らない）。既存の試験が `agent-hooks.mjs` から読み込む名前（`scanWords` など）は、再公開して壊さない（完了の判定: 移動の前後で、既存の全試験の結果が同じ。`decide.mjs` が `agent-hooks.mjs` を import しない）
   - _Boundary: C1 判定器_
   - _Depends: 2.1_
   - _Requirements: 2.1, 2.4, 2.5, 2.6_
@@ -64,8 +65,8 @@
   - _Requirements: 1.7_
 
 - [ ] 4. ホストの入口と guard を判定器に接続する
-- [ ] 4.1 `agent-hooks.mjs` の判定本体を `decide.mjs` に移す
-  - `judgeBash`・`gateJudge`・`restrictionsFor` を判定器に移し、`agent-hooks.mjs` にはホストの入出力の変換と PostToolUse・Stop だけを残す（完了の判定: `agent-hooks.mjs` が規則を持たず、判定の結果を decide から受け取る）
+- [ ] 4.1 `agent-hooks.mjs` には、ホストの入出力の変換だけを残す
+  - 判定の本体の移動は 3.1 で済んでいる。ここでは、`agent-hooks.mjs` にホストの入出力の変換（`responseOf`・`HOST_EVENTS`）と PostToolUse・Stop だけが残り、規則を持たないことを確かめ、判定の呼び出しを `decide` の結果の受け取りに整える（完了の判定: `agent-hooks.mjs` が規則を持たず、判定の結果を decide から受け取る）
   - _Boundary: C3 ホストの入口_
   - _Depends: 3.1_
   - _Requirements: 2.1, 2.3, 2.7, 7.3_
@@ -276,3 +277,6 @@
 - 2.1 の記録（2026-12-01）: `render` は、使えないコマンド（無い・プレースホルダ・改行）を `brw check` の 1 件に置き換え、結論・補足・コマンドを `sanitize`・`redactSecrets` に通す。レビュー（2 回目）の任意の提案: 伏せ字が入ったコマンドは実行できない形になるため、`brw check` に落とすほうが要件 3.2 に整合する。2.2 で案内を移すときに、資格情報を含むコマンドを渡さない前提で扱い、必要なら `usableCommand` を直す。
 - 2.2 の記録（2026-12-01）: 決定 — 案内は 3 行（見出し＋結論 / 次に実行 / 理由 1 行）、`作業場所:`・`BRW 案内:` の行は外す（`brw-branch-gate` 4 は要件 3 に統合）、2 手の案内は 1 件（`--carry` は理由で触れる）、使い方の誤り・成功・進捗は変えない。Stop の残り案内（`remainderGuidance`・`publishGuidance`）は 4.4・9.2 で扱う。削除予定のコマンドの参照の差し替えは 5.1 に追記した。
 - 2.2 の任意の改善（レビュー）: (1) `guidance.mjs` にコメントを 1 行足す（呼び出し側はプレースホルダをクォートで包まない前提）。(2) `scripts/cleanup.mjs:57` の旧置き場の案内で、`finishBlocker` の戻り値に `next` を持たせ、2 行目を `git worktree move …` にする。どちらも、関連するタスクのついでに行ってよい。
+- 3.1 の記録（2026-12-01）: 独立レビュー（Codex）が 3 回続けて、例外時の判定の別の抜け道を指摘した。原因調査（Codex）の結論: 「無関係」を禁止の列挙で見分ける方針が原因で、未知の操作を許可していた。確実な読み取りの許可リストだけを通し、それ以外を止める方式（案 A）に直す。要件 2.5（止める側に倒す）の範囲内で、人間の判断は不要。
+- 3.1 の追記（2026-12-01）: 4 回目の独立レビューが、Git の設定依存（外部 diff・textconv・リモートヘルパー）で別プログラムが起動しうると指摘した。コマンドの文字列だけで Git の読み取りの安全性は保証できないため、例外時は `git`・`gh` をすべて止める方式に単純化した（要件 2.5 の安全側の原則の範囲内。タスクの旧い文面「読み取りは止まらない」は、Git の読み取りについては緩める）。例外は内部エラーの異常時に限られ、案内は理由と `brw check` の 1 件。
+- 3.1 の追記 2（2026-12-01）: 6 回目の独立レビューが、例外時に `other-mcp`（識別できない MCP）と `Agent`・`Skill` などの委任系ツールが pass になる点を指摘した。例外時の方針を、ツールの種類にも一貫して適用する: 通すのは、読み取り専用の既知のツール（`Read`・`Glob`・`Grep`・`LS`・`TodoWrite`）と、Bash の少数の許可形だけ。それ以外のすべてのツール（MCP 全般、`Agent`・`Task`・`Skill`・`Write`・`Edit`・`NotebookEdit`・`WebFetch`・未知のツール）は止め、理由と `brw check` の 1 件を示す。例外は内部エラーの異常時に限る。
