@@ -1,7 +1,8 @@
 // 判定器 decide.mjs（brw-core-slim 3.1）の試験。selftest.mjs から呼ばれる。
 // 移動の前に採った既存のフックの判定（golden）と、decide が同じ 4 項目（verdict・code・reason・guidance）を返すことを確かめる。
 // 作業場所（リポジトリのパス・一時ディレクトリ）は正規化して比べる。実際の git の一時リポジトリだけを使う。
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { render } from "../scripts/guidance.mjs";
@@ -10,6 +11,8 @@ import { gitOut, mkRepoWithRemote } from "./support/git-fixture.mjs";
 // 判定器は未実装の間も失敗として数えられるよう、名前が無くても落ちない形にする（RED の確認用）
 const decideModule = await import("../scripts/decide.mjs").catch(() => null);
 const decide = decideModule?.decide ?? (() => ({ verdict: "missing", code: "未実装", reason: "未実装", guidance: null }));
+// brw guard の経路（拒否の判定を返す。拒否でなければ null）
+const denyOfCommand = decideModule?.denyOfCommand ?? (() => ({ verdict: "missing" }));
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CONFIG = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop" };
@@ -508,6 +511,42 @@ export const runDecideChecks = async (eq) => {
       r.cleanup();
       plain.cleanup();
       broken.cleanup();
+    }
+  }
+  // 宣言の無いリポジトリ・非 Git ディレクトリ（brw-core-slim 3.5）: commit・push・作成は pass（理由・案内なし）。
+  // brw guard の経路（denyOfCommand）も拒否を返さない。cwd が無い入力は、git・gh を含まないコマンドだけ pass とする
+  {
+    const plainMain = mkRepoWithRemote({ branch: "main", config: null, register: true });
+    const plainDev = mkRepoWithRemote({ branch: "dev/foo", config: null, register: true });
+    const nongit = mkdtempSync(join(tmpdir(), "brw-fx-nongit-"));
+    try {
+      const undeclared = [
+        ["宣言の無いリポジトリ（開発ブランチ）の commit", plainDev.dir, "git commit -m x"],
+        ["宣言の無いリポジトリ（開発ブランチ）の push", plainDev.dir, "git push origin dev/foo"],
+        ["宣言の無いリポジトリ（main）の commit", plainMain.dir, "git commit -m x"],
+        ["宣言の無いリポジトリ（main 宛）の push", plainMain.dir, "git push origin main"],
+        ["宣言の無いリポジトリの素のブランチ作成", plainDev.dir, "git switch -c dev/new"],
+        ["宣言の無いリポジトリの gh pr create", plainDev.dir, "gh pr create --base main"],
+        ["非 Git ディレクトリの commit", nongit, "git commit -m x"],
+        ["非 Git ディレクトリの push", nongit, "git push origin dev/foo"],
+      ];
+      for (const host of ["claude", "codex"]) {
+        for (const event of ["PreToolUse", "PermissionRequest"]) {
+          for (const [label, cwd, command] of undeclared) {
+            const d = decide(host, event, { tool_name: "Bash", tool_input: { command }, cwd });
+            eq(`decide 宣言の無い ${host} ${event}: ${label}は pass（出力なし）`, [d.verdict, d.reason, d.guidance], ["pass", "", null]);
+          }
+        }
+      }
+      for (const [label, cwd, command] of undeclared) {
+        eq(`brw guard 相当（denyOfCommand）: ${label}は拒否なし`, denyOfCommand(command, cwd), null);
+      }
+      for (const host of ["claude", "codex"]) {
+        const d = decide(host, "PreToolUse", { tool_name: "Bash", tool_input: { command: "ls" } });
+        eq(`decide cwd 無し ${host}: git・gh を含まない ls は pass`, [d.verdict, d.reason], ["pass", ""]);
+      }
+    } finally {
+      for (const f of [() => plainMain.cleanup(), () => plainDev.cleanup(), () => rmSync(nongit, { recursive: true, force: true })]) { try { f(); } catch { /* 後始末の失敗は試験の結果にしない */ } }
     }
   }
 };

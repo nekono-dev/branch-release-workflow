@@ -60,7 +60,7 @@
   - _Boundary: C1 判定器_
   - _Requirements: 1.8, 2.5_
 
-- [ ] 3.5 宣言の無いリポジトリを通す
+- [x] 3.5 宣言の無いリポジトリを通す
   - 宣言も旧パスの宣言も無いリポジトリでは、pass とし案内を出さない（完了の判定: 宣言の無いリポジトリで commit・push が pass になり、出力が無い）
   - _Boundary: C1 判定器_
   - _Requirements: 1.7_
@@ -287,3 +287,4 @@
 - 3.2 の完了の記録（2026-12-01）: 独立レビュー 8 回（Codex）と原因調査 1 回を経た。教訓: (1) 案内の「対象ディレクトリ」を、元のコマンドの `cd`・`git -C` の意味を再現して確定する方針は収束しない。対象を移す構文は `brw check` にする。(2) `brw guard` は、フックと別の判定の入口（`denyOfCommand`）を持つため、フックだけを直すと抜けが出る。実装者が `env -C /other git switch -c` が `guard` を通る既存の不具合を見つけて直した。`guard` を `decide` に接続する 4.3 で、判定の入口を 1 つにする。4.3 の試験に、次の入力を入れること: `env -C /other git --work-tree /other switch -c dev/foo`・`env -C /other git --git-dir /other/.git switch -c dev/foo`・`git -c core.x=1 --work-tree /x checkout -b dev/foo`・`sudo git --work-tree /x switch -c dev/foo`、止めてはいけない入力 `git branch --list`・`git checkout main -- file`・`git worktree list`・`git switch dev/foo`。暫定の過剰拒否（`env -C /tmp git log --grep switch` が `guard` で止まる）は、4.3 の統一で解消を確認する。
 - 3.3 の記録: 実装は 3.1・3.2 で条件を満たしており、試験の追記のみ。レビューの指摘「旧置き場（`.claude/worktrees`）の worktree への path は 2 行目が `git worktree move` で `brw check` ではない」は、旧置き場専用の拒否（`gate-enter-legacy`）で移動手順を出す既存の規則のため範囲外とし、変更しない。
 - 3.4 の記録: 形を確定できない入力は、作業ディレクトリが宣言のある（壊れた宣言を含む）リポジトリのときだけ deny（`undecidableShape`）。JSON 不正・非オブジェクト・cwd 不明・宣言の無いリポジトリは、3.5 と enforcement 6.1 の契約どおり pass のまま。Git を起動できず `repoRoot` が null になる場合は未導入と区別できず pass になる（設計上の限界）。例外時の判定（`exceptionDecision`）は従来どおり形が不明なら deny。
+- 3.5 の記録: 実装は既に満たしており、試験のみ追加。要件 1.7 の「導入していない」は、プラグイン設定も宣言も無い状態（`unmanaged`）を指す。プラグイン設定だけがあり宣言が無い状態（`setup-only`）は導入の途中として従来どおり止める（`declaration-missing`、変更しない）。cwd 無し・存在しない cwd の git・gh は 3.4 の方針で deny のまま。`brw guard "<コマンド>"` が出す `[allow] ` は既存の固定された出力で、3.5 の「出力が無い」はフック経路を指す。
