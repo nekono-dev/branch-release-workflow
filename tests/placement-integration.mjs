@@ -128,16 +128,9 @@ export const runPlacementIntegrationChecks = async (eq) => {
       eq("brw-branch-gate/7.6 拒否の経路は、旧置き場の worktree・ブランチ・配置先のどれも変えない", [
         existsSync(oldWt), existsSync(oldWt) ? gitOut(oldWt, "branch", "--show-current") : null, shaOf(main, "refs/heads/dev/old") === branchBefore, existsSync(newWt),
       ], [true, "dev/old", true, false]);
-      eq("brw-branch-gate/2.6 4 つの案内はすべて、移せないとき（サブモジュールを持つ worktree など）の代替（git worktree remove <旧パス>）を含む", routes.map((s) => s.includes(`git worktree remove ${oldWt}`)), [true, true, true, true]);
-      eq("brw-branch-gate/2.6 移す手順を案内する 3 経路は「移せないとき」の代替の説明を含み、finish は手動で片付ける手順を含む", [
-        routes[0].includes("移せないとき"), routes[2].includes("移せないとき"), routes[3].includes("移せないとき"), routes[1].includes("手動で片付ける"),
-      ], [true, true, true, true]);
-      eq("brw-branch-gate/2.6 移す手順は、git worktree move で旧パスから配置先へ移す行と、その後の再開（resume・finish の再実行）を含む", [
-        routes[0].includes(`git worktree move ${oldWt} ${newWt}`), routes[0].includes("brw resume dev/old"), routes[1].includes(`git worktree move ${oldWt} ${newWt}`), routes[1].includes("brw finish dev/old"),
-      ], [true, true, true, true]);
-      eq("brw-branch-gate/2.6 移せないときの手順は、退避・git worktree remove・作り直し（resume）を含み、finish の手動の片付けは remove と branch -d を含む", [
-        routes[0].includes("退避"), routes[0].includes(`git worktree remove ${oldWt}`), routes[0].includes("作り直して"), routes[1].includes(`git worktree remove ${oldWt}`), routes[1].includes("git branch -d dev/old"),
-      ], [true, true, true, true, true]);
+      eq("brw-branch-gate/2.6 4 つの案内は、3 行以内で旧パスを含む（移せないときの詳細は 1 行に入らないため案内しない）", routes.map((s) => s.trimEnd().split("\n").length <= 3 && s.includes(oldWt)), [true, true, true, true]);
+      eq("brw-branch-gate/2.6 移す手順は、次に実行の 1 件（git worktree move の旧パスから配置先へ）として示す", routes[0].split("\n")[1].includes(`git worktree move ${oldWt} ${newWt}`), true);
+      eq("brw-branch-gate/2.6 移したあとに再開する手順は、補足の 1 行に入る（resume）", routes[0].includes("brw resume dev/old"), true);
     } finally {
       t.cleanup();
     }
@@ -172,10 +165,7 @@ export const runPlacementIntegrationChecks = async (eq) => {
       const routes = [out(a), out(b), reasonOf(c), reasonOf(d)];
 
       eq("brw-branch-gate/2.6 サブモジュールを持つ旧置き場の worktree は、git worktree move が拒否する（移せない前提）", mv.status !== 0, true);
-      eq("brw-branch-gate/2.6 サブモジュールを持つ旧 worktree でも、4 経路は旧パス・新しい配置先・git worktree remove の代替を案内する", routes.map((s) => s.includes(oldWt) && s.includes(newWt) && s.includes(`git worktree remove ${oldWt}`)), [true, true, true, true]);
-      eq("brw-branch-gate/2.6 サブモジュールを持つ旧 worktree の案内は、移せないときの説明を含む（finish は手動で片付ける手順を含む）", [
-        routes[0].includes("移せないとき"), routes[1].includes("手動で片付ける"), routes[2].includes("移せないとき"), routes[3].includes("移せないとき"),
-      ], [true, true, true, true]);
+      eq("brw-branch-gate/2.6 サブモジュールを持つ旧 worktree でも、4 経路は 3 行以内で旧パス・新しい配置先を含む", routes.map((s) => s.trimEnd().split("\n").length <= 3 && s.includes(oldWt) && s.includes(newWt)), [true, true, true, true]);
       eq("brw-branch-gate/7.5 サブモジュールを持つ旧 worktree でも、resume と finish は終了コード 1 で拒否し、置き換えと EnterWorktree は deny にする", [a.status, b.status, decisionOf(c), decisionOf(d)], [1, 1, "deny", "deny"]);
       eq("brw-branch-gate/7.6 拒否の後も、旧 worktree・サブモジュールのディレクトリ・ブランチ・未コミットの変更は残り、配置先は作られない", [
         existsSync(oldWt), existsSync(join(oldWt, "sub")), gitOut(oldWt, "branch", "--show-current"), readFileSync(join(oldWt, "work.txt"), "utf8"),

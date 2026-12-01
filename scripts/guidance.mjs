@@ -17,7 +17,33 @@ const REASON_LABEL = "理由: ";
 const COMMAND_LIMIT = 500;
 
 /**
- * 次に実行する 1 件のコマンドを選ぶ。使えない形（無い・空・プレースホルダ・改行・上限超え）は null を返す。
+ * クォートの外の `<` と `>` が有るかを調べる（プレースホルダ・リダイレクトの検出）。
+ * シングル・ダブルクォートの中は値の一部なので数えない。閉じていない引用符は、形を確定できないため真にする。
+ * @param {string} s
+ * @returns {boolean}
+ */
+function hasBareAngle(s) {
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote === "'") {
+      if (c === "'") quote = null;
+      continue;
+    }
+    if (quote === "\"") {
+      if (c === "\\") i++;
+      else if (c === "\"") quote = null;
+      continue;
+    }
+    if (c === "\\") { i++; continue; }
+    if (c === "'" || c === "\"") { quote = c; continue; }
+    if (c === "<" || c === ">") return true;
+  }
+  return quote !== null;
+}
+
+/**
+ * 次に実行する 1 件のコマンドを選ぶ。使えない形（無い・空・クォートの外のプレースホルダ・改行・上限超え）は null を返す。
  * 配列で 2 件以上の選択肢が渡されたときは先頭の 1 件を使う（要件 3.5）。
  * @param {unknown} command
  * @returns {string|null} 資格情報を伏せたコマンド。使えないときは null
@@ -26,7 +52,7 @@ function usableCommand(command) {
   const first = Array.isArray(command) ? command[0] : command;
   if (typeof first !== "string" || first.trim() === "") return null;
   if (/[\r\n]/.test(first)) return null;
-  if (/[<>]/.test(first)) return null;
+  if (hasBareAngle(first)) return null;
   // コマンドは空白を変えずに伏せ字だけを入れる（そのまま実行できる形を保つ）
   const redacted = redactSecrets(first.trim());
   if (redacted.length > COMMAND_LIMIT) return null;
@@ -60,4 +86,32 @@ export function render({ line, command, reason } = {}) {
   if (note !== "") lines.push(`${REASON_LABEL}${note}`);
 
   return lines.join("\n");
+}
+
+/**
+ * 既存の拒否・停止の文言を、render の 3 行の形にする（brw-core-slim 2.2）。
+ * message の 1 行目は結論、2 行目（空行を除いて最初の 1 行）は補足になる。残りの行は詳細として捨てる（要件 3.6）。
+ * command は次に実行する 1 件。無い・使えない形のときは render と同じく brw check の 1 件にする。
+ * @param {string} message 既存の文言（改行を含みうる）
+ * @param {string|null} [command] 次に実行する 1 件
+ * @returns {string} 案内の文面（3 行以内）
+ */
+export function renderMessage(message, command = null) {
+  const [line, ...rest] = String(message ?? "").split("\n").map((l) => l.trim()).filter((l) => l !== "");
+  return render({ line: line ?? "操作を止めました", command, reason: rest[0] });
+}
+
+/**
+ * 承認の案内（brw-core-slim 2.2・決定 4）。次に実行の 1 件が実行できる形のときは通常の案内。
+ * できないとき（上限超えなど）は、「次のコマンドを実行してください」と約束する結論を使わず、
+ * 承認用のコマンドを案内できないことと brw check を示す。元の文は補足に移す。
+ * @param {object} input
+ * @param {string} input.line 結論の 1 行（承認が要る理由）
+ * @param {string} [input.reason] 補足の 1 行（利用者が何をするか）
+ * @param {string|string[]|null} input.command 承認用のコマンド（利用者の端末で実行する形）
+ * @returns {string} 案内の文面（3 行以内）
+ */
+export function renderApproval({ line, reason, command }) {
+  if (usableCommand(command) !== null) return render({ line, command, reason });
+  return render({ line: "承認用のコマンドを案内できません。brw check で確認してください。", command: null, reason: [line, reason].filter(Boolean).join(" ") });
 }

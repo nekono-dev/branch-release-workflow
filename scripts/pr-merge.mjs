@@ -3,6 +3,8 @@
 // judgeMerge は通信・Git・ファイルに触れない。runPrMerge は読み取りと、利用者が y と答えた後の 1 回のマージだけを行う（状態ファイル・ブランチの削除はしない）。
 import { createInterface } from "node:readline/promises";
 import { classifyBranch, git, loadConfig, repoRoot } from "./lib.mjs";
+import { renderMessage } from "./guidance.mjs";
+import { BRW_RUN } from "./brw-cmd.mjs";
 import { defaultSession } from "./publish-cli.mjs";
 import { githubRepoOf, unknownDestinationText } from "./remote-url.mjs";
 
@@ -109,8 +111,9 @@ const FAILURE_TEXT = {
 const failureText = (kind) => FAILURE_TEXT[kind] ?? "GitHub の応答を確認できませんでした";
 
 const consoleIo = { out: (s) => console.log(s), err: (s) => console.error(s) };
+// 停止の案内（brw-core-slim 2.2）。結論は msg の 1 行目、補足は 2 行目（あれば）
 const fail = (io, msg) => {
-  io.err(`エラー: ${msg}`);
+  io.err(renderMessage(msg));
   return 1;
 };
 
@@ -161,10 +164,11 @@ export async function runPrMerge(args = [], deps = {}) {
 
   // ① 利用者の端末でなければ、通信も git の変更もせずに案内する
   if (!d.stdinIsTTY || !d.stdoutIsTTY) {
-    d.io.err(
-      `brw pr-merge は利用者が自分の端末で実行する必要があります（エージェントからは実行できません）。` +
+    d.io.err(renderMessage(
+      `brw pr-merge は利用者が自分の端末で実行する必要があります（エージェントからは実行できません）。\n` +
         `Claude Code の画面から \`!\` で実行しても端末として扱われないことがあるため、別の端末で \`brw pr-merge ${number}\` を実行してください。`,
-    );
+      `${BRW_RUN} pr-merge ${number}`,
+    ));
     return 1;
   }
 

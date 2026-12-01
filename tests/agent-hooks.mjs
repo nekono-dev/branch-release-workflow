@@ -122,9 +122,9 @@ export const runAgentHookChecks = async (eq) => {
       const t = trio(cmd);
       const denial = denyOfCommand(cmd, r.dir);
       const same = t.claudeText === t.codexText && t.codexText === t.permText;
-      const text = t.claudeText.replace(/^\[branch-release-workflow\] /, "");
+      // 拒否の案内は共通の render（3 行）。3 つの応答の文は、denyOfCommand が返す案内の全文と同じでなければならない
       const textOk = cl === "deny"
-        ? same && text.startsWith(denial?.reason ?? "\0") && (code === null || denial.code === code)
+        ? same && t.claudeText === (denial?.reason ?? "\0") && (code === null || denial.code === code)
         : denial === null && t.codexText === "" && t.permText === "" && (cl === "allow") === (t.claudeText !== "");
       return [[t.claude, t.codex, t.codexPerm], textOk, [cl, cx, px]];
     });

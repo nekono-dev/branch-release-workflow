@@ -11,7 +11,8 @@ import { runBasePr } from "./base-pr.mjs";
 import * as publish from "./publish.mjs";
 import { runPublish, runWork } from "./publish-cli.mjs";
 import { basePrGuidance, bodyPathOf, UNFILLED_MARK } from "./pr-template.mjs";
-import { BRW_CLI_PATH } from "./brw-cmd.mjs";
+import { BRW_CLI_PATH, BRW_RUN } from "./brw-cmd.mjs";
+import { renderApproval, renderMessage } from "./guidance.mjs";
 import { RESUME_LINE_HEAD, RESUME_MANUAL_NOTE, readSessionHint, writeRecord } from "./resume-record.mjs";
 import { plainPath, visible } from "./work-remainder.mjs";
 import { tidyChanges } from "./tidy.mjs";
@@ -58,7 +59,7 @@ function notDevelopmentMessage(cls, branch, config) {
 
 /** 再実行のためのコマンド（利用者の端末での --confirmed を含められる）。 */
 function rerunLine(o, extra = "") {
-  let s = "brw pr";
+  let s = `${BRW_RUN} pr`;
   for (const k of VALUED) if (o[k] !== undefined && k !== "--work") s += ` ${k} ${shq(o[k])}`;
   if (o["--failed"]) s += " --failed";
   return `${s}${extra}`;
@@ -72,10 +73,9 @@ function rerunLine(o, extra = "") {
  */
 export async function runPr(args, deps = {}) {
   const d = { cwd: deps.cwd ?? process.cwd(), session: deps.session, io: deps.io ?? consoleIo, stdinIsTTY: deps.stdinIsTTY ?? process.stdin.isTTY === true };
+  // 停止の案内（brw-core-slim 2.2）: 結論に止まった段階、補足に直し方、次に実行は brw pr の再実行
   const stop = (stage, message, retry) => {
-    d.io.err(`エラー: ${message}`);
-    if (retry) d.io.err(retry);
-    d.io.err(`（止まった段階: ${stage}。原因を直して、もう一度 brw pr を実行すると続きから進みます。）`);
+    d.io.err(renderMessage(`${message}（止まった段階: ${stage}）\n${retry ?? "原因を直して、もう一度 brw pr を実行すると続きから進みます。"}`, `${BRW_RUN} pr`));
     return 1;
   };
   const p = parse(args);
@@ -140,8 +140,7 @@ export async function runPr(args, deps = {}) {
   if (work.status !== "pushed") {
     const t = tidyChanges(d.cwd);
     if (t.kind === "blocked") {
-      d.io.err(`エラー: 秘密情報らしい名前のファイルが未コミットの変更に含まれるため、コミットも公開も行いません: ${t.secretLike.join(", ")}`);
-      d.io.err("コミットしないなら .gitignore に追加するか削除し、コミットすべきものなら名前を変えてから、もう一度 brw pr を実行してください。");
+      d.io.err(renderMessage(`秘密情報らしい名前のファイルが未コミットの変更に含まれるため、コミットも公開も行いません: ${t.secretLike.join(", ")}\nコミットしないなら .gitignore に追加するか削除し、コミットすべきものなら名前を変えてから、もう一度 brw pr を実行してください。`, "git status --short"));
       return 1;
     }
     if (t.kind === "failed") return stop("tidy", t.message);
@@ -185,8 +184,7 @@ export async function runPr(args, deps = {}) {
   const pub = await capture(runPublish, pubArgs, d);
   if (pub.code !== 0) {
     if (/通常の承認が必要/.test(pub.text)) {
-      d.io.err("PR の公開には通常の承認が必要です。承認はエージェントが代行できません。利用者が自分の端末で、作業ツリー（この worktree）の中から次のコマンドを実行してください（エージェントは --confirmed を付けない）:");
-      d.io.err(`  ${rerunLine(o, " --confirmed")}`);
+      d.io.err(renderApproval({ line: "PR の公開には通常の承認が必要です。承認はエージェントが代行できません。", reason: "利用者が自分の端末で、作業ツリー（この worktree）の中から実行します（エージェントは --confirmed を付けない）。", command: rerunLine(o, " --confirmed") }));
       return 1;
     }
     if (/タイトルが必要/.test(pub.text)) return stop("publish", "新規の PR を作るにはタイトルが必要です。", `利用者にタイトルを確認し、--title を付けて、もう一度 brw pr を実行してください。`);
@@ -203,7 +201,7 @@ export async function runPr(args, deps = {}) {
 /** 片付け（宣言で有効なとき）と、片付け後の案内。公開済みの作業を対象にする。 */
 function finishUp({ d, config, main, others, branch, workId, o }) {
   const w = publish.readWork(d.cwd, workId);
-  if (!w.ok) return (d.io.err(`エラー: ${w.error.message}`), 1);
+  if (!w.ok) return (d.io.err(renderMessage(w.error.message)), 1);
   const push = w.work.results?.push;
   const pr = w.work.results?.pr;
   if (!config.afterPublish?.cleanup) {

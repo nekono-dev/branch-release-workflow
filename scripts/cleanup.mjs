@@ -4,7 +4,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { classifyBranch, git, matchesAny } from "./lib.mjs";
 import { bodyPathOf } from "./pr-template.mjs";
-import { bodyRootOf, legacyFinishGuidance, placementZone } from "./placement.mjs";
+import { bodyRootOf, placementOf, placementZone, shQuote } from "./placement.mjs";
 import { removeWorkRecordAt, remoteNameOf, stateFileOf } from "./publish.mjs";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -52,8 +52,9 @@ export function finishBlocker(main, others, config, branch, base) {
   if (own) {
     const zone = placementZone(main.path, own.path);
     if (zone === "legacy") {
-      const g = legacyFinishGuidance(main.path, branch, own.path);
-      return `${g.reason}\n  次のどちらかで進めてください:\n  ${g.next.join("\n  ")}`;
+      // 次に実行は移動の 1 件（ロックされているときは先に git worktree unlock）。移したあとに brw finish をもう一度実行する（brw-core-slim 2.2）
+      const move = `git worktree move ${shQuote(own.path)} ${shQuote(placementOf(main.path, branch))}`;
+      return `作業ブランチ ${branch} の worktree は旧置き場にあり、BRW の配置先ではないため片付けません（ブランチも消しません）。\n${move} で配置先へ移してから、brw finish ${branch} をもう一度実行してください。`;
     }
     if (zone === "unknown") return `作業ブランチ ${branch} の worktree の所属を判定できないため片付けません（配置先やその親のディレクトリがシンボリックリンクなど）。worktree もブランチも消しません。`;
   }

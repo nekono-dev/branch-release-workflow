@@ -269,6 +269,8 @@ export const runPublishCliChecks = async (eq) => {
       const pid = await readyAndPlan(r.dir, id, gh);
       const noTitle = await publishCmd(r.dir, ["--work", id, "--plan", pid], gh);
       eq("enforcement/7.2 新規 PR のタイトルが無ければ、書き込まずに次の操作（タイトルの指定）を出力する", [noTitle.code, noTitle.out.includes("--title") || noTitle.err.includes("--title"), gh.fake.writeCount, workOf(r.dir, id).status, gitOut(r.dir, "ls-remote", "origin", "refs/heads/dev/foo").length > 0], [1, true, 0, "pushed", true]);
+      // 次に実行はプレースホルダ（<タイトル>）を含むため brw check の 1 件、タイトルの指定は理由の行に書く（brw-core-slim 2.2）
+      eq("enforcement/7.2 タイトルが無いときの次に実行は brw check の 1 件で、理由の行に --title を示す", [noTitle.err.split("\n")[1]?.endsWith(" check") === true, noTitle.err.split("\n")[2]?.includes("--title") === true], [true, true]);
       writeFileSync(join(r.dir, ".git", "brw-pr-body.md"), `${BODY_MARK}\n`);
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid, "--title", "変更の要約", "--body-file", ".git/brw-pr-body.md"], gh);
       eq("enforcement/7.2 保護対象の公開は PR の URL と GitHub 上で squash する案内を返す", [x.code, x.out.includes("https://github.com/acme/app/pull/7"), x.out.includes("squash")], [0, true, true]);
@@ -347,7 +349,9 @@ export const runPublishCliChecks = async (eq) => {
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid, "--title", "変更", "--confirmed"], gh);
       const remoteHas = gitOut(r.dir, "ls-remote", "origin", "refs/heads/dev/foo").length > 0;
       eq("enforcement/7.2 非対話の --confirmed は承認にならず、push も PR も行わず、遠隔に ref を作らない", [x.code, remoteHas, gh.fake.writeCount, workOf(r.dir, id).status, workOf(r.dir, id).results?.push ?? null], [1, false, 0, "ready", null]);
-      eq("enforcement/7.2 非対話の --confirmed は、利用者が自分の端末で実行する全文を案内する", [x.err.includes("自分の端末"), x.err.includes(`brw publish --work ${id} --plan ${pid}`), x.err.includes("--confirmed")], [true, true, true]);
+      eq("enforcement/7.2 非対話の --confirmed は、利用者が自分の端末で実行する全文を案内する", [x.err.includes("自分の端末"), x.err.includes(`publish --work ${id} --plan ${pid}`), x.err.includes("--confirmed")], [true, true, true]);
+      // 承認の手順は実行できる形（BRW の実行形の publish）を次に実行の 1 行にする（brw-core-slim 2.2・決定 4）
+      eq("enforcement/7.2 非対話の --confirmed の次に実行は、実行できる publish の全文になる", /\n次に実行: node \S*brw\.mjs'? publish --work /.test(x.err), true);
     });
     await withRepo({ recorded: "dev/parent", config: { ...CONFIG, autoApprove: { push: false } } }, async (r) => {
       const id = startId(r.dir);

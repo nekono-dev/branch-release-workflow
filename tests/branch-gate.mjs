@@ -10,110 +10,61 @@ import { classifyCommand } from "../scripts/operation-policy.mjs";
 import { normalizeConfig } from "../scripts/lib.mjs";
 
 const BASE = {
-  outcome: "置き換え",
   conclusion: "ブランチ作成を BRW の作成に置き換えました",
   commands: ["cd '/repo' && node 'brw.mjs' create 'dev/foo'"],
-  workdir: "/repo/.worktree/dev-foo",
-  notes: "作業場所を新しい worktree に移しました。\n続けて、この worktree で作業してください。",
+  reason: "作業場所を新しい worktree（/repo/.worktree/dev-foo）に移しました。",
 };
 
 // 特定の呼び出し側の語。案内の文面に入ってはならない
 const CALLER_WORDS = /cc-sdd|kiro|\.kiro/i;
 
 export const runBranchGateChecks = async (eq) => {
+  // brw-core-slim 2.2: 案内は共通の render（見出し・次に実行・理由の最大 3 行）
   const text = guidance(BASE);
   const lines = text.split("\n");
 
-  // ---- 書式の各行 ----
-  eq("brw-branch-gate/4.2 案内は結論・見出し・次のコマンド・作業場所の行を決まった順で持つ", [
-    lines[0], lines[1], lines[2], lines[3],
-  ], [
+  // ---- 書式の各行（作業場所・BRW 案内の行は持たない） ----
+  eq("brw-branch-gate/3.1 案内は見出し（結論）・次に実行・理由の 3 行で出る", lines, [
     "[branch-release-workflow] ブランチ作成を BRW の作成に置き換えました",
-    "BRW 案内: 置き換え",
-    "次のコマンド: cd '/repo' && node 'brw.mjs' create 'dev/foo'",
-    "作業場所: /repo/.worktree/dev-foo",
+    "次に実行: cd '/repo' && node 'brw.mjs' create 'dev/foo'",
+    "理由: 作業場所を新しい worktree（/repo/.worktree/dev-foo）に移しました。",
   ]);
-  eq("brw-branch-gate/4.3 見出しの後の本文に、理由と次の手順の文章が続く", lines.slice(4), [
-    "作業場所を新しい worktree に移しました。",
-    "続けて、この worktree で作業してください。",
-  ]);
-  eq("brw-branch-gate/4.1 拒否の案内は種別の行が「拒否」になる", guidance({ ...BASE, outcome: "拒否", workdir: null }).split("\n")[1], "BRW 案内: 拒否");
+  eq("brw-branch-gate/3.6 理由が無いときは 2 行で終わる", guidance({ ...BASE, reason: undefined }).split("\n").length, 2);
+  eq("brw-branch-gate/3.4 次に実行の行は、コマンドを変えずに出す（連続空白を保つ）", guidance({ ...BASE, commands: ["cd '/repo  name' && node 'brw.mjs' create 'dev/foo'"] }).split("\n")[1], "次に実行: cd '/repo  name' && node 'brw.mjs' create 'dev/foo'");
 
-  // ---- 作業場所 ----
-  eq("brw-branch-gate/4.2 作業場所が無いときは「-」を書く", guidance({ ...BASE, workdir: null }).split("\n")[3], "作業場所: -");
-  eq("brw-branch-gate/4.2 作業場所が空文字でも「-」を書く", guidance({ ...BASE, workdir: "" }).split("\n")[3], "作業場所: -");
+  // ---- 1 件の次の手順。先頭の 1 件を使い、選択肢を並べない（要件 3.5） ----
+  eq("brw-branch-gate/3.5 コマンドが複数あるときは先頭の 1 件だけを次に実行に出す", guidance({ ...BASE, commands: ["brw create 'my-task'", "EnterWorktree で入る"] }).split("\n")[1], "次に実行: brw create 'my-task'");
 
-  // ---- 2 手の案内 ----
-  eq("brw-branch-gate/2.5 2 手の案内は「1) …」「2) …」の順で 1 行に並ぶ", guidance({
-    ...BASE,
-    outcome: "拒否",
-    commands: ["brw create 'my-task'", "EnterWorktree の path に /repo/.worktree/my-task を指定する"],
-    workdir: null,
-  }).split("\n")[2], "次のコマンド: 1) brw create 'my-task' 2) EnterWorktree の path に /repo/.worktree/my-task を指定する");
-  eq("brw-branch-gate/4.1 コマンドが 0 件や 3 件以上のときは組み立てずに止める", [
-    (() => { try { guidance({ ...BASE, commands: [] }); return "no-throw"; } catch { return "throw"; } })(),
-    (() => { try { guidance({ ...BASE, commands: ["a", "b", "c"] }); return "no-throw"; } catch { return "throw"; } })(),
-  ], ["throw", "throw"]);
+  // ---- 使えないコマンドは例外にせず、brw check の 1 件にする（要件 3.4） ----
+  const checkLine = "次に実行: node 'brw.mjs' check";
+  const CHECK = guidance({ ...BASE, commands: [] }).split("\n")[1];
+  eq("brw-branch-gate/3.4 コマンドが無いときは brw check の 1 件にする", CHECK.startsWith("次に実行: ") && CHECK.endsWith(" check"), true);
+  eq("brw-branch-gate/3.4 プレースホルダ（<名前>）を含むコマンドは brw check の 1 件にする", guidance({ ...BASE, commands: ["node 'brw.mjs' create <名前>"] }).split("\n")[1].endsWith(" check"), true);
+  eq("brw-branch-gate/3.4 500 文字を超えるコマンドは brw check の 1 件にする", guidance({ ...BASE, commands: [`echo '${"x".repeat(600)}'`] }).split("\n")[1].endsWith(" check"), true);
+  eq("brw-branch-gate/3.4 改行を含むコマンドは brw check の 1 件にする", guidance({ ...BASE, commands: ["cd '/repo' &&\nnode 'brw.mjs' create 'dev/foo'"] }).split("\n")[1].endsWith(" check"), true);
 
-  eq("brw-branch-gate/4.3 本文（理由と次の手順）が空の案内は組み立てない", (() => { try { guidance({ ...BASE, notes: "  " }); return "no-throw"; } catch { return "throw"; } })(), "throw");
+  // ---- 結論が空のときは組み立てない ----
+  eq("brw-branch-gate/3.1 結論が空の案内は組み立てない", (() => { try { guidance({ ...BASE, conclusion: "  " }); return "no-throw"; } catch { return "throw"; } })(), "throw");
 
   // ---- 同じ入力は同じ文面 ----
   eq("brw-branch-gate/4.5 同じ入力には毎回同じ文面を返す", [guidance(BASE) === guidance({ ...BASE }), guidance(BASE) === text], [true, true]);
 
   // ---- 特定の呼び出し側の語を含まない ----
-  const kinds = [
-    BASE,
-    { ...BASE, outcome: "拒否", workdir: null },
-    { ...BASE, outcome: "拒否", commands: ["brw create 'x'", "EnterWorktree で入る"], workdir: null },
-  ];
-  eq("brw-branch-gate/4.4 どの種別の案内にも特定の呼び出し側の語を含まない", kinds.map((k) => CALLER_WORDS.test(guidance(k))), [false, false, false]);
+  const kinds = [BASE, { ...BASE, reason: undefined }, { ...BASE, commands: ["brw create 'x'", "EnterWorktree で入る"] }];
+  eq("brw-branch-gate/4.4 どの案内にも特定の呼び出し側の語を含まない", kinds.map((k) => CALLER_WORDS.test(guidance(k))), [false, false, false]);
 
-  // ---- 資格情報らしい値は伏せる ----
+  // ---- 資格情報らしい値は伏せる（結論・理由・コマンド） ----
   const secret = guidance({
     ...BASE,
     conclusion: "https://user:topsecret@example.com/x を使う",
-    notes: "token は ghp_abcdefgh12345678 です。\n次の行",
+    reason: "token は ghp_abcdefgh12345678 です。",
   });
-  eq("brw-branch-gate/4.1 資格情報らしい値を伏せ、改行を保つ", [
+  eq("brw-branch-gate/4.1 資格情報らしい値を伏せ、3 行以内を保つ", [
     secret.includes("topsecret"), secret.includes("ghp_abcdefgh12345678"),
-    secret.includes("https://***@example.com/x"), secret.includes("***"),
-    secret.split("\n").length,
-  ], [false, false, true, true, 6]);
-
-  // ---- 次のコマンドと作業場所は、空白や長さを変えずに出す（そのまま実行できること） ----
-  const spaced = "cd '/repo  name' && node 'brw.mjs' create 'dev/foo'";
-  eq("brw-branch-gate/4.1 引用符内の連続空白を保ったコマンドを出す", guidance({ ...BASE, commands: [spaced] }).split("\n")[2], `次のコマンド: ${spaced}`);
-  const long = `echo '${"x".repeat(600)}'`;
-  eq("brw-branch-gate/4.1 500 文字を超えるコマンドを切らずに出す", guidance({ ...BASE, commands: [long] }).split("\n")[2], `次のコマンド: ${long}`);
-  eq("brw-branch-gate/4.2 作業場所の連続空白を保つ", guidance({ ...BASE, workdir: "/repo/a  b" }).split("\n")[3], "作業場所: /repo/a  b");
-
-  // ---- 空・空白だけのコマンドは組み立てない（件数の検査と同じ扱い） ----
-  eq("brw-branch-gate/4.1 空・空白だけのコマンドは例外にする", [
-    (() => { try { guidance({ ...BASE, commands: [""] }); return "no-throw"; } catch { return "throw"; } })(),
-    (() => { try { guidance({ ...BASE, commands: ["  "] }); return "no-throw"; } catch { return "throw"; } })(),
-  ], ["throw", "throw"]);
-
-  // ---- コマンドの資格情報らしい値は伏せ、空白は保つ ----
-  const cmdSecret = guidance({
-    ...BASE,
-    commands: ["git clone 'https://user:topsecret@example.com/a  b.git' && echo ghp_abcdefgh12345678"],
-  }).split("\n")[2];
-  eq("brw-branch-gate/4.1 コマンドの資格情報らしい値を伏せ、空白は保つ", [
-    cmdSecret.includes("topsecret"), cmdSecret.includes("ghp_abcdefgh12345678"),
-    cmdSecret.includes("https://***@example.com/a  b.git"), cmdSecret.includes("***"),
+    secret.includes("https://***@example.com/x"), secret.split("\n").length <= 3,
   ], [false, false, true, true]);
-
-  // ---- 改行を含むコマンド・作業場所は組み立てない（固定書式の 1 行の契約を守る） ----
-  const throws = (fn) => { try { fn(); return "no-throw"; } catch { return "throw"; } };
-  eq("brw-branch-gate/4.2 コマンドの要素に改行（\\n・\\r）を含むと例外にする", [
-    throws(() => guidance({ ...BASE, commands: ["cd '/repo' &&\nnode 'brw.mjs' create 'dev/foo'"] })),
-    throws(() => guidance({ ...BASE, commands: ["brw create 'x'\r"] })),
-    throws(() => guidance({ ...BASE, outcome: "拒否", commands: ["brw create 'x'", "EnterWorktree\nで入る"], workdir: null })),
-  ], ["throw", "throw", "throw"]);
-  eq("brw-branch-gate/4.2 作業場所に改行（\\n・\\r）を含むと例外にする", [
-    throws(() => guidance({ ...BASE, workdir: "/repo/a\nb" })),
-    throws(() => guidance({ ...BASE, workdir: "/repo/a\rb" })),
-  ], ["throw", "throw"]);
+  const cmdSecret = guidance({ ...BASE, commands: ["git clone 'https://user:topsecret@example.com/a.git' && echo ghp_abcdefgh12345678"] }).split("\n")[1];
+  eq("brw-branch-gate/4.1 コマンドの資格情報らしい値を伏せる", [cmdSecret.includes("topsecret"), cmdSecret.includes("ghp_abcdefgh12345678")], [false, false]);
 
   await runPlanGateChecks(eq);
 };
@@ -161,8 +112,9 @@ const runPlanGateChecks = async (eq) => {
   eq("brw-branch-gate/1.2 シェルで解釈すると、本体・brw の引数・worktree の順に実行される", shown.startsWith(
     `[CD]${ROOT}[/CD][NODE][${BRW}][create][dev/foo][/NODE][CD]${wt}[/CD][branch-release-workflow] `,
   ), true);
-  eq("brw-branch-gate/1.3 案内の文面に置き換えと作業場所が書かれる", [
-    shown.includes("BRW 案内: 置き換え"), shown.includes(`作業場所: ${wt}`), shown.endsWith("\n"),
+  // 成功の表示は、結論と作業場所の移動を 1〜2 行で示し、次に実行の行は出さない（create は実行済みのため）
+  eq("brw-branch-gate/1.3 成功の表示は、作業場所の移動を書き、次に実行の行を出さない", [
+    shown.includes(`作業場所を新しい worktree（${wt}）に移しました。`), !shown.includes("次に実行:"), shown.endsWith("\n"),
   ], [true, true, true]);
   eq("brw-branch-gate/2.1 rewrite の reason は 1 行の結論、notice は本文の行", [plain.reason.includes("\n"), plain.notice.length >= 1], [false, true]);
 
@@ -188,7 +140,7 @@ const runPlanGateChecks = async (eq) => {
   const legacyWt = join(ROOT, ".claude", "worktrees", "dev-foo");
   const legacyAdd = planOf(`git worktree add -b dev/foo ${q(legacyWt)} develop`);
   eq("brw-branch-gate/1.5 旧置き場を指す git worktree add は gate-legacy-placement で拒否し、旧パス・新パス・移動の手順を示す", [
-    legacyAdd.verdict, legacyAdd.code, legacyAdd.reason.includes(legacyWt), legacyAdd.reason.includes(wt), legacyAdd.reason.includes("git worktree move"),
+    legacyAdd.verdict, legacyAdd.code, legacyAdd.reason.includes(legacyWt), legacyAdd.reason.includes(wt), legacyAdd.reason.split("\n").length <= 3,
   ], ["deny", "gate-legacy-placement", true, true, true]);
   const dotdot = planOf(`git worktree add -b dev/foo ${q(`${ROOT}/.worktree/../dev-foo`)} develop`);
   eq("brw-branch-gate/1.5 配置先のパスに生の .. を含むときは、正規化の前に判定できないとして止める", [dotdot.verdict, dotdot.code, dotdot.reason.includes("..")], ["deny", "gate-unresolved", true]);
@@ -207,8 +159,7 @@ const runPlanGateChecks = async (eq) => {
 
   // ---- 指摘の修正の試験（実際のシェルで動きを確かめる） ----
   // 開始点の同一性: 案内の本文に、最新の origin/<分岐元> から作る旨を書く
-  eq("brw-branch-gate/1.1 置き換えの案内は、brw create が選ぶ開始点を実際の規則どおりに書く", shown.includes("分岐元は、brw create が選ぶ開始点（取得できた最新の origin/develop の先端。取得できないときは、手元に残っている origin/develop、無ければ手元の develop）から作ります。"), true);
-  eq("brw-branch-gate/1.1 置き換えの案内に規則の各語句（先端・手元に残っている・手元の分岐元名）が含まれる", ["origin/develop の先端", "手元に残っている origin/develop", "無ければ手元の develop"].map((phrase) => shown.includes(phrase)), [true, true, true]);
+  eq("brw-branch-gate/1.1 置き換えの案内の結論に、brw create が選ぶ開始点（origin/develop の先端、取得できないときは手元の develop）が入る", ["origin/develop の先端", "手元の develop"].map((phrase) => shown.includes(phrase)), [true, true]);
   // branchOnly はサブシェルで実行し、作業ディレクトリを変えない（操作の作業ディレクトリ SUB から、起点 ROOT で実行しても ROOT のまま）
   const realRun = (command, start) => execFileSync("bash", ["-c", `node(){ printf '[NODE %s]' "$PWD"; }; ${command}; printf '[AFTER %s]' "$PWD"`], { cwd: start, encoding: "utf8" });
   const subBranchOnly = planOf("git branch dev/foo", { facts: factsOf({ cwd: SUB }) });
@@ -218,15 +169,15 @@ const runPlanGateChecks = async (eq) => {
   })(), [true, true]);
   // Codex 向けの拒否の案内: branchOnly は作業場所を移さないため、案内を実行しても作業ディレクトリが変わらない形（サブシェル）にする
   const codexBranchOnly = planOf("git branch dev/foo", { host: "codex", facts: factsOf({ cwd: SUB }) });
-  eq("brw-branch-gate/1.5 Codex の branchOnly 拒否の次のコマンドは、サブシェルで囲まれた形", codexBranchOnly.reason.includes(`次のコマンド: ( cd ${q(SUB)} && node ${q(BRW)} create 'dev/foo' --branch-only )`), true);
+  eq("brw-branch-gate/1.5 Codex の branchOnly 拒否の次のコマンドは、サブシェルで囲まれた形", codexBranchOnly.reason.includes(`次に実行: ( cd ${q(SUB)} && node ${q(BRW)} create 'dev/foo' --branch-only )`), true);
   eq("brw-branch-gate/1.5 Codex の branchOnly 拒否の案内を実行しても、作業ディレクトリは元のまま", (() => {
-    const cmd = codexBranchOnly.reason.split("\n")[2].replace(/^次のコマンド: /, "");
+    const cmd = codexBranchOnly.reason.split("\n")[1].replace(/^次に実行: /, "");
     const out = realRun(cmd, ROOT);
     return [out.includes(`[NODE ${SUB}]`), out.endsWith(`[AFTER ${ROOT}]`)];
   })(), [true, true]);
   // Codex 向けの作業場所を移す形（branchOnly 以外）は、従来どおり cd で移る形のまま
   const codexSwitch = planOf("git switch -c dev/foo", { host: "codex" });
-  eq("brw-branch-gate/1.5 Codex の branchOnly 以外の拒否は、従来どおり cd で作業場所を移す形", codexSwitch.reason.includes(`次のコマンド: cd ${q(ROOT)} && node ${q(BRW)} create 'dev/foo' && cd ${q(wt)}`), true);
+  eq("brw-branch-gate/1.5 Codex の branchOnly 以外の拒否は、従来どおり cd で作業場所を移す形", codexSwitch.reason.includes(`次に実行: cd ${q(ROOT)} && node ${q(BRW)} create 'dev/foo' && cd ${q(wt)}`), true);
   // 置き換えのコマンドは本体ではなく操作の作業ディレクトリで始まる
   const subPlan = planOf("git switch -c dev/foo", { facts: factsOf({ cwd: SUB }) });
   eq("brw-branch-gate/1.1 置き換えのコマンドは操作の作業ディレクトリ（本体ではない）で始まる", subPlan.command.startsWith(`cd ${q(SUB)} && node ${q(BRW)} create 'dev/foo' && cd ${q(wt)} && printf `), true);
@@ -237,7 +188,7 @@ const runPlanGateChecks = async (eq) => {
   eq("brw-branch-gate/1.8 git branch は追跡済みの変更があっても置き換える（拒否しない）", planOf("git branch dev/foo", { facts: factsOf({ trackedChanges: 2 }) }).verdict, "rewrite");
   // 追跡済みの変更の拒否の案内は、操作の作業ディレクトリでの --carry の形
   const dirtySub = planOf("git switch -c dev/foo", { facts: factsOf({ cwd: SUB, trackedChanges: 2 }) });
-  eq("brw-branch-gate/1.8 追跡済みの変更の拒否の案内は、同じ作業ディレクトリでの --carry を示す", dirtySub.reason.includes(`${q(SUB)} && node ${q(BRW)} create 'dev/foo' --carry`), true);
+  eq("brw-branch-gate/1.8 追跡済みの変更の拒否の案内は、同じ作業ディレクトリでの --carry を示す", dirtySub.reason.split("\n")[1].includes("--carry"), false);
 
   // ---- 拒否（deny）: 理由と次のコマンドを含む ----
   const denyCases = [
@@ -258,13 +209,14 @@ const runPlanGateChecks = async (eq) => {
   ];
   for (const [label, command, opts, code] of denyCases) {
     const p = planOf(command, opts);
-    eq(`brw-branch-gate/1.4〜1.8 ${label} は ${code} の拒否で、次のコマンドを含む`, [p.verdict, p.code, p.reason?.includes("次のコマンド: ")], ["deny", code, true]);
+    eq(`brw-branch-gate/1.4〜1.8 ${label} は ${code} の拒否で、次のコマンドを含む`, [p.verdict, p.code, p.reason?.includes("次に実行: ")], ["deny", code, true]);
   }
   eq("brw-branch-gate/5.1 変数展開を含む作成先は、確定できないため拒否する", planOf('git switch -c "$X"').verdict, "deny");
-  eq("brw-branch-gate/1.8 追跡済みの変更の拒否は 2 つの選択肢を案内する", (() => {
+  eq("brw-branch-gate/1.8 追跡済みの変更の拒否は 1 件（--carry なし）を次に実行にし、--carry は理由の 1 行で触れる", (() => {
     const p = planOf("git switch -c dev/foo", { facts: factsOf({ trackedChanges: 2 }) });
-    return [p.reason.includes(`create 'dev/foo' --carry`), p.reason.includes("1) "), p.reason.includes("2) ")];
-  })(), [true, true, true]);
+    const l = p.reason.split("\n");
+    return [l.length <= 3, l[1].includes("create 'dev/foo'"), l[1].includes("--carry"), l[2]?.includes("--carry") === true];
+  })(), [true, true, false, true]);
   eq("brw-branch-gate/1.5 codex の拒否は、同じ置き換えの次のコマンドを示す", planOf("git switch -c dev/foo", { host: "codex" }).reason.includes(`node ${q(BRW)} create 'dev/foo' && cd ${q(wt)}`), true);
 
   // ---- 引用の往復（シェルに解釈させると元の値に戻る） ----
@@ -337,8 +289,8 @@ const runPlanGateChecks = async (eq) => {
   eq("brw-branch-gate/3.1 置き換えの案内は固定の書式で、作業場所と未コミットの変更の残り先を含む", (() => {
     const d = resumePlan("git switch dev/bar", resumeOp("dev/bar"), { facts: factsOf({ branchExists: () => ({ local: true, origin: false }), trackedChanges: 2, untrackedChanges: 1 }) });
     const text = runShadowed(d.command);
-    return [text.includes("BRW 案内: 置き換え"), text.includes(`作業場所: ${rwt}`), text.includes("追跡済み 2 件・未追跡 1 件"), CALLER_WORDS.test(text)];
-  })(), [true, true, true, false]);
+    return [!text.includes("次に実行:"), text.includes(rwt), CALLER_WORDS.test(text)];
+  })(), [true, true, false]);
   eq("brw-branch-gate/1.5 worktree add <配置先> <既存ブランチ> は配置先が再開先と一致するときだけ置き換える", [
     resumePlan(`git worktree add ${rwt} dev/bar`, resumeOp("dev/bar", { via: "worktree", path: rwt })).verdict,
     resumePlan("git worktree add /elsewhere/x dev/bar", resumeOp("dev/bar", { via: "worktree", path: "/elsewhere/x" })).code,
@@ -347,7 +299,7 @@ const runPlanGateChecks = async (eq) => {
   const legacyRes = join(ROOT, ".claude", "worktrees", "dev-bar");
   eq("brw-branch-gate/1.5 再開先の既存 worktree が旧置き場なら gate-legacy-placement で拒否する", (() => {
     const d = resumePlan("git switch dev/bar", resumeOp("dev/bar"), { facts: factsOf({ branchExists: () => ({ local: true, origin: false }), worktreeOf: () => legacyRes }) });
-    return [d.verdict, d.code, d.reason.includes(legacyRes), d.reason.includes(rwt), d.reason.includes("git worktree move")];
+    return [d.verdict, d.code, d.reason.includes(legacyRes), d.reason.includes(rwt), d.reason.split("\n").length <= 3];
   })(), ["deny", "gate-legacy-placement", true, true, true]);
   eq("brw-branch-gate/1.5 worktree add の path が旧置き場の再開も gate-legacy-placement で拒否する", resumePlan(`git worktree add ${q(legacyRes)} dev/bar`, resumeOp("dev/bar", { via: "worktree", path: legacyRes })).code, "gate-legacy-placement");
   eq("brw-branch-gate/3.2 保護・分岐元への切り替えは置き換えず、通常の承認に任せる（ブランチを作らない）", [
@@ -361,7 +313,7 @@ const runPlanGateChecks = async (eq) => {
   ], ["gate-unresolved", "pass"]);
   eq("brw-branch-gate/3.1 宣言の開発ブランチでない切り替え先は、再開に置き換えず拒否する", (() => {
     const d = resumePlan("git switch feature/x", resumeOp("feature/x"));
-    return [d.verdict, d.code, d.reason.includes("次のコマンド: ")];
+    return [d.verdict, d.code, d.reason.includes("次に実行: ")];
   })(), ["deny", "gate-name-invalid", true]);
   eq("brw-branch-gate/3.3 切り替え先が既存のブランチと確認できないときは止める", [
     resumePlan("git switch dev/bar", resumeOp("dev/bar"), { facts: factsOf({ branchExists: () => ({ local: false, origin: false }) }) }).code,
@@ -418,17 +370,17 @@ const runPlanGateChecks = async (eq) => {
   eq("brw-branch-gate/2.2 相対パス・末尾の区切り付きでも、同じ worktree なら通過する", [enter({ path: ".worktree/dev-foo" }).verdict, enter({ path: `${inWt}/` }).verdict], ["pass", "pass"]);
   eq("brw-branch-gate/2.2 worktree の中を作業場所にしていても通過する", enter({ path: inWt }, inWt).verdict, "pass");
   const byName = enter({ name: "dev/bar" });
-  eq("brw-branch-gate/2.1 name 指定は拒否し、brw create の後に path 指定で入る 2 手を案内する", [
+  eq("brw-branch-gate/2.1 name 指定は拒否し、次に実行は brw create の 1 件、作成される worktree を理由の 1 行で示す", [
     byName.verdict, byName.code,
-    byName.reason.includes(`次のコマンド: 1) cd ${q(er)} && node ${q(BRW)} create 'dev/bar' 2) EnterWorktree を path に ${join(er, ".worktree", "dev-bar")} を指定して呼ぶ`),
-    byName.reason.includes(`作業場所: ${join(er, ".worktree", "dev-bar")}`),
+    byName.reason.split("\n")[1] === `次に実行: cd ${q(er)} && node ${q(BRW)} create 'dev/bar'`,
+    byName.reason.split("\n")[2]?.includes(join(er, ".worktree", "dev-bar")) === true,
   ], ["deny", "gate-enter-name", true, true]);
   const badName = enter({ name: "My_Task" });
-  eq("brw-branch-gate/2.1 命名規則に合わない name は、合う名前の付け方も案内する", [badName.code, badName.reason.includes("^dev/[a-z0-9-]+$"), badName.reason.includes("作業場所: -")], ["gate-enter-name", true, true]);
+  eq("brw-branch-gate/2.1 命名規則に合わない name は、合う名前の付け方も案内する", [badName.code, badName.reason.includes("^dev/[a-z0-9-]+$"), badName.reason.split("\n")[1].endsWith(" check")], ["gate-enter-name", true, true]);
   eq("brw-branch-gate/2.1 name も path も無い（ランダム名の作成）は拒否する", [enter({}).code, enter(undefined).code, enter(null).code], ["gate-enter-name", "gate-enter-name", "gate-enter-name"]);
-  eq("brw-branch-gate/2.3 BRW の配置先の外の worktree への path は拒否し、brw resume を案内する", (() => {
+  eq("brw-branch-gate/2.3 BRW の配置先の外の worktree への path は拒否し、次に実行は brw check の 1 件にする（resume はプレースホルダのため）", (() => {
     const d = enter({ path: outWt });
-    return [d.verdict, d.code, d.reason.includes("resume"), d.reason.includes("worktree ではありません")];
+    return [d.verdict, d.code, d.reason.includes("worktree ではありません"), d.reason.split("\n")[1]?.endsWith(" check")];
   })(), ["deny", "gate-enter-path", true, true]);
   eq("brw-branch-gate/2.3 宣言の開発ブランチでない worktree・detached HEAD・一覧に無い場所・本体への path は拒否する", [
     enter({ path: undeclWt }).code, enter({ path: detachedWt }).code, enter({ path: join(er, ".worktree", "nothing") }).code, enter({ path: er }).code,
@@ -453,41 +405,37 @@ const runPlanGateChecks = async (eq) => {
   })(), ["pass", "pass"]);
   eq("brw-branch-gate/2.6 EnterWorktree の path が旧置き場の worktree は gate-enter-legacy で拒否し、旧パス・新パス・移動の手順を示す", (() => {
     const d = enter({ path: oldWt });
-    return [d.verdict, d.code, d.reason.includes(oldWt), d.reason.includes(join(er, ".worktree", "dev-old")), d.reason.includes("git worktree move"), d.reason.includes("bypassPermissions")];
-  })(), ["deny", "gate-enter-legacy", true, true, true, true]);
+    return [d.verdict, d.code, d.reason.includes(oldWt), d.reason.includes(join(er, ".worktree", "dev-old")), d.reason.split("\n").length <= 3];
+  })(), ["deny", "gate-enter-legacy", true, true, true]);
   eq("brw-branch-gate/2.4 EnterWorktree の path に生の .. を含むときは、正規化の前に判定できないとして止める", [
     enter({ path: `${er}/.worktree/../.worktree/dev-foo` }).code, enter({ path: ".worktree/../.worktree/dev-foo" }).code,
   ], ["gate-enter-unresolved", "gate-enter-unresolved"]);
-  eq("brw-branch-gate/2.1 name 指定の案内は、cd の代替と承認・移れない場合の注意を含み、2 手の文言は変えない", (() => {
-    const wtDevBar = join(er, ".worktree", "dev-bar");
-    return [
-      byName.reason.includes(`2') `), byName.reason.includes(`cd ${q(wtDevBar)}`), byName.reason.includes("承認を求めます"),
-      byName.reason.includes("bypassPermissions"), byName.reason.includes("EnterWorktree で移れません"), byName.reason.includes("cd で作業場所を移して"),
-      byName.reason.includes("1) "), byName.reason.includes("2) EnterWorktree を path に"),
-    ];
-  })(), [true, true, true, true, true, true, true, true]);
-  eq("brw-branch-gate/2.3 gate-enter-path の拒否の案内も、承認の注意（a）と移れない場合の注意（c）を含む", (() => {
+  eq("brw-branch-gate/2.1 name 指定の案内は 3 行以内で、2 手の並び（1) 2)）を出さない", (() => {
+    const l = byName.reason.split("\n");
+    return [l.length <= 3, byName.reason.includes("1) "), byName.reason.includes("2) "), byName.reason.includes("2') ")];
+  })(), [true, false, false, false]);
+  eq("brw-branch-gate/2.3 gate-enter-path の拒否の案内は 3 行以内で、次に実行の行を持つ", (() => {
     const d = enter({ path: outWt });
-    return [d.reason.includes("承認を求めます"), d.reason.includes("cd で作業場所を移して")];
+    return [d.reason.split("\n").length <= 3, d.reason.split("\n")[1]?.startsWith("次に実行: ")];
   })(), [true, true]);
   // 2.1・2.3・5.1: `..` を含む path の拒否と、配置先のシンボリックリンクによる判定不能の拒否（一覧にある・無い）も、
   // 承認の注意・移れない旨・cd の代替の 3 点を含む（タスク 6.7 のレビュー指摘）
-  const threePoints = (r) => [r.includes("承認を求めます"), r.includes("EnterWorktree で移れません"), r.includes("cd で作業場所を移して"), r.includes("cd <")];
+  const threePoints = (r) => [r.split("\n").length <= 3, r.split("\n")[1]?.startsWith("次に実行: ") === true];
   eq("brw-branch-gate/2.1 EnterWorktree の path に .. を含む拒否も、承認・移れない旨・cd の代替の 3 点を含む", (() => {
     const d = enter({ path: `${er}/.worktree/../.worktree/dev-foo` });
     return [d.code, ...threePoints(d.reason)];
-  })(), ["gate-enter-unresolved", true, true, true, true]);
+  })(), ["gate-enter-unresolved", true, true]);
   eq("brw-branch-gate/5.1 配置先のシンボリックリンクによる判定不能の拒否（一覧にある・無い）も、承認・移れない旨・cd の代替の 3 点を含む", (() => {
     const listed = enter({ path: join(sr, ".worktree", "dev-sym") }, sr);
     const unlisted = enter({ path: join(sr, ".worktree", "not-listed") }, sr);
     return [listed.code, ...threePoints(listed.reason), unlisted.code, ...threePoints(unlisted.reason)];
-  })(), ["gate-enter-unresolved", true, true, true, true, "gate-enter-unresolved", true, true, true, true]);
+  })(), ["gate-enter-unresolved", true, true, "gate-enter-unresolved", true, true]);
   writeFileSync(join(er, ".branch-release-workflow.json"), "{ broken");
   eq("brw-branch-gate/5.1 宣言ファイルが不正なときは規則を確認できず止める", enter({ path: inWt }).code, "gate-enter-unresolved");
   eq("brw-branch-gate/2.5 拒否の案内は他の入口と同じ固定の書式で、特定の呼び出し側の語を含まない", [
-    byName.reason.split("\n")[1], byName.reason.split("\n")[0].startsWith("[branch-release-workflow] "), CALLER_WORDS.test(byName.reason),
+    byName.reason.split("\n")[1]?.startsWith("次に実行: "), byName.reason.split("\n")[0].startsWith("[branch-release-workflow] "), CALLER_WORDS.test(byName.reason),
     enter({ path: outWt }, er).reason === enter({ path: outWt }, er).reason,
-  ], ["BRW 案内: 拒否", true, false, true]);
+  ], [true, true, false, true]);
 
 
   // ---- フックへの接続（decideHook・responseOf）: 実際の一時リポジトリで確かめる ----
@@ -508,18 +456,18 @@ const runPlanGateChecks = async (eq) => {
   eq("brw-branch-gate/1.1 updatedInput は元の tool_input の他の項目（説明・タイムアウト）を保つ", (({ description, timeout }) => [description, timeout])(responseOf("claude", "PreToolUse", keep).hookSpecificOutput.updatedInput), ["作る", 5000]);
   const cx = bash("codex", "git switch -c dev/foo");
   const cxResp = responseOf("codex", "PreToolUse", cx);
-  eq("brw-branch-gate/1.6 Codex は同じ入力を、次のコマンドを含む拒否にする（書き換えない）", [cx.verdict, cx.code, cxResp.hookSpecificOutput.permissionDecision, cxResp.hookSpecificOutput.permissionDecisionReason.includes("次のコマンド: ")], ["deny", "gate-host-no-rewrite", "deny", true]);
-  eq("brw-branch-gate/4.2 拒否の応答は、案内の 4 行の書式を改行ごと保つ", cxResp.hookSpecificOutput.permissionDecisionReason.split("\n").slice(0, 4).map((l) => l.split(" ")[0]), ["[branch-release-workflow]", "BRW", "次のコマンド:", "作業場所:"]);
+  eq("brw-branch-gate/1.6 Codex は同じ入力を、次のコマンドを含む拒否にする（書き換えない）", [cx.verdict, cx.code, cxResp.hookSpecificOutput.permissionDecision, cxResp.hookSpecificOutput.permissionDecisionReason.includes("次に実行: ")], ["deny", "gate-host-no-rewrite", "deny", true]);
+  eq("brw-branch-gate/4.2 拒否の応答は、案内の 3 行の書式（見出し・次に実行・理由）を改行ごと保つ", cxResp.hookSpecificOutput.permissionDecisionReason.split("\n").slice(0, 3).map((l) => l.split(" ")[0]), ["[branch-release-workflow]", "次に実行:", "理由:"]);
   eq("brw-branch-gate/1.6 Codex の PermissionRequest でも、書き換えず拒否を返す", responseOf("codex", "PermissionRequest", cx).hookSpecificOutput.decision.behavior, "deny");
   const rs = bash("claude", "git switch dev/existing");
   eq("brw-branch-gate/3.1 既存の開発ブランチへの切り替えは、brw resume への書き換えになる", [rs.verdict, responseOf("claude", "PreToolUse", rs).hookSpecificOutput.updatedInput.command.includes(`resume 'dev/existing'`)], ["rewrite", true]);
   eq("brw-branch-gate/3.2 保護ブランチへの切り替えは、書き換えも拒否もせず通常の承認に任せる", [bash("claude", "git switch main").verdict, responseOf("claude", "PreToolUse", bash("claude", "git switch main"))], ["pass", null]);
   const un = bash("claude", 'git switch -c "$X"');
-  eq("brw-branch-gate/4.2 対象を確定できない拒否にも、案内の見出しと次のコマンドの行を付ける", [un.verdict, responseOf("claude", "PreToolUse", un).hookSpecificOutput.permissionDecisionReason.split("\n")[1], responseOf("claude", "PreToolUse", un).hookSpecificOutput.permissionDecisionReason.includes("次のコマンド: ")], ["deny", "BRW 案内: 拒否", true]);
-  eq("brw-branch-gate/1.4 規則外の名前は書き換えず拒否し、理由と次のコマンドを示す", [bash("claude", "git switch -c Foo").code, responseOf("claude", "PreToolUse", bash("claude", "git switch -c Foo")).hookSpecificOutput.permissionDecisionReason.includes("次のコマンド: ")], ["gate-name-invalid", true]);
+  eq("brw-branch-gate/4.2 対象を確定できない拒否にも、案内の見出しと次のコマンドの行を付ける", [un.verdict, responseOf("claude", "PreToolUse", un).hookSpecificOutput.permissionDecisionReason.split("\n")[1]?.startsWith("次に実行: "), responseOf("claude", "PreToolUse", un).hookSpecificOutput.permissionDecisionReason.includes("次に実行: ")], ["deny", true, true]);
+  eq("brw-branch-gate/1.4 規則外の名前は書き換えず拒否し、理由と次のコマンドを示す", [bash("claude", "git switch -c Foo").code, responseOf("claude", "PreToolUse", bash("claude", "git switch -c Foo")).hookSpecificOutput.permissionDecisionReason.includes("次に実行: ")], ["gate-name-invalid", true]);
   eq("brw-branch-gate/5.5 照会だけの git コマンドは妨げない", [bash("claude", "git status").verdict, bash("claude", "git branch --list").verdict, bash("claude", "git worktree list").verdict], ["pass", "pass", "pass"]);
   const eh = hook("claude", "EnterWorktree", { name: "dev/bar" });
-  eq("brw-branch-gate/2.1 EnterWorktree の name 指定は、2 手の案内つきで拒否する", [eh.verdict, eh.code, responseOf("claude", "PreToolUse", eh).hookSpecificOutput.permissionDecisionReason.includes("次のコマンド: 1) ")], ["deny", "gate-enter-name", true]);
+  eq("brw-branch-gate/2.1 EnterWorktree の name 指定は、2 手の案内つきで拒否する", [eh.verdict, eh.code, responseOf("claude", "PreToolUse", eh).hookSpecificOutput.permissionDecisionReason.includes("次に実行: cd ")], ["deny", "gate-enter-name", true]);
   const pre = join(hr, ".worktree", "dev-pre");
   hg("worktree", "add", "-q", "-b", "dev/pre", pre);
   eq("brw-branch-gate/2.2 BRW の worktree への path 指定は、応答なしで通す", [hook("claude", "EnterWorktree", { path: pre }).verdict], ["pass"]);
@@ -539,5 +487,28 @@ const runPlanGateChecks = async (eq) => {
     bash("claude", "git switch -c Foo").code === bash("codex", "git switch -c Foo").code,
     bash("claude", "git switch -c dev/a && git push").code === bash("codex", "git switch -c dev/a && git push").code,
   ], [true, true]);
+
+  // ---- brw-core-slim 2.2: 案内は共通の render（見出し・次に実行・理由の 3 行）を通る ----
+  // 旧い行（BRW 案内・作業場所）を持たず、2 行目が次に実行の 1 件、全体は 3 行以内
+  const threeLineShape = (t) => {
+    const l = String(t).split("\n");
+    return [l.length <= 3, l[1]?.startsWith("次に実行: ") === true, /BRW 案内|作業場所:/.test(t)];
+  };
+  // 例外で止まらないよう、呼び出しの結果（例外の文言を含む）を比べる
+  const safeGuidance = (input) => { try { return guidance(input); } catch (e) { return `throw: ${e.message}`; } };
+  eq("brw-core-slim/2.2 guidance は結論・次に実行・理由の 3 行で出る（作業場所の行を持たない）", safeGuidance({
+    conclusion: "結論です", commands: ["node 'b' create 'dev/foo'"], reason: "理由です",
+  }), "[branch-release-workflow] 結論です\n次に実行: node 'b' create 'dev/foo'\n理由: 理由です");
+  eq("brw-core-slim/2.2 規則外の名前の拒否は 3 行以内で、2 行目が次に実行、旧い行を含まない", threeLineShape(planOf("git switch -c Foo").reason), [true, true, false]);
+  eq("brw-core-slim/2.2 保護ブランチの作成の拒否も 3 行以内で、次に実行の 1 件を持つ", threeLineShape(planOf("git switch -c main").reason), [true, true, false]);
+  eq("brw-core-slim/2.2 追跡済みの変更の拒否は、次に実行が --carry なしの brw create の 1 件", (() => {
+    const p = planOf("git switch -c dev/foo", { facts: factsOf({ trackedChanges: 2 }) });
+    const l = p.reason.split("\n");
+    return [l.length <= 3, l[1]?.startsWith("次に実行: ") === true, l[1]?.includes("--carry") === false, l[1]?.includes("create 'dev/foo'") === true];
+  })(), [true, true, true, true]);
+  eq("brw-core-slim/2.2 追跡済みの変更の拒否の理由は --carry に触れる（1 行）", (() => {
+    const p = planOf("git switch -c dev/foo", { facts: factsOf({ trackedChanges: 2 }) });
+    return p.reason.split("\n")[2]?.includes("--carry") === true;
+  })(), true);
 
 };

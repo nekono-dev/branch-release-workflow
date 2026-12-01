@@ -211,7 +211,7 @@ function evalCreate(op, config) {
   if (op.action === "resume" && (cls === "protected" || cls === "base"))
     return decide(op, { compliance: "compliant", approval: "normal", approvalWhy: "no-skip-rule", code: "branch-resume-protected", reason: `'${branch}' は${label(cls)}への切り替えで、ブランチは増えません。通常のホスト承認に任せます。`, targets: [branch], facts });
   if (op.action === "resume")
-    return deny(op, "branch-resume", `${label(cls)} '${branch}' の再開は BRW の手順を経る必要があります。`, { alternative: ALT_RESUME, targets: [branch], facts });
+    return deny(op, "branch-resume", `${label(cls)} '${branch}' の再開は BRW の手順を経る必要があります。`, { alternative: ALT_RESUME, next: /^[\w./-]+$/.test(branch) ? `${BRW_RUN} resume ${branch}` : null, targets: [branch], facts });
   return deny(op, "branch-create", `ブランチ '${branch}' の作成・名前の変更は BRW の手順を経る必要があります。`, { alternative: ALT_CREATE, targets: [branch], facts });
 }
 

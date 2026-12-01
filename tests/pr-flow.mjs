@@ -137,7 +137,7 @@ export const runPrFlowChecks = async (eq) => {
     {
       const t = setup({ config: { ...CONFIG, autoApprove: { push: true, pullRequest: false } } });
       const x = await run(t, ARGS);
-      eq("brw-pr-handoff/1.4 PR の通常の承認が必要なときは、利用者の端末で実行する brw pr の全文を案内して止まり、削除しない", [x.code, x.err.includes("--confirmed"), x.err.includes("brw pr "), t.fake.writeCount, existsSync(t.wt), branchExists(t)], [1, true, true, 0, true, true]);
+      eq("brw-pr-handoff/1.4 PR の通常の承認が必要なときは、利用者の端末で実行する brw pr の全文を案内して止まり、削除しない", [x.code, x.err.includes("--confirmed"), /brw\.mjs'? pr /.test(x.err), t.fake.writeCount, existsSync(t.wt), branchExists(t)], [1, true, true, 0, true, true]);
       const y = await run(t, ARGS, { tty: true });
       eq("brw-pr-handoff/1.4 --confirmed を付けず TTY でも承認は得られない（承認待ちのまま）", [y.code, t.fake.writeCount], [1, 0]);
       const z = await run(t, [...ARGS, "--confirmed"], { tty: true });

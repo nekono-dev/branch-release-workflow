@@ -125,6 +125,26 @@ export const runGuidanceChecks = async (eq) => {
 
   // 空の結論は、補足の有無によらず例外にする（上の (d) と同じ条件を補足つきで確認）
   eq("guidance/(d) 補足があっても結論が空なら、例外にする", outcomeOf(() => render?.({ line: "", command: COMMAND, reason: REASON })).thrown === true, true);
+  // ---- (e) brw-core-slim 2.2: プレースホルダはクォートの外だけを見る（値の中の < > は通す） ----
+  const QUOTED = "git commit -m \"a<b>\" && echo \x27<z>\x27";
+  eq("guidance/(e) クォートの中の < > は値の一部として、そのままの次に実行にする", linesOf(typeof render === "function" ? render({ line: LINE, command: QUOTED }) : null)?.[1] ?? null, `次に実行: ${QUOTED}`);
+  eq("guidance/(e) クォートの外の <名前> は、プレースホルダとして brw check の 1 件にする", linesOf(typeof render === "function" ? render({ line: LINE, command: "node x.mjs create <名前>" }) : null)?.[1] ?? null, CHECK_LINE);
+  eq("guidance/(e) クォートの外の > は、リダイレクトとして brw check の 1 件にする", linesOf(typeof render === "function" ? render({ line: LINE, command: "node x.mjs > out" }) : null)?.[1] ?? null, CHECK_LINE);
+  eq("guidance/(e) 閉じていない引用符を含むコマンドは、形を確定できないため brw check の 1 件にする", linesOf(typeof render === "function" ? render({ line: LINE, command: "git commit -m \x27a<b>" }) : null)?.[1] ?? null, CHECK_LINE);
+
+  // ---- (f) brw-core-slim 2.2: 承認の案内は、実行できる形のとき通常の案内、できないときは約束しない結論にする ----
+  const approval = typeof mod.renderApproval === "function" ? mod.renderApproval : null;
+  const APPROVE_LINE = "PR の公開には通常の承認が必要です。承認はエージェントが代行できません。";
+  const APPROVE_REASON = "利用者が自分の端末で実行します（エージェントは --confirmed を付けない）。";
+  const runnable = approval ? approval({ line: APPROVE_LINE, reason: APPROVE_REASON, command: COMMAND }) : null;
+  eq("guidance/(f) 実行できる承認の形は、そのまま次に実行に出る", runnable === null ? null : runnable.split("\n"), [`${HEADING} ${APPROVE_LINE}`, `次に実行: ${COMMAND}`, `理由: ${APPROVE_REASON}`]);
+  const tooLong = approval ? approval({ line: APPROVE_LINE, reason: APPROVE_REASON, command: `node /opt/brw/scripts/brw.mjs publish --confirmed ${"x".repeat(600)}` }) : null;
+  const tooLongLines = linesOf(tooLong) ?? [];
+  eq("guidance/(f) 上限を超える承認の形は、約束しない結論と brw check の 1 件にする", [tooLongLines[0], tooLongLines[1]], [`${HEADING} 承認用のコマンドを案内できません。brw check で確認してください。`, CHECK_LINE]);
+  eq("guidance/(f) 上限を超えたときも、承認が必要な理由は補足に残り、3 行以内", [tooLongLines.length <= 3, tooLongLines[2]?.includes(APPROVE_LINE) === true], [true, true]);
+  const titleStep = typeof render === "function" ? render({ line: "新規の PR を作るにはタイトルが必要です。", command: null, reason: "利用者にタイトルを尋ね、--title を付けて再実行してください。" }) : null;
+  eq("guidance/(f) プレースホルダを含む手順は、結論と理由に書き、2 行目は brw check にする", linesOf(titleStep)?.[1] ?? null, CHECK_LINE);
+
 };
 
 // 単独実行: `node tests/guidance.mjs`

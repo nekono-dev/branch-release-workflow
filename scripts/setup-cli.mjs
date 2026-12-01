@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { CONFIG_REL, LEGACY_CONFIG_REL, loadConfig, repoRoot, validateConfig } from "./lib.mjs";
 import { checkClaudeHooks, installCodexHooks } from "./hook-install.mjs";
 import { diagnoseHooks } from "./hook-diagnose.mjs";
+import { renderMessage } from "./guidance.mjs";
 
 const BRW_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // --keep-confirm で明示的に確認を求める項目（移行時に autoApprove を false にする）
@@ -63,7 +64,7 @@ function installHooks(d, root) {
     const launcherPath = realpathSync(join(d.pluginRoot, "scripts", "agent-hooks.mjs"));
     codex = installCodexHooks({ repoDir: root, launcherPath, featuresText: readText(join(d.codexHome, "config.toml")) ?? "" });
   } catch (e) {
-    d.io.err(`Codex のフックを登録できませんでした: ${e.message}`);
+    d.io.err(renderMessage(`Codex のフックを登録できませんでした: ${e.message}`));
     return 1;
   }
   const claude = checkClaudeHooks(d.pluginRoot);
@@ -72,13 +73,14 @@ function installHooks(d, root) {
   else if (codex.status === "untrusted") d.io.out(`Codex hooks: untrusted（登録しました。Codex で /hooks を開き、BRW のフックを確認して信頼してください。信頼するまで読み込まれません）`);
   else {
     code = 1;
-    d.io.err(`Codex hooks: ${codex.status} [${codex.reasonCode}]: ${codex.reason ?? ""}`);
-    for (const c of codex.conflicts ?? []) d.io.err(`  衝突: ${JSON.stringify(c)}`);
+    // 補足は 1 行（衝突の最初の 1 件）。残りの詳細は brw check で確かめる（要件 3.6）
+    const conflict = (codex.conflicts ?? []).map((c) => `  衝突: ${JSON.stringify(c)}`);
+    d.io.err(renderMessage([`Codex hooks: ${codex.status} [${codex.reasonCode}]: ${codex.reason ?? ""}`, ...conflict].join("\n")));
   }
   if (claude.status === "registered") d.io.out("Claude hooks: registered（プラグインの登録を確認）");
   else {
     code = 1;
-    d.io.err(`Claude hooks: ${claude.status} [${claude.reasonCode}]${claude.missing?.length ? `（不足: ${claude.missing.join(", ")}）` : ""}。プラグインを更新してください（claude plugin update branch-release-workflow@nekono-dev）。`);
+    d.io.err(renderMessage(`Claude hooks: ${claude.status} [${claude.reasonCode}]${claude.missing?.length ? `（不足: ${claude.missing.join(", ")}）` : ""}。`, "claude plugin update branch-release-workflow@nekono-dev"));
   }
   return code;
 }
@@ -126,12 +128,12 @@ function runMigrate(d, root, o) {
   const m = migrationOf(root, o.keepConfirm);
   switch (m.status) {
     case "none": d.io.out("旧パスの宣言はありません。移行は不要です。"); return 0;
-    case "invalid": d.io.err(m.error); return 1;
+    case "invalid": d.io.err(renderMessage(m.error)); return 1;
     case "identical":
       d.io.out(`${CONFIG_REL} が旧パスの宣言と同じ内容で既にあります。旧パス ${LEGACY_CONFIG_REL} は参照されないため、不要なら git rm で削除してください。`);
       return 0;
     case "conflict":
-      d.io.err(`${CONFIG_REL} と ${LEGACY_CONFIG_REL} の内容が違うため、移行を止めました（上書きしません）。どちらを使うか決めて、片方を直してください。`);
+      d.io.err(renderMessage(`${CONFIG_REL} と ${LEGACY_CONFIG_REL} の内容が違うため、移行を止めました（上書きしません）。\nどちらを使うか決めて、片方を直してください。`));
       return 1;
     default: break;
   }
@@ -141,7 +143,7 @@ function runMigrate(d, root, o) {
   try {
     writeFileSync(m.newPath, m.text, { flag: "wx" });
   } catch (e) {
-    d.io.err(e.code === "EEXIST" ? `${CONFIG_REL} が既にあるため上書きしません。` : `${CONFIG_REL} を書けません: ${e.message}`);
+    d.io.err(renderMessage(e.code === "EEXIST" ? `${CONFIG_REL} が既にあるため上書きしません。` : `${CONFIG_REL} を書けません: ${e.message}`));
     return 1;
   }
   d.io.out(`作成しました: ${CONFIG_REL}（旧パス ${LEGACY_CONFIG_REL} は残しています。内容を確認して commit したあと、旧パスを git rm してください）。`);
@@ -162,11 +164,11 @@ export async function runSetup(args = [], deps = {}) {
 
   const loaded = loadConfig(root);
   if (loaded.error) {
-    d.io.err(loaded.error);
+    d.io.err(renderMessage(loaded.error));
     return 1;
   }
   if (!loaded.config) {
-    d.io.err(`宣言ファイル ${CONFIG_REL} がありません。先に宣言を作って commit してください。`);
+    d.io.err(renderMessage(`宣言ファイル ${CONFIG_REL} がありません。\n先に宣言を作って commit してください。`, `git add ${CONFIG_REL}`));
     return 1;
   }
   if (loaded.legacy) d.io.out(`注意: 旧パス ${LEGACY_CONFIG_REL} の宣言を使っています。新しいパスへの移行は brw setup --migrate で行えます（変更点を表示してから書き込みます）。`);

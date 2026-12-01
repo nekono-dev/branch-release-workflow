@@ -8,56 +8,23 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkName, classifyBranch, configRel, currentBranch, enabledInRepo, git, loadConfig, redactSecrets, sanitize, worktrees } from "./lib.mjs";
+import { render } from "./guidance.mjs";
 import { hasParentSegment, legacyMoveGuidance, placementOf, placementPrefix, placementRoot, placementZone } from "./placement.mjs";
 
-const HEADING = "[branch-release-workflow]";
-const OUTCOMES = ["置き換え", "拒否"];
-
 /**
- * 案内の文面を作る。同じ入力には同じ文面を返す（要件 4.5）。
- * 書式は次のとおり。見出しの行は機械的な取り出し用で、本文だけで手順が読み取れるように書く（research.md #6）。
- *   [branch-release-workflow] <1 行の結論>
- *   BRW 案内: 置き換え | 拒否
- *   次のコマンド: <1 件のコマンド、または 2 件のとき「1) …」「2) …」>
- *   作業場所: <絶対パス。無ければ ->
- *   <理由と注意の自然文（複数行可）>
+ * 案内の文面を作る（brw-core-slim 2.2）。書式は共通の render（guidance.mjs）に任せ、3 行以内にする。
+ * 次に実行する 1 件は commands の先頭、補足の 1 行は reason（無ければ行を出さない）。
+ * 作業場所の行は持たない（置き換えのコマンドに cd が入り、移動先は次に実行の行で伝わる）。
  *
  * @param {object} input
- * @param {"置き換え"|"拒否"} input.outcome 種別
- * @param {string} input.conclusion 1 行の結論
- * @param {string[]} input.commands 次に実行するコマンド（1 件、または 2 手のとき 2 件）
- * @param {string|null} input.workdir 作業場所の絶対パス。無いときは null
- * @param {string} input.notes 理由と次の手順の自然文（改行で行を分ける）
- * @returns {string} 案内の文面（改行で区切る）
+ * @param {string} input.conclusion 結論の 1 行
+ * @param {string[]|string} input.commands 次に実行するコマンド（先頭の 1 件を使う）
+ * @param {string} [input.reason] 補足の 1 行
+ * @returns {string} 案内の文面（3 行以内）
  */
-export function guidance({ outcome, conclusion, commands, workdir, notes }) {
-  // 不正な入力では文面を組み立てず、呼び出し側の誤りを早く見つける
-  if (!OUTCOMES.includes(outcome)) throw new Error(`案内の種別が不正です: ${outcome}`);
-  const headline = sanitize(conclusion);
-  if (headline === "") throw new Error("案内の結論が空です");
-  if (!Array.isArray(commands) || commands.length < 1 || commands.length > 2) throw new Error("案内の次のコマンドは 1 件か 2 件で指定してください");
-  if (commands.some((c) => String(c ?? "").trim() === "")) throw new Error("案内の次のコマンドが空です");
-  // 改行を含むコマンドは「次のコマンド:」の 1 行に収まらないため、組み立てない（コマンドの意味は変えられない）
-  if (commands.some((c) => /[\r\n]/.test(String(c)))) throw new Error("案内の次のコマンドに改行を含めることはできません");
-  // 改行を含む作業場所も、見出しの「作業場所:」の 1 行に収まらないため、組み立てない
-  if (typeof workdir === "string" && /[\r\n]/.test(workdir)) throw new Error("案内の作業場所に改行を含めることはできません");
-  const body = String(notes ?? "").split(/\r?\n/).map((line) => sanitize(line)).filter((line) => line !== "");
-  if (body.length === 0) throw new Error("案内の本文（理由と次の手順）が空です");
-
-  // コマンドと作業場所は、そのまま実行できるように空白や長さを変えない。資格情報らしい値だけを伏せる
-  const cmds = commands.map((c) => redactSecrets(c));
-  // 2 手のときは「1) …」「2) …」を 1 行に並べる。見出しの「次のコマンド:」の行は常に 1 行
-  const next = cmds.length === 1 ? cmds[0] : cmds.map((c, i) => `${i + 1}) ${c}`).join(" ");
-  // 作業場所は絶対パスだけを書く。無い・相対パスのときは「-」
-  const place = typeof workdir === "string" && isAbsolute(workdir) ? redactSecrets(workdir) : "-";
-
-  return [
-    `${HEADING} ${headline}`,
-    `BRW 案内: ${outcome}`,
-    `次のコマンド: ${next}`,
-    `作業場所: ${place}`,
-    ...body,
-  ].join("\n");
+export function guidance({ conclusion, commands, reason }) {
+  const command = Array.isArray(commands) ? commands[0] : commands;
+  return render({ line: conclusion, command, reason });
 }
 
 // ---- 作成の置き換え（planGate） -----------------------------------------------
@@ -166,11 +133,16 @@ export function gatherFacts(cwd) {
   };
 }
 
-// 拒否の結果。理由は案内の書式で組み立て、次のコマンドを含める
-const denied = (code, conclusion, commands, notes, workdir = null) => ({
+// 置き換えの成功の表示（brw-core-slim 2.2・決定「成功・進捗は変えない」）。create・resume は実行済みのため、
+// 次に実行の行は出さず、見出しと結論・作業場所の 1 行だけにする（資格情報の伏せ字は sanitize が行う）
+const HEADING = "[branch-release-workflow]";
+const successText = (conclusion, reason) => [`${HEADING} ${sanitize(conclusion)}`, sanitize(reason ?? "")].filter((l) => l.trim() !== "").join("\n");
+
+// 拒否の結果。案内は共通の render の 3 行の形（補足は先頭の 1 行）。作業場所は案内に出さない
+const denied = (code, conclusion, commands, notes) => ({
   verdict: "deny",
   code,
-  reason: guidance({ outcome: "拒否", conclusion, commands, workdir, notes: notes.join("\n") }),
+  reason: guidance({ conclusion, commands, reason: notes[0] }),
 });
 
 /**
@@ -183,7 +155,7 @@ const denied = (code, conclusion, commands, notes, workdir = null) => ({
  */
 const legacyDeny = (main, branch, oldPath, command) => {
   const g = legacyMoveGuidance(main, branch, oldPath);
-  return denied("gate-legacy-placement", `作業場所（${oldPath}）は旧置き場のため、BRW の配置先として扱えず、置き換えられません`, [command], [g.reason, ...g.next]);
+  return denied("gate-legacy-placement", `作業場所（${oldPath}）は旧置き場のため、BRW の配置先として扱えず、置き換えられません`, [g.next[1]], [`ロックされているときは先に ${g.next[0]}、移したあとは ${command} を実行してください。`]);
 };
 
 /**
@@ -204,7 +176,10 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved }) {
   // 操作の作業ディレクトリ（移動元の作業ツリー）。--carry の移動元と一致させるため、本体ではなくここへ移動してから実行する
   const dir = facts?.cwd ?? main;
   // brw create の 1 件のコマンド
-  const cmd = (extra = "") => `cd ${shellQuote(dir)} && node ${shellQuote(BRW_CLI)} create ${shellQuote(name)}${extra}${flags}`;
+  // 名前か作業ディレクトリを確定できないときは、`<名前>` などを含む作成の形を作らず、brw check の 1 件にする（要件 3.4）
+  const cmd = (extra = "") => (safe(branch) && facts?.cwd
+    ? `cd ${shellQuote(dir)} && node ${shellQuote(BRW_CLI)} create ${shellQuote(name)}${extra}${flags}`
+    : `${BRW_RUN} check`);
 
   if (!facts || !facts.mainRoot) return denied("gate-unresolved", "作業場所を確定できないため、置き換えられません", [cmd()], ["git の状態（本体の作業ツリー）を読めません。git リポジトリの中で実行してください。"]);
   if (unresolved.length > 0) return denied("gate-unresolved", "対象を確定できないため、置き換えられません", [cmd()], [`対象を確定できません: ${unresolved.join(" ")}`]);
@@ -254,7 +229,7 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved }) {
     ];
     if (facts.trackedChanges > 0 || facts.untrackedChanges > 0) notes.push(`未コミットの変更（追跡済み ${facts.trackedChanges} 件・未追跡 ${facts.untrackedChanges} 件）は元の作業ツリー（${dir}）に残ります。`);
     const conclusion = `ブランチ '${branch}' への切り替えを BRW の再開に置き換えました`;
-    const text = guidance({ outcome: "置き換え", conclusion, commands: [resumeCmd], workdir: wt, notes: notes.join("\n") });
+    const text = successText(conclusion, notes[1]);
     return { verdict: "rewrite", command: `${resumeCmd} && cd ${shellQuote(wt)} && printf '%s\\n' ${shellQuote(text)}`, reason: conclusion, notice: notes, createCommand: resumeCmd, worktree: wt, branchOnly: false };
   };
 
@@ -359,10 +334,8 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved }) {
 
   // 追跡済みの未コミットの変更は、ブランチを切り替える作成だけ移さず拒否する（git branch は作業ツリーに触れないので置き換える）
   if (facts.trackedChanges > 0 && op.branchOnly !== true) {
-    return denied("gate-dirty", "追跡済みのファイルに未コミットの変更があるため、置き換えられません", [cmd(), cmd(" --carry")], [
-      "1) そのまま作る: 変更は元の作業ツリーに残り、作業場所は新しい worktree に移ります。",
-      "2) --carry で移す: 変更を新しい worktree へ移し、元の作業ツリーからは取り除きます。",
-      "どちらを選ぶかは、変更が今の作業のものかで決めてください。",
+    return denied("gate-dirty", "追跡済みのファイルに未コミットの変更があるため、置き換えられません", [cmd()], [
+      "変更を新しい worktree へ持ち越すなら、同じ作成に --carry を足してください（変更は元の作業ツリーから取り除かれます）。",
     ]);
   }
 
@@ -377,9 +350,10 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved }) {
   if (facts.untrackedChanges > 0) notes.push(`未追跡のファイル ${facts.untrackedChanges} 件は元の作業ツリー（${facts.cwd}）に残ります。`);
   const startRef = facts.branchExists(base).origin ? `origin/${base}` : base;
   if (!facts.declaredAt(startRef)) notes.push(branchOnly ? "宣言ファイルは分岐元に未登録です。この作業ブランチで commit して登録してください。" : "宣言ファイルは分岐元に未登録のため、brw create は未追跡の宣言ファイルを新しい worktree へ移します。この作業ブランチで commit して登録してください。");
-  const conclusion = `ブランチ '${branch}' の作成を BRW の作成に置き換えました`;
+  // 開始点（brw create が選ぶ分岐元の先端）は、補足の 1 行に入らないため結論に畳む（要件 3.6）
+  const conclusion = `ブランチ '${branch}' の作成を BRW の作成に置き換えました（開始点は origin/${base} の先端。取得できないときは手元の ${base}）`;
   const workdir = branchOnly ? null : wt;
-  const text = guidance({ outcome: "置き換え", conclusion, commands: [createCommand], workdir, notes: notes.join("\n") });
+  const text = successText(conclusion, notes[1]);
   const print = `printf '%s\\n' ${shellQuote(text)}`;
   // branchOnly は作業場所を変えないようサブシェルで実行する（cd が呼び出し側に残らない）。それ以外は worktree へ移動してから案内を表示する
   const replaced = branchOnly ? `( ${createCommand} && ${print} )` : `${createCommand} && cd ${shellQuote(wt)} && ${print}`;
@@ -416,19 +390,11 @@ export function planGate(input) {
 
 // ---- EnterWorktree の判定（judgeEnterWorktree） ---------------------------------
 
-const enterDenied = (code, conclusion, commands, notes, workdir = null) => ({
+const enterDenied = (code, conclusion, commands, notes) => ({
   verdict: "deny",
   code,
-  reason: guidance({ outcome: "拒否", conclusion, commands, workdir, notes: notes.join("\n") }),
+  reason: guidance({ conclusion, commands, reason: notes[0] }),
 });
-// EnterWorktree の拒否の理由の行（D3）。承認の要否と、移れない環境の代替を書く。要件 2.1 の 2 手の文言は変えない
-const ENTER_REASONS = [
-  "理由（承認）: Claude Code は、本体の `.claude/` の下の Claude Code の既定の置き場の外にある path への EnterWorktree で、利用者の承認を求めます。BRW のフックの許可では省けず、非対話では bypassPermissions が要ります。",
-  "理由（移動）: EnterWorktree で worktree に入ったセッションからは、.worktree/ の下の別の worktree へ EnterWorktree で移れません。",
-  "理由（代替）: 承認できない・移れない環境では、cd で作業場所を移して作業してください。",
-];
-// 拒否の案内の理由の行に、共通の 3 点を足す（分岐ごとに文字列をコピーしない）
-const withEnterReasons = (notes) => [...notes, ...ENTER_REASONS];
 // 移れない環境の代替の次のコマンド（brw create・brw resume の後に cd で同じ worktree へ移る）。worktree のパスが確定しないときの書式
 const ENTER_CD_ALT = "cd <brw create または brw resume が作った worktree の絶対パス>（代替: Bash で cd して作業場所を移す）";
 // 実在するパスは実体へ解決し、無ければ絶対パスへ正規化する
@@ -494,25 +460,18 @@ export function judgeEnterWorktree(input, cwd) {
       // 新しい worktree の作成（name 指定、または名前なし）。brw create の後に path 指定で入る 2 手を案内する
       const branch = valid(name) && SAFE_VALUE.test(name) && classifyBranch(config, name) === "development" && checkName(config, name) === null ? name : "<名前>";
       const wt = placementOf(main, branch);
-      // 2') は承認を省けない環境や移れない環境の代替。worktree のパスが確定しないとき（<名前>）は書式だけ示す
-      const cdTarget = branch === "<名前>" ? "<作成された worktree の絶対パス>" : shellQuote(wt);
-      const hint = branch === "<名前>"
-        ? [`作業ブランチの名前は、宣言の作業ブランチ（${config.workBranches.join(", ")}）と命名規則${config.namePattern ? `（${config.namePattern}）` : ""}に合う名前にしてください。`, "<名前> は、その名前に置き換えます。"]
-        : [];
+      // 補足は 1 行。作業ブランチの名前が決まらないときは命名の条件を示し、決まったときは作成後の移動を示す
+      const reasonLine = branch === "<名前>"
+        ? `作業ブランチの名前は、宣言の作業ブランチ（${config.workBranches.join(", ")}）と命名規則${config.namePattern ? `（${config.namePattern}）` : ""}に合う名前にしてください。`
+        : `作成された worktree（${wt}）へは、続けて cd で移れます。`;
       return enterDenied("gate-enter-name", "EnterWorktree による worktree の作成は、BRW の命名規則と分岐元を通らないため、止めます", [
-        `cd ${shellQuote(root)} && node ${shellQuote(BRW_CLI)} create ${shellQuote(branch)}`,
-        `EnterWorktree を path に ${wt} を指定して呼ぶ`,
-      ], [
-        `1) ${BRW_RUN} create で作業ブランチと worktree を作ります。2) できた worktree のパスを path に指定して EnterWorktree を呼ぶと、作業場所がその worktree に移ります。`,
-        `2') 承認を省けない環境や、EnterWorktree で移れない環境では、代わりに Bash で cd ${cdTarget} を実行すると、同じ worktree に作業場所を移せます。`,
-        ...hint,
-        ...ENTER_REASONS,
-      ], branch === "<名前>" ? null : wt);
+        branch === "<名前>" ? `${BRW_RUN} check` : `cd ${shellQuote(root)} && node ${shellQuote(BRW_CLI)} create ${shellQuote(branch)}`,
+      ], [reasonLine]);
     }
 
     // path 指定: 生の入力の `..` は正規化（resolve）の前に検査し、判定できないとして止める（要件 2.4）
     if (hasParentSegment(path))
-      return enterDenied("gate-enter-unresolved", "EnterWorktree の path に `..` を含むため、対象を確定できないため止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`, ENTER_CD_ALT], withEnterReasons(["path は `..` を含まない形で、配置先（.worktree/<名前>）の worktree を指定してください。"]));
+      return enterDenied("gate-enter-unresolved", "EnterWorktree の path に `..` を含むため、対象を確定できないため止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`, ENTER_CD_ALT], ["path は `..` を含まない形で、配置先（.worktree/<名前>）の worktree を指定してください。"]);
     const abs = isAbsolute(path) ? path : resolve(cwd, path);
     const target = realOf(abs);
     const entry = list.slice(1).find((w) => realOf(w.path) === target);
@@ -520,12 +479,11 @@ export function judgeEnterWorktree(input, cwd) {
       `cd ${shellQuote(root)} && node ${shellQuote(BRW_CLI)} resume <ブランチ>`,
       "EnterWorktree を path に、brw resume が示した worktree を指定して呼ぶ",
     ], [
-      `理由: ${cause}。`,
+      `${cause}。`,
       `既存の作業ブランチへ入るときは、${BRW_RUN} resume でその worktree を用意してから、path に指定してください。新しく作るときは ${BRW_RUN} create <名前> を使います。`,
-      ...ENTER_REASONS,
     ]);
     // 所属が判定できないときの拒否（配置先やその親がシンボリックリンクなど）。一覧に載るかどうかに関わらず同じ案内にする
-    const unresolvedZone = () => enterDenied("gate-enter-unresolved", "配置先の状態を判定できないため、EnterWorktree を止めます（シンボリックリンクなど）", [`node ${shellQuote(BRW_CLI)} check`, ENTER_CD_ALT], withEnterReasons([`配置先（.worktree/）やその親がシンボリックリンクなどのため、worktree の所属を確定できません。${BRW_RUN} check で導入の状態を確かめてから、作業場所を用意してください。`]));
+    const unresolvedZone = () => enterDenied("gate-enter-unresolved", "配置先の状態を判定できないため、EnterWorktree を止めます（シンボリックリンクなど）", [`node ${shellQuote(BRW_CLI)} check`, ENTER_CD_ALT], [`配置先（.worktree/）やその親がシンボリックリンクなどのため、worktree の所属を確定できません。${BRW_RUN} check で導入の状態を確かめてから、作業場所を用意してください。`]);
     // 一覧に無い場所は、worktree ではないため原則は従来の拒否。ただし所属を判定できない構成（シンボリックリンクなど）は判定不能として止める（要件 5.1）
     if (!entry) return placementZone(main, abs) === "unknown" ? unresolvedZone() : pathDenied("git の worktree 一覧に載っていません");
     // 一覧に載る worktree の所属（4 値）で分ける。判定できないときは止め、旧置き場は専用の拒否にする
@@ -534,11 +492,8 @@ export function judgeEnterWorktree(input, cwd) {
     if (zone === "legacy") {
       // 旧パス・新しい配置先・移動の手順（placement の案内）を載せる。ブランチが無いときは場所の名前で新しい配置先を示す
       const g = legacyMoveGuidance(main, entry.branch ?? basename(entry.path), entry.path);
-      return enterDenied("gate-enter-legacy", `指定された場所（${sanitize(String(path))}）は旧置き場の worktree のため、EnterWorktree を止めます`, [g.next[1], g.next[2]], [
-        g.reason,
-        `先にロックされているときだけ: ${g.next[0]}`,
-        g.next[3],
-        ...ENTER_REASONS,
+      return enterDenied("gate-enter-legacy", `指定された場所（${sanitize(String(path))}）は旧置き場の worktree のため、EnterWorktree を止めます`, [g.next[1]], [
+        `ロックされているときは先に ${g.next[0]}、移したあとは ${g.next[2]} を実行してください。`,
       ]);
     }
     if (zone === "placement" && entry.branch && classifyBranch(config, entry.branch) === "development") return { verdict: "pass" };

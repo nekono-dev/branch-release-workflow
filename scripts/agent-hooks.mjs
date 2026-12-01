@@ -65,7 +65,28 @@ const NODE_CODE_OPTS = ["-e", "--eval", "-p", "--print"];
 export function prMergeReason(run = BRW_RUN) {
   return `brw pr-merge は利用者が自分の端末で実行するコマンドです。エージェントは実行できません。分岐元向けの PR のマージは、利用者に別の端末で brw pr-merge <番号> の実行を依頼してください（保護ブランチ向けは GitHub 上でマージ）。（実行する形: ${run} pr-merge <番号>）`;
 }
-const PR_MERGE_REASON = prMergeReason();
+// エージェントの pr-merge の拒否（brw-core-slim 2.2）。注意（利用者の端末で実行する）は結論に、依頼の手順は補足に残す。
+// 次に実行は、番号が確定できるときの実在の 1 件（BRW の実行形）。番号が無いときは brw check
+const prMergeDenial = (command) => {
+  const n = /\bpr-merge\s+(\d+)(?=\s|$)/.exec(command)?.[1];
+  return {
+    verdict: "deny",
+    code: "pr-merge-by-agent",
+    guided: true,
+    reason: guidance({
+      conclusion: "brw pr-merge は利用者が自分の端末で実行するコマンドです。エージェントは実行できません。",
+      commands: [n ? `${BRW_RUN} pr-merge ${n}` : `${BRW_RUN} check`],
+      reason: "分岐元向けの PR のマージは、利用者に別の端末で brw pr-merge <番号> の実行を依頼してください（保護ブランチ向けは GitHub 上でマージします）。",
+    }),
+  };
+};
+// 判定の途中で例外が起きたときの拒否（安全側）。次に実行は brw check
+export const internalErrorDecision = () => ({
+  verdict: "deny",
+  code: "internal-error",
+  guided: true,
+  reason: guidance({ conclusion: "フックの判定で内部エラーが起きたため、操作を止めます。", commands: [`${BRW_RUN} check`] }),
+});
 const REF_LIST_FLAGS = ["-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at"];
 const SHELL_CHARS = new Set([";", "&", "|", "(", ")", "<", ">", "`", "$", "\\", "\n", "\r", "*", "?", "[", "]", "{", "}", "~", "#"]);
 
@@ -611,7 +632,10 @@ function restrictionsFor(cwd) {
   return w ? restrictionsOf(w) : {};
 }
 
-const decisionOf = (d) => ({ verdict: "deny", reason: [d.reason, d.alternative].filter(Boolean).join(" "), code: d.code });
+// 拒否の案内（brw-core-slim 2.2）。結論は判定の理由、補足は代わりの手順の 1 行、次に実行は判定が示した 1 件（無ければ brw check）
+const denyGuidance = (d) => guidance({ conclusion: d.reason || "操作を止めます", commands: [d.next ?? `${BRW_RUN} check`], reason: d.alternative || undefined });
+// guided: 案内は複数行のまま応答に出す（1 行に畳まない）
+const decisionOf = (d) => ({ verdict: "deny", reason: denyGuidance(d), code: d.code, guided: true });
 
 /**
  * 作成・再開（kind: create）の拒否を、ゲートの計画で置き換え（rewrite）か、案内の書式の拒否にする。
@@ -636,19 +660,7 @@ function gateJudge(cls, d, command, cwd, host, toolInput) {
     }
   }
   // 対象を確定できない拒否など。既存の理由に、共通の案内の見出しと次のコマンドの行を付ける
-  const reason = [d.reason, d.alternative].filter(Boolean).join(" ");
-  return {
-    verdict: "deny",
-    code: d.code,
-    guided: true,
-    reason: guidance({
-      outcome: "拒否",
-      conclusion: "ブランチ・worktree の作成や切り替えを確定できないため、操作を止めます",
-      commands: [`node ${shellQuote(BRW_CLI)} create <名前>`],
-      workdir: null,
-      notes: `${reason}\n作成は ${BRW_RUN} create <名前>、既存の開発ブランチの再開は ${BRW_RUN} resume <ブランチ> を実行してください。`,
-    }),
-  };
+  return { verdict: "deny", code: d.code, guided: true, reason: denyGuidance(d) };
 }
 
 /** Bash の入力を判定する。 */
@@ -658,12 +670,12 @@ function judgeBash(command, cwd, host = "claude", toolInput = {}) {
   const prc = prCall(command, cwd);
   if (prc) return decidePrCall(prc);
   // 信頼済み BRW の pr-merge は利用者の端末でだけ実行する。エージェントの実行は分類の前に拒否する
-  if (prMergeCall(command, cwd)) return { verdict: "deny", reason: PR_MERGE_REASON, code: "pr-merge-by-agent" };
+  if (prMergeCall(command, cwd)) return prMergeDenial(command);
   const cls = classifyCommand(command, cwd);
   const d = evaluateAll(cls, restrictionsFor(cwd));
   if (d.verdict === "deny") return gateJudge(cls, d, command, cwd, host, toolInput) ?? decisionOf(d);
   if (cls.operations.some((o) => o.repoState === "managed") && refMovingIn(command))
-    return { verdict: "ask", reason: `ブランチや参照を直接動かす操作のため、利用者の確認を求めます。BRW の手順（${BRW_RUN} create・${BRW_RUN} resume など）を優先してください。`, code: "ref-moving" };
+    return { verdict: "ask", code: "ref-moving", guided: true, reason: guidance({ conclusion: "ブランチや参照を直接動かす操作のため、利用者の確認を求めます。", commands: [`${BRW_RUN} check`], reason: "BRW の手順（brw create・brw resume など）を優先してください。" }) };
   // 送り先（別のリモートを含む）が信頼できない push は、確認省略しない（通常の承認に任せる）
   const pushesTrusted = cls.operations.every((o) => o.kind !== "push" || trustedRemote(o.cwd, o.remote));
   if (d.verdict === "eligibleForApproval" && plainOperation(command, cls) && pushesTrusted)
@@ -716,8 +728,8 @@ export function decideHook(host, event, input) {
   } catch {
     // 判定の途中で例外が起きたら、Git・GitHub の操作だけは止める（安全側）
     const raw = typeof input === "string" ? input : JSON.stringify(input ?? "");
-    if (/"EnterWorktree"/.test(raw)) return { verdict: "deny", reason: "フックの判定で内部エラーが起きたため、操作を止めます。", code: "internal-error" };
-    return TOOLS_RE.test(raw) ? { verdict: "deny", reason: "フックの判定で内部エラーが起きたため、操作を止めます。", code: "internal-error" } : PASS;
+    if (/"EnterWorktree"/.test(raw)) return internalErrorDecision();
+    return TOOLS_RE.test(raw) ? internalErrorDecision() : PASS;
   }
 }
 

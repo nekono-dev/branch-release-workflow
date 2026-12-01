@@ -24,7 +24,7 @@
   - _Boundary: C2 案内の書式_
   - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.8_
 
-- [ ] 2.2 既存の案内文を render の呼び出しに置き換え、全サブコマンドの拒否を共通の render に通す（新しい試験 `tests/guidance.mjs` の `runGuidanceChecks` を selftest に登録する。以降の実装タスクが足す単体試験も、そのタスクの中で selftest に登録する）
+- [x] 2.2 既存の案内文を render の呼び出しに置き換え、全サブコマンドの拒否を共通の render に通す（新しい試験 `tests/guidance.mjs` の `runGuidanceChecks` を selftest に登録する。以降の実装タスクが足す単体試験も、そのタスクの中で selftest に登録する）
   - `operation-decision.mjs` の `ALT_*`、`branch-gate.mjs` の `guidance()`、`agent-hooks.mjs` の案内の文字列を、render の入力（結論・コマンド・補足）に移す（完了の判定: 案内の文字列が 3 か所に散らばっていない）
   - 全サブコマンド（`create`・`resume`・`work`・`pr`・`finish`・`pr-merge`・`check`・`setup`・`guard`）の拒否と案内が、共通の render を通ることを、代表的な拒否の出力で確認する（完了の判定: 各サブコマンドの代表的な拒否出力が、3 行以内で `次に実行:` の行を持つ）
   - _Boundary: C2 案内の書式_
@@ -103,6 +103,7 @@
 
 - [ ] 5. CLI の表面を 9 件にする
 - [ ] 5.1 ディスパッチ表を 9 件にし、削除したコマンドは終了コード 2 にする
+  - 案内・補足に残る削除コマンドの参照（`brw merge`・`brw pr-template`・`brw publish`・`brw pause`・`work plan`）を、代わりのコマンドに差し替える。2.2 のレビューで見つかった場所: `operation-decision.mjs`（`ALT_MERGE`・`prFlowAlternative`・`:101`・`:117`・`:289`）、`publish-cli.mjs`（`:191`・`:269`・`:306`・`:316`・`:343`・`:359`・`:369`・`:376`）、`base-pr.mjs:130-133`、`pr-flow.mjs:125`、`brw.mjs:771`、`agent-hooks.mjs:863・864`（Stop の案内）（完了の判定: `scripts/` と `tests/` の案内・補足・試験の文言に、削除したコマンドの参照が残らない。削除したコマンドを呼ぶと終了コード 2 になる試験だけが例外）
   - 最上位の `guard`・`create`・`resume`・`work`・`pr`・`finish`・`pr-merge`・`check`・`setup` だけを残す（完了の判定: 一覧が 9 件）
   - 削除した `hook`・`merge`・`pr-template`・`publish`・`pause` を呼ぶと、終了コード 2 と代わりの 1 件を 1 行で示す（完了の判定: 各コマンドの試験で終了コードと案内を確認できる）
   - _Boundary: C5 CLI の表面_
@@ -273,3 +274,5 @@
 - 2026-12-01 の決定: 要件 5.2 は「旧い項目の通知を出さない」に変更した（利用者の決定）。要件 3.8 に、見出し・判定の記号は英語のままでよいと注記した。`brw-prune` が足した `ignored`・`DROPPED_KEYS`・`check` の 1 行は 6.1 で削除する。
 - 1.1・1.2 の記録（2026-12-01）: 基準の自己テストの結果、代表入力 11 件の判定の表、守る振る舞いと試験の対応は `baseline.md` に残した。基準は終了コード 0・失敗 0 件。11.1 はこの表と比べる。
 - 2.1 の記録（2026-12-01）: `render` は、使えないコマンド（無い・プレースホルダ・改行）を `brw check` の 1 件に置き換え、結論・補足・コマンドを `sanitize`・`redactSecrets` に通す。レビュー（2 回目）の任意の提案: 伏せ字が入ったコマンドは実行できない形になるため、`brw check` に落とすほうが要件 3.2 に整合する。2.2 で案内を移すときに、資格情報を含むコマンドを渡さない前提で扱い、必要なら `usableCommand` を直す。
+- 2.2 の記録（2026-12-01）: 決定 — 案内は 3 行（見出し＋結論 / 次に実行 / 理由 1 行）、`作業場所:`・`BRW 案内:` の行は外す（`brw-branch-gate` 4 は要件 3 に統合）、2 手の案内は 1 件（`--carry` は理由で触れる）、使い方の誤り・成功・進捗は変えない。Stop の残り案内（`remainderGuidance`・`publishGuidance`）は 4.4・9.2 で扱う。削除予定のコマンドの参照の差し替えは 5.1 に追記した。
+- 2.2 の任意の改善（レビュー）: (1) `guidance.mjs` にコメントを 1 行足す（呼び出し側はプレースホルダをクォートで包まない前提）。(2) `scripts/cleanup.mjs:57` の旧置き場の案内で、`finishBlocker` の戻り値に `next` を持たせ、2 行目を `git worktree move …` にする。どちらも、関連するタスクのついでに行ってよい。

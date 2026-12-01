@@ -420,7 +420,8 @@ export const runIntegrationBasePrChecks = async (eq) => {
         const url = reason.match(/https:\/\/\S+/)?.[0] ?? null;
         const shownPr = /brw(\.mjs)?['"`]?\s+pr(\s|$|`)/.test(reason);
         eq(`integration/8.1 フック（${c.name}）: 拒否し、案内に作れる手順（brw pr）・作成画面の URL・brw merge を正しく示す`, [d.permissionDecision, shownPr, url, reason.includes("brw merge")], ["deny", c.pr, c.url, c.merge]);
-        eq(`integration/8.1 フック（${c.name}）: reason と alternative の連結が 500 文字に収まる`, reason.length <= 500, true);
+        // 案内は 3 行以内で、各行は 500 文字以内（render の上限）。連結の全体の長さは行の数で置き換えた（brw-core-slim 2.2）
+        eq(`integration/8.1 フック（${c.name}）: 案内は 3 行以内で、各行が 500 文字に収まる`, [reason.split("\n").length <= 3, reason.split("\n").every((l) => l.length <= 500)], [true, true]);
       }
       eq("integration/8.1 フックは GitHub へ通信せず、書き込みも 0 件で、実行の前後で全体の状態が同じ", [writesOf(dev), writesOf(devB), writesOf(mainR), sshCountOf(dev), snapshotOf(dev), snapshotOf(devB), snapshotOf(mainR)], [0, 0, 0, 0, beforeDev, beforeDevB, beforeMain]);
       dev.cleanup();

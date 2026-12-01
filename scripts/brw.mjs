@@ -47,6 +47,8 @@ import * as publishState from "./publish.mjs";
 import { runSetup, runStateCheck } from "./setup-cli.mjs";
 import { ignoreStatus, ignoreWarning, legacyMoveGuidance, placementOf, placementRoot, placementZone } from "./placement.mjs";
 import { freshStart } from "./brw-fresh.mjs";
+import { render, renderMessage } from "./guidance.mjs";
+import { BRW_RUN } from "./brw-cmd.mjs";
 
 // ---- フック用: シェルコマンドから git commit / push を抽出 --------------------------
 
@@ -364,8 +366,16 @@ function need(root) {
   return config;
 }
 
-function fail(msg, code = 1) {
-  console.error(`エラー: ${msg}`);
+// 拒否・停止の出力（brw-core-slim 2.2）。使い方の誤り（終了コード 2）は従来の 1 行のまま。
+// それ以外は共通の render の 3 行にする: 結論は msg の 1 行目、補足は 2 行目（あれば）だけ、次に実行は next（無ければ brw check）。
+// 回復手順の詳細は、利用者が brw check などで確かめる（要件 3.6）
+function fail(msg, code = 1, next = null) {
+  if (code === 2) {
+    console.error(`エラー: ${msg}`);
+    process.exit(code);
+  }
+  const [line, ...rest] = String(msg).split("\n").map((l) => l.trim()).filter((l) => l !== "");
+  console.error(render({ line: line ?? "操作を止めました", command: next ?? `${BRW_RUN} check`, reason: rest[0] }));
   process.exit(code);
 }
 
@@ -691,7 +701,8 @@ async function resume(args) {
     if (zone === "unknown") fail(UNKNOWN_PLACEMENT);
     if (zone === "legacy") {
       const g = legacyMoveGuidance(main.path, branch, wt.path);
-      fail(`${g.reason}\n次の手順:\n  ${g.next.join("\n  ")}`);
+      // 結論は 1 文（移す手順の詳細は補足と次に実行に分ける）
+      fail(`作業ブランチ ${branch} の worktree は旧置き場 ${wt.path} にあり、BRW の配置先ではないため扱えません\nロックされているときは先に ${g.next[0]}、移したあとは ${g.next[2]} を実行してください。`, 1, g.next[1]);
     }
     if (remote) {
       if (git(wt.path, "status", "--porcelain") !== "") fail(`worktree ${wt.path} に commit していない変更があるため、リモートの更新を取り込めません。`);
@@ -792,7 +803,8 @@ async function check(args = []) {
   const { ignored } = loadConfig(root);
   if (ignored.length)
     findings.push({ level: "warn", message: `宣言の ${ignored.join("、")} は削除された機能のため読み捨てています（動作には影響しません。宣言から削除してください）。` });
-  for (const f of findings) console.log(`${f.level === "error" ? "ERROR" : "WARN "} ${f.message}`);
+  // 宣言の誤り（ERROR）は、次に実行する 1 件（commit の手順）を添えた案内にする（brw-core-slim 2.2）。警告は従来どおり 1 行
+  for (const f of findings) console.log(f.level === "error" ? renderMessage(f.message, `git add ${CONFIG_REL}`) : `WARN  ${f.message}`);
   console.log("\n注意: workflow の用途（本番向けかどうか）は機械判定できません。");
   const configFailed = findings.some((f) => f.level === "error");
   if (!findings.length) console.log("整合性の問題は見つかりませんでした。");
@@ -829,7 +841,9 @@ function guard(args) {
     process.exit(1);
   }
   const result = judgeCommand(args[0], process.cwd());
-  console.log(`[${result.decision}] ${result.reason ?? "ブランチ規則に適合しています。"}`);
+  const text = result.reason ?? "ブランチ規則に適合しています。";
+  // 止める判定は共通の案内の形（3 行以内）にする。許可の表示は従来どおり 1 行
+  console.log(result.decision === "allow" ? `[allow] ${text}` : `[${result.decision}] ${renderMessage(text)}`);
   if (result.decision !== "allow") process.exit(1);
 }
 

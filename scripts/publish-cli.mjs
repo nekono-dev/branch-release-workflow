@@ -10,6 +10,8 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { branchBase, classifyBranch, currentBranch, git, loadConfig, repoRoot } from "./lib.mjs";
 import { bodyRootOf } from "./placement.mjs";
+import { render, renderApproval, renderMessage } from "./guidance.mjs";
+import { BRW_RUN } from "./brw-cmd.mjs";
 import { isUnderLegacyBody, legacyBodyMessage } from "./pr-template.mjs";
 import { createGitHubSession } from "./github-client.mjs";
 import * as publish from "./publish.mjs";
@@ -80,13 +82,13 @@ function parseArgs(args, valued, flags = []) {
   return { opts, pos };
 }
 
-const fail = (io, msg, code = 1) => { io.err(`エラー: ${msg}`); return code; };
+const fail = (io, msg, code = 1) => { io.err(code === 2 ? `エラー: ${msg}` : renderMessage(msg)); return code; };
 const usage = (io, msg) => fail(io, msg, 2);
 
 const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 /** 利用者が自分の端末で実行するための publish の全文（--confirmed を付ける）。 */
 function confirmLine(o) {
-  let s = `brw publish --work ${o["--work"]} --plan ${o["--plan"]}`;
+  let s = `${BRW_RUN} publish --work ${o["--work"]} --plan ${o["--plan"]}`;
   if (o["--title"] !== undefined) s += ` --title ${shq(o["--title"])}`;
   if (o["--body-file"] !== undefined) s += ` --body-file ${shq(o["--body-file"])}`;
   return `${s} --confirmed`;
@@ -302,9 +304,7 @@ export function readBody(cwd, file) {
 
 /** 途中で止まったときの次の操作。計画の再作成・再試行・中断の 3 つを示す。 */
 function stopped(io, id, planId, message, note = "") {
-  io.err(`${note}${message}`);
-  io.err(`状況を確かめてください。同じ計画で再試行するなら brw publish --work ${id} --plan ${planId}（必要なら --title を付ける）。`);
-  io.err(`計画が無効になっていれば brw work plan --work ${id} で計画し直してください。中断するなら brw pause --work ${id} --reason "<理由>" を実行してください。`);
+  io.err(renderMessage(`${note}${message}\n状況を確かめてください。同じ計画で再試行するなら ${BRW_RUN} publish --work ${id} --plan ${planId}（必要なら --title を付ける）。`, `${BRW_RUN} publish --work ${id} --plan ${planId}`));
   return 1;
 }
 
@@ -318,9 +318,7 @@ async function cmdPublish(args, d) {
   const confirmed = o["--confirmed"] === true;
   // 通常の承認を経ない書き込みは、利用者が自分の端末で実行したときだけ。エージェントの実行（非対話）では何も行わず、利用者が実行する全文を示す
   if (confirmed && !d.stdinIsTTY) {
-    d.io.err("--confirmed は、利用者が自分の端末で実行したときだけ有効です。エージェントは付けないでください。この時点では push・PR を行っていません。");
-    d.io.err("利用者が自分の端末で次のコマンドを実行してください:");
-    d.io.err(`  ${confirmLine(o)}`);
+    d.io.err(renderApproval({ line: "--confirmed は、利用者が自分の端末で実行したときだけ有効です。エージェントは付けないでください。この時点では push・PR を行っていません。", reason: "利用者が自分の端末で実行します。", command: confirmLine(o) }));
     return 1;
   }
   let body;
@@ -343,8 +341,7 @@ async function cmdPublish(args, d) {
   const pushed = publish.runPush(d.cwd, id, { planId, repository, confirmed });
   if (!pushed.ok && pushed.outcome !== "failed") return stopped(d.io, id, planId, pushed.error.message);
   if (pushed.outcome === "needsApproval") {
-    d.io.err("push には通常の承認が必要です。承認はエージェントが代行できません。利用者が自分の端末で次のコマンドを実行してください（エージェントは --confirmed を付けない）:");
-    d.io.err(`  ${confirmLine(o)}`);
+    d.io.err(renderApproval({ line: "push には通常の承認が必要です。承認はエージェントが代行できません。", reason: "利用者が自分の端末で実行します（エージェントは --confirmed を付けない）。", command: confirmLine(o) }));
     return 1;
   }
   const pushNote = pushed.outcome === "prohibited" ? "push は禁止されているため、この作業は公開できません。" : "";
@@ -360,20 +357,17 @@ async function cmdPublish(args, d) {
   const x = await runPublishPr(d.cwd, id, { planId, repository, session, confirmed, title, body });
   if (!x.ok) {
     if (x.error?.code === "pr-title-required") {
-      d.io.err("新規の PR を作るにはタイトルが必要です。利用者にタイトル（と必要なら本文）を尋ねてから、次のコマンドで再実行してください。");
-      d.io.err(`  brw publish --work ${id} --plan ${planId} --title "<タイトル>" [--body-file <本文ファイル>]`);
+      d.io.err(render({ line: "新規の PR を作るにはタイトルが必要です。", command: null, reason: `利用者にタイトル（と必要なら本文）を尋ね、--title を付けて ${BRW_RUN} publish --work ${id} --plan ${planId} を再実行してください。` }));
       return 1;
     }
     return stopped(d.io, id, planId, x.error?.message ?? "公開できませんでした。", pushNote ? `${pushNote} ` : "");
   }
   if (x.outcome === "needsApproval") {
-    d.io.err("PR 作成には通常の承認が必要です。承認はエージェントが代行できません。利用者が自分の端末で次のコマンドを実行してください（エージェントは --confirmed を付けない）:");
-    d.io.err(`  ${confirmLine(o)}`);
+    d.io.err(renderApproval({ line: "PR 作成には通常の承認が必要です。承認はエージェントが代行できません。", reason: "利用者が自分の端末で実行します（エージェントは --confirmed を付けない）。", command: confirmLine(o) }));
     return 1;
   }
   if (x.outcome === "prohibited") {
-    d.io.err("PR 作成が禁止されているため、PR は作成していません。push は完了しています（作業は公開済みになりません）。");
-    d.io.err(`作業を終えるなら brw pause --work ${id} --reason "<理由>" で中断してください。`);
+    d.io.err(renderMessage(`PR 作成が禁止されているため、PR は作成していません。push は完了しています（作業は公開済みになりません）。\n作業を終えるなら brw pause --work ${id} --reason "<理由>" で中断してください。`));
     return 1;
   }
 
