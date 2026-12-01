@@ -163,6 +163,102 @@ export const runAgentHookChecks = async (eq) => {
     });
     eq("brw-core-slim/4.3 同じ入力で brw guard とフックの判定（終了コードと案内の文）が一致する", sameAsHook, Array(guardInputs.length).fill(true));
 
+    // 4.6 フックと guard の同値: 同じ操作と同じ宣言で、判定（verdict）・code・理由・案内と終了コードが一致する。
+    // guard もフックの応答も code を出さないため、code は両経路が使う decide の結果で完全一致を確かめる（guard の本文は decide の理由と照合する）。
+    {
+      where("dev/foo");
+      const guardRun = (command, cwd) => spawnSync("node", [BRW, "guard", command], { cwd, encoding: "utf8" });
+      const claudePre = (command, cwd) => handleHook("claude", "PreToolUse", hookInput("claude", "PreToolUse", { cwd, command }))?.hookSpecificOutput ?? null;
+      // 同じ入力で、判定（verdict）とフックの応答・guard の出力を 1 組ずつ並べて比べる。ask・deny は案内の全文まで一致、allow・pass は固定の [allow] と応答なし
+      const sameOf = (command, cwd) => {
+        const verdict = decideHookOf("claude", "PreToolUse", hookInput("claude", "PreToolUse", { cwd, command })).verdict;
+        const h = claudePre(command, cwd);
+        const g = guardRun(command, cwd);
+        if (verdict === "deny" || verdict === "ask") return h?.permissionDecision === verdict && g.status === 1 && g.stdout === `[${verdict}] ${h.permissionDecisionReason}\n`;
+        if (verdict === "allow") return h?.permissionDecision === "allow" && g.status === 0 && g.stdout === "[allow] \n";
+        return h === null && g.status === 0 && g.stdout === "[allow] \n";
+      };
+      const cases = [
+        ["git update-ref refs/heads/dev/foo HEAD~1", "ask"],
+        ["git push origin HEAD:main", "deny"],
+        ["gh pr merge 1", "deny"],
+        ["git switch -c dev/x", "deny"],
+        ["git push --all", "deny"],
+        ["git push origin dev/foo", "allow"],
+        ["git commit -m x", "allow"],
+        ["git status", "pass"],
+        ["git fetch origin", "pass"],
+      ];
+      eq("brw-core-slim/4.6 宣言のあるリポジトリで、ask・deny・allow・pass の判定が、フックの応答と guard の出力（文・終了コード）で一致する", cases.map(([c]) => sameOf(c, r.dir)), cases.map(() => true));
+      eq("brw-core-slim/4.6 判定の verdict が想定どおりである（比較の前提）", cases.map(([c]) => decideHookOf("claude", "PreToolUse", hookInput("claude", "PreToolUse", { cwd: r.dir, command: c })).verdict), cases.map(([, v]) => v));
+
+      // code・verdict・理由・案内を、Claude の PreToolUse・Codex の PreToolUse・Codex の PermissionRequest の decide の結果で完全一致させ、期待する code の値も固定する
+      const DECIDE_CASES = [
+        ["git update-ref refs/heads/dev/foo HEAD~1", "ask", "ref-moving"],
+        ["git push origin HEAD:main", "deny", "direct-update"],
+        ["gh pr merge 1", "deny", "github-merge"],
+        ["git switch -c dev/x", "deny", "gate-start-unsupported"],
+        ["git push --all", "deny", "unresolved"],
+        ["git push origin dev/foo", "allow", "push-development"],
+        ["git commit -m x", "allow", "commit-development"],
+        ["git status", "pass", ""],
+        ["git fetch origin", "pass", ""],
+      ];
+      const dOf = (host, event, command, cwd) => decideHookOf(host, event, hookInput(host, event, { cwd, command }));
+      const pickOf = (d) => JSON.stringify({ verdict: d.verdict, code: d.code ?? "", reason: d.reason ?? "", guidance: d.guidance ?? null });
+      eq("brw-core-slim/4.6 code・verdict・理由・案内が、Claude の PreToolUse・Codex の PreToolUse・Codex の PermissionRequest の decide の結果で完全一致し、code は期待値（ref-moving など）になる", DECIDE_CASES.map(([c]) => {
+        const cl = pickOf(dOf("claude", "PreToolUse", c, r.dir));
+        return { same: cl === pickOf(dOf("codex", "PreToolUse", c, r.dir)) && cl === pickOf(dOf("codex", "PermissionRequest", c, r.dir)), code: JSON.parse(cl).code };
+      }), DECIDE_CASES.map(([, , code]) => ({ same: true, code })));
+
+      // guard の本文（[verdict] の接頭辞を除く）は、同じ decide の結果の理由（reason）と一致する。guard は code を出さない（code は上の比較で確かめる）
+      eq("brw-core-slim/4.6 guard の本文（[verdict] を除く）は decide の結果の理由と一致する（ask・deny の全件）", DECIDE_CASES.filter(([, v]) => v === "ask" || v === "deny").map(([c, v]) => guardRun(c, r.dir).stdout === `[${v}] ${dOf("claude", "PreToolUse", c, r.dir).reason}\n`), DECIDE_CASES.filter(([, v]) => v === "ask" || v === "deny").map(() => true));
+
+      // allow の理由の契約（依頼元の決定）: フックの allow は理由を返し、guard の allow は互換のため固定形 [allow] を出す。
+      // 要件 2.2 の理由の一致は deny・ask に適用し、allow の guard は互換のため固定形（4.3 の決定）。理由は同じ decide の allow の結果から来る。
+      {
+        const ad = dOf("claude", "PreToolUse", "git push origin dev/foo", r.dir);
+        const ah = claudePre("git push origin dev/foo", r.dir);
+        const ag = guardRun("git push origin dev/foo", r.dir);
+        eq("brw-core-slim/4.6 allow の契約: フックの allow は decide の理由を返し（空でない）、guard の allow は固定形 [allow] の 1 行（終了コード 0）。どちらも同じ decide の allow の結果から来る", [ad.verdict, ah?.permissionDecision, ah?.permissionDecisionReason === `[branch-release-workflow] ${ad.reason}`, ah?.permissionDecisionReason.length > 0, ag.status, ag.stdout], ["allow", "allow", true, true, 0, "[allow] \n"]);
+      }
+
+      // 宣言の無いリポジトリ: 判定は pass。フックは応答を返さず、guard は [allow] と終了コード 0
+      const plainRepo = mkRepoWithRemote({ branch: "dev/foo", config: null, register: false });
+      try {
+        eq("brw-core-slim/4.6 宣言の無いリポジトリは pass で、フックは応答せず guard は [allow]・終了コード 0 を返す", ["git push origin dev/foo", "git commit -m x"].map((c) => sameOf(c, plainRepo.dir)), [true, true]);
+        eq("brw-core-slim/4.6 宣言の無いリポジトリの code・理由・案内は、3 経路の decide の結果で完全一致し、pass（code は空）になる", ["git push origin dev/foo", "git commit -m x"].map((c) => {
+          const cl = pickOf(dOf("claude", "PreToolUse", c, plainRepo.dir));
+          return cl === pickOf(dOf("codex", "PreToolUse", c, plainRepo.dir)) && cl === pickOf(dOf("codex", "PermissionRequest", c, plainRepo.dir)) && JSON.parse(cl).verdict === "pass" && JSON.parse(cl).code === "";
+        }), [true, true]);
+      } finally {
+        plainRepo.cleanup();
+      }
+
+      // 不明な cwd: フックは deny（unresolved）。guard は作業ディレクトリを自分の cwd から取るため、存在しない cwd では起動できない（比較の対象外）
+      const missing = "/nonexistent/brw-core-slim-4-6";
+      const missingHook = claudePre("git push origin dev/foo", missing);
+      eq("brw-core-slim/4.6 不明な cwd はフックが deny（unresolved の案内）を返す。guard は存在しない cwd では起動できない（spawn の失敗）", [missingHook?.permissionDecision, missingHook?.permissionDecisionReason?.includes("確定できず"), guardRun("git push origin dev/foo", missing).error !== undefined], ["deny", true, true]);
+
+      // Codex 経路と guard の終了コード: deny は PreToolUse で拒否・PermissionRequest で拒否、ask は両方返さず guard は 1、allow は PermissionRequest だけ許可・guard は 0、pass は返さず guard は 0
+      const codexRow = (command) => {
+        const pre = handleHook("codex", "PreToolUse", hookInput("codex", "PreToolUse", { cwd: r.dir, command }))?.hookSpecificOutput?.permissionDecision ?? null;
+        const perm = handleHook("codex", "PermissionRequest", hookInput("codex", "PermissionRequest", { cwd: r.dir, command }))?.hookSpecificOutput?.decision?.behavior ?? null;
+        return [guardRun(command, r.dir).status, pre, perm];
+      };
+      eq("brw-core-slim/4.6 Codex 経路（PreToolUse・PermissionRequest）と guard の終了コードの対応: deny→[1,deny,deny]、ask→[1,null,null]、allow→[0,null,allow]、pass→[0,null,null]", [
+        codexRow("git push origin HEAD:main"),
+        codexRow("git update-ref refs/heads/dev/foo HEAD~1"),
+        codexRow("git push origin dev/foo"),
+        codexRow("git status"),
+      ], [
+        [1, "deny", "deny"],
+        [1, null, null],
+        [0, null, "allow"],
+        [0, null, null],
+      ]);
+    }
+
     // 6.x 既存の規則の不変
     where("dev/foo");
     eq("sync-base-branch/6.1 保護ブランチへの commit・push と GitHub 上のマージの拒否は変わらない（取り込みの許可と併存）", (() => {
