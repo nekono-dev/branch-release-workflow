@@ -73,7 +73,7 @@
   - _Depends: 3.1_
   - _Requirements: 2.1, 2.3, 2.7, 7.3_
 
-- [ ] 4.2 確認省略を入口ごとの変換表で返す
+- [x] 4.2 確認省略を入口ごとの変換表で返す
   - Claude は PreToolUse の `permissionDecision: "allow"`、Codex は PermissionRequest の `decision.behavior: "allow"` で返す。`ask` は Claude だけが返し、Codex には返さない（完了の判定: 同じ判定から両入口の変換表の形で応答が出る）
   - _Boundary: C3 ホストの入口_
   - _Depends: 4.1_
@@ -289,3 +289,4 @@
 - 3.4 の記録: 形を確定できない入力は、作業ディレクトリが宣言のある（壊れた宣言を含む）リポジトリのときだけ deny（`undecidableShape`）。JSON 不正・非オブジェクト・cwd 不明・宣言の無いリポジトリは、3.5 と enforcement 6.1 の契約どおり pass のまま。Git を起動できず `repoRoot` が null になる場合は未導入と区別できず pass になる（設計上の限界）。例外時の判定（`exceptionDecision`）は従来どおり形が不明なら deny。
 - 3.5 の記録: 実装は既に満たしており、試験のみ追加。要件 1.7 の「導入していない」は、プラグイン設定も宣言も無い状態（`unmanaged`）を指す。プラグイン設定だけがあり宣言が無い状態（`setup-only`）は導入の途中として従来どおり止める（`declaration-missing`、変更しない）。cwd 無し・存在しない cwd の git・gh は 3.4 の方針で deny のまま。`brw guard "<コマンド>"` が出す `[allow] ` は既存の固定された出力で、3.5 の「出力が無い」はフック経路を指す。
 - 4.1 の記録: 書き換え（再開・`git branch`・`git worktree add -b`）を廃止し、deny（`gate-resume`・`gate-branch-create`）と 1 件の案内にした。`git branch <名前>` の案内は `brw create <名前>`（ブランチだけを作る `--branch-only` は案内しない。利用者の判断が要るときは別途）。`tests/real-env/placement-e2e.mjs` の旧期待（`updatedInput`）は brw-test-rebuild で削除・統合される予定のため触らない。拒否の文面に残る旧語（「置き換えられません」など）の統一は 9.2 の案内の整理で行う。`proc` の期限の試験は負荷で一時的に落ちることがある（単独では通る）。
+- 4.2 の記録: 実装は既に変換表どおりで、試験のみ追加。要件 2.6 の「フックと `guard` で同じ結果」の確認は 4.3 の完了時に行う。

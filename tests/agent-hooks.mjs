@@ -173,6 +173,32 @@ export const runAgentHookChecks = async (eq) => {
     eq("enforcement/6.1 Codex の PreToolUse は確認省略を返さない（PermissionRequest だけが許可を返す）", [bothOf("git push origin dev/foo", r.dir).codex, bothOf("git push origin dev/foo", r.dir).codexPerm], [null, "allow"]);
     const codexPermAllow = handleHook("codex", "PermissionRequest", hookInput("codex", "PermissionRequest", { cwd: r.dir, command: "git push origin dev/foo" }));
     eq("enforcement/6.1 Codex の PermissionRequest の許可は decision.behavior allow だけを返す", codexPermAllow?.hookSpecificOutput, { hookEventName: "PermissionRequest", decision: { behavior: "allow" } });
+    // 変換表（C3）を 1 か所で固定する: 同じ判定（decide の結果）から、入口・イベントごとの応答の形が表どおりに出る。
+    // 行は [Claude PreToolUse, Codex PreToolUse, Codex PermissionRequest] の順。ask は Codex に返さない（null）。
+    {
+      const shapeOf = (host, event, command) => {
+        const d = decideHookOf(host, event, hookInput(host, event, { cwd: r.dir, command }));
+        const h = agentModule?.responseOf?.(host, event, d)?.hookSpecificOutput ?? null;
+        return [d?.verdict ?? null, h === null ? null : (h.permissionDecision ?? h.decision?.behavior ?? null)];
+      };
+      const rowOf = (command) => {
+        const [cv, cs] = shapeOf("claude", "PreToolUse", command);
+        const [pv, ps] = shapeOf("codex", "PreToolUse", command);
+        const [qv, qs] = shapeOf("codex", "PermissionRequest", command);
+        return [cv, pv, qv, cs, ps, qs];
+      };
+      eq("brw-core-slim/4.2 変換表: deny は両入口で拒否、ask は Claude だけが返し Codex は返さない、allow は Claude の PreToolUse と Codex の PermissionRequest だけが許可、pass は返さない", [
+        rowOf("git push origin main"),
+        rowOf("git update-ref refs/heads/dev/foo HEAD~1"),
+        rowOf("git push origin dev/foo"),
+        rowOf("git status"),
+      ], [
+        ["deny", "deny", "deny", "deny", "deny", "deny"],
+        ["ask", "ask", "ask", "ask", null, null],
+        ["allow", "allow", "allow", "allow", null, "allow"],
+        ["pass", "pass", "pass", null, null, null],
+      ]);
+    }
     eq("enforcement/6.1 通常の承認に任せる操作は応答を返さない（Claude・Codex とも）", (() => {
       const cmd = "git push --force origin dev/foo";
       return [preOf("claude", cmd, r.dir), preOf("codex", cmd, r.dir), permOf("codex", cmd, r.dir)];
