@@ -46,15 +46,18 @@ function hasBareAngle(s) {
  * 次に実行する 1 件のコマンドを選ぶ。使えない形（無い・空・クォートの外のプレースホルダ・改行・上限超え）は null を返す。
  * 配列で 2 件以上の選択肢が渡されたときは先頭の 1 件を使う（要件 3.5）。
  * @param {unknown} command
- * @returns {string|null} 資格情報を伏せたコマンド。使えないときは null
+ * @returns {string|null} 実行できる形のコマンド（伏せ字で変わるものは null）。使えないときは null
  */
 function usableCommand(command) {
   const first = Array.isArray(command) ? command[0] : command;
   if (typeof first !== "string" || first.trim() === "") return null;
   if (/[\r\n]/.test(first)) return null;
   if (hasBareAngle(first)) return null;
-  // コマンドは空白を変えずに伏せ字だけを入れる（そのまま実行できる形を保つ）
-  const redacted = redactSecrets(first.trim());
+  // 伏せ字が入ると、実行しても別のもの（伏せた値）を指すため、案内に使わない（レビュー 2 回目）。
+  // 対象パスの語（ghp_ などを含むディレクトリ名）も同じ扱いになり、`***` を含む別の場所を指す形は出さない
+  const trimmed = first.trim();
+  const redacted = redactSecrets(trimmed);
+  if (redacted !== trimmed) return null;
   if (redacted.length > COMMAND_LIMIT) return null;
   return redacted;
 }

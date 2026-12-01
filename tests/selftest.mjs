@@ -142,6 +142,35 @@ g(shared, "branch", "dev/other");
 const guardCreate = run(shared, "guard", "git switch -c dev/x");
 eq("brw-branch-gate/1.6 guard は作成の拒否を終了コード 1 で返す", guardCreate.status, 1);
 eq("brw-branch-gate/1.6 guard の作成の拒否は BRW の手順を示す", [guardCreate.stdout.includes("[deny]"), guardCreate.stdout.includes("brw create")], [true, true]);
+// 共通の判定の次に実行（作成の名前 dev/x を示す。この一時リポジトリは dev/foo 上なので、開始点の確認の形になる）
+eq("brw-core-slim/3.2 guard の作成の拒否は、次に実行の 1 件に作成の名前（create 'dev/x'）を示す（名前は実在する）", /次に実行: .*brw\.mjs' create 'dev\/x'/m.test(guardCreate.stdout), true);
+// 3.2 追記（7 回目のレビュー）: guard も、グローバルオプションの値を空白で続けた git のブランチ操作を止める。照会は従来どおり通す
+for (const command of ["env -C /other git --work-tree /other switch -c dev/foo","env -C /other git --git-dir /other/.git switch -c dev/foo","git -c core.x=1 --work-tree /x checkout -b dev/foo","env -i git --git-dir /x switch -c dev/foo","sudo git --work-tree /x switch -c dev/foo","time git --git-dir /x checkout -b dev/foo"]) {
+  const gb = run(shared, "guard", command);
+  eq(`brw-core-slim/3.2 追記 guard: ${command} は拒否・次に実行が brw check・未確認の文`, [gb.status, /次に実行: node '[^\n]*brw\.mjs' check(\n|$)/m.test(gb.stdout), gb.stdout.includes("元の操作の対象は確認していないため、brw check で確かめてください")], [1, true, true]);
+}
+for (const command of ["git branch --list","git worktree list","git log --oneline"]) {
+  eq(`brw-core-slim/3.2 追記 guard: 照会 ${command} は従来どおり通す`, run(shared, "guard", command).status, 0);
+}
+// 3.2 追記（6 回目のレビュー）: guard でも、env -C で対象を移す構文は brw check の 1 件と未確認の文
+const guardEnvC = run(shared, "guard", "env -C /other git switch -c dev/x");
+eq("brw-core-slim/3.2 追記 guard: env -C の対象移動は、次に実行が brw check で、理由に未確認の文（3 行以内）", [guardEnvC.status, /次に実行: node '[^\n]*brw\.mjs' check(\n|$)/m.test(guardEnvC.stdout), guardEnvC.stdout.includes("元の操作の対象は確認していないため、brw check で確かめてください"), guardEnvC.stdout.split("\n").length <= 4], [1, true, true, true]);
+// 3.2 追記（5 回目のレビュー）: guard でも、GIT_DIR で対象を確定できない作成は brw check の 1 件と未確認の文
+const guardEnv = run(shared, "guard", "GIT_DIR=/other/.git git switch -c dev/x");
+eq("brw-core-slim/3.2 追記 guard: GIT_DIR で対象を確定できない作成は、次に実行が brw check で、理由に未確認の文", [guardEnv.status, /次に実行: node '[^\n]*brw\.mjs' check(\n|$)/m.test(guardEnv.stdout), guardEnv.stdout.includes("元の操作の対象は確認していないため、brw check で確かめてください")], [1, true, true]);
+// 3.2 追記（4 回目のレビュー）: guard でも、別のリポジトリを cd で指す旧置き場の再開は brw check の 1 件。同じ場所では従来どおり移す手順
+const legacyRepo = mkRepo("develop", cfg);
+g(legacyRepo, "branch", "dev/leg");
+mkdirSync(join(legacyRepo, ".claude", "worktrees"), { recursive: true });
+g(legacyRepo, "worktree", "add", join(legacyRepo, ".claude", "worktrees", "dev-leg"), "dev/leg");
+const guardLegacyCd = run(shared, "guard", `cd '${legacyRepo}' && git switch dev/leg`);
+eq("brw-core-slim/3.2 追記 guard: 別のリポジトリを cd で指す旧置き場の再開は、次に実行が brw check の 1 件で、移す手順を含まない", [guardLegacyCd.status, /次に実行: node '[^\n]*brw\.mjs' check(\n|$)/m.test(guardLegacyCd.stdout), guardLegacyCd.stdout.includes("git worktree move")], [1, true, false]);
+const guardLegacySame = run(legacyRepo, "guard", "git switch dev/leg");
+eq("brw-core-slim/3.2 追記 guard: 同じ場所の旧置き場の再開は、従来どおり git worktree move の案内", [guardLegacySame.status, guardLegacySame.stdout.includes("git worktree move")], [1, true]);
+// 3.2 追記: cd で対象を移す素の作成は、guard でも次に実行が brw check の 1 件（対象を移す形を作らない）
+mkdirSync(join(shared, "sub"), { recursive: true });
+const guardCd = run(shared, "guard", "cd sub && git switch -c dev/x");
+eq("brw-core-slim/3.2 追記 guard の cd 付きの素の作成は、次に実行が brw check の 1 件で、cd を含まない", [guardCd.status, /次に実行: node '[^\n]*brw\.mjs' check(\n|$)/m.test(guardCd.stdout), /次に実行: cd /.test(guardCd.stdout)], [1, true, false]);
 eq("brw-branch-gate/1.6 guard は再開の拒否を終了コード 1 で返す", run(shared, "guard", "git switch dev/other").status, 1);
 eq("brw-branch-gate/1.6 guard は作業ブランチの commit を従来どおり許可", run(shared, "guard", "git commit -m x").status, 0);
 // 1.6: 作成先が展開で決まる作成は、判定不能として guard でも拒否する（フックと同じ）

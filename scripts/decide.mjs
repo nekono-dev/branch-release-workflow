@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BRW_RUN } from "./brw-cmd.mjs";
 import { bodyRootOf } from "./placement.mjs";
-import { gatherFacts, guidanceOf, judgeEnterWorktree, planGate } from "./branch-gate.mjs";
+import { UNCONFIRMED, gatherFacts, guidanceOf, judgeEnterWorktree, planGate } from "./branch-gate.mjs";
 import { autoApproveOf, configMatchesHead, git, loadConfig, repoRoot } from "./lib.mjs";
 import { classifyCommand, classifyMcpCall, lex } from "./operation-policy.mjs";
 import { evaluateAll } from "./operation-decision.mjs";
@@ -613,6 +613,12 @@ export function restrictionsFor(cwd) {
 }
 
 // 拒否の案内（brw-core-slim 2.2）。結論は判定の理由、補足は代わりの手順の 1 行、次に実行は判定が示した 1 件（無ければ brw check）
+// 2 行目が brw check に落ちる拒否（元の操作の対象を確定できない）の案内。理由の 1 行に未確認の文を添え、既存の補足は 1 行に畳む（brw-core-slim 3.2 追記）
+const unconfirmedGuidance = (d) => guidanceOf({ conclusion: d.reason || "操作を止めます", commands: [`${BRW_RUN} check`], reason: d.alternative ? `${d.alternative}（${UNCONFIRMED}）` : UNCONFIRMED });
+const unconfirmedDeny = (d) => {
+  const g = unconfirmedGuidance(d);
+  return { verdict: "deny", code: d.code, guided: true, reason: render(g), guidance: g };
+};
 const denyGuidance = (d) => guidanceOf({ conclusion: d.reason || "操作を止めます", commands: [d.next ?? `${BRW_RUN} check`], reason: d.alternative || undefined });
 // guided: 案内は複数行のまま応答に出す（1 行に畳まない）
 const decisionOf = (d) => {
@@ -627,7 +633,8 @@ const decisionOf = (d) => {
  * @param {object} d evaluateAll の拒否の判定
  */
 function gateJudge(cls, d, command, cwd, host, toolInput) {
-  if (d.kind !== "create") return null;
+  // 対象移動の構文（env -C など）は unparseable と分類される。git のブランチ操作の形なら、未確認の案内にする（brw-core-slim 3.2 追記）
+  if (d.kind !== "create") return d.kind === "unparseable" && branchUnparsedIn(command) ? unconfirmedDeny(d) : null;
   // 拒否の原因になった作成の操作を特定する
   const op = cls.operations.filter((o) => o.kind === "create").find((o) => evaluateAll({ operations: [o] }, {}).verdict === "deny");
   if (!op) return null;
@@ -636,16 +643,41 @@ function gateJudge(cls, d, command, cwd, host, toolInput) {
     const config = op.root ? loadConfig(op.root).config : null;
     if (config) {
       const facts = opCwd ? gatherFacts(opCwd) : null;
-      const plan = planGate({ host, command, toolInput, op, config, facts, hasLeadingCd: stripCd(command).dir !== null, unresolved: op.unresolved ?? [] });
+      const plan = planGate({ host, command, toolInput, op, config, facts, hasLeadingCd: stripCd(command).dir !== null, unresolved: op.unresolved ?? [], here: cwd });
       if (plan.verdict === "rewrite") return { verdict: "rewrite", command: plan.command, reason: plan.reason, code: "gate-rewrite", toolInput };
       if (plan.verdict === "deny") return { verdict: "deny", reason: plan.reason, code: plan.code, guided: true, guidance: plan.guidance };
       return PASS; // 保護・分岐元への切り替えなど、通常の承認に任せる
     }
   }
+  // 次に実行が brw check に落ちる拒否（元の操作の対象を確定できない作成・再開など）は、理由に未確認の文を添える（brw-core-slim 3.2 追記）
+  const g = d.next === undefined ? unconfirmedGuidance(d) : denyGuidance(d);
   // 対象を確定できない拒否など。既存の理由に、共通の案内の見出しと次のコマンドの行を付ける
-  const g = denyGuidance(d);
   return { verdict: "deny", code: d.code, guided: true, reason: render(g), guidance: g };
 }
+
+// git のブランチ・worktree を動かす形か（switch・checkout・branch・worktree）。env・command の後ろや、git の前のオプションも見る
+const BRANCH_OP_SUBS = new Set(["switch", "checkout", "branch", "worktree"]);
+// git の直後のグローバルオプションのうち、値を次の語で取るもの（--work-tree /x・-c k=v など）。`--git-dir=x` のように = で続ける形は 1 語
+const GIT_VALUE_OPTS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--exec-path"]);
+// git のブランチ・worktree を動かす形か。env・command・time・nice・sudo などの前置の後ろの git も、git の直後のオプションを読み飛ばして見る（7 回目のレビュー）
+function branchOpIn(command) {
+  for (const seg of command.split(/&&|\|\||;|\||\n/)) {
+    const w = scanWords(seg.trim()) ?? seg.trim().split(/\s+/);
+    const gi = w.indexOf("git");
+    if (gi < 0) continue;
+    let i = gi + 1;
+    while (i < w.length && w[i].startsWith("-")) i += GIT_VALUE_OPTS.has(w[i]) ? 2 : 1;
+    if (BRANCH_OP_SUBS.has(w[i])) return true;
+  }
+  return false;
+}
+// 解析できない形の保険（7 回目のレビュー）: 語の中に git と、ブランチ操作の語（switch・checkout・branch・worktree）の両方がある。読めない形を安全側に止める
+function branchWordsLoose(command) {
+  const w = scanWords(command) ?? command.split(/\s+/);
+  return w.includes("git") && w.some((x) => BRANCH_OP_SUBS.has(x));
+}
+// 解析できない形のうち、git のブランチ操作として止めるもの
+const branchUnparsedIn = (command) => branchOpIn(command) || branchWordsLoose(command);
 
 /** Bash の入力を判定する。 */
 function judgeBash(command, cwd, host = "claude", toolInput = {}) {
@@ -681,7 +713,9 @@ export function denyOfCommand(command, cwd) {
   // 手順書の経路（Codex）は入力を書き換えられないため、作成・再開は案内つきの拒否（次のコマンドを含む）にする
   const g = gateJudge(cls, d, command, cwd, "codex", {});
   if (g?.verdict === "pass") return null;
-  return { ...(g?.verdict === "deny" ? g : decisionOf(d)), kinds: cls.operations.map((o) => o.kind) };
+  // 対象を確定できない git のブランチ操作（対象移動の構文を含む unparseable）か。guard は作成と同じく止める（brw-core-slim 3.2 追記）
+  const branchUnparsed = cls.operations.some((o) => o.kind === "unparseable") && branchUnparsedIn(command);
+  return { ...(g?.verdict === "deny" ? g : decisionOf(d)), kinds: cls.operations.map((o) => o.kind), branchUnparsed };
 }
 
 /** ホストの入力（オブジェクトまたは JSON 文字列）を判定する。判定できない入力は PASS（確認省略しない）。 */

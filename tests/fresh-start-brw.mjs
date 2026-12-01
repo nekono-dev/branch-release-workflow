@@ -255,12 +255,15 @@ export const runFreshStartBrwChecks = async (eq) => {
       commitFile(d.seed, "scripts/brw.mjs", `${src}\nconsole.log("BRW-UPDATED-VERSION");\n`);
       git(d.seed, ["push", "-q", "origin", d.branch]);
     };
-    // フックが生成する置き換えのコマンドを、配布 clone の agent-hooks（その配布 clone の brw を指す）から取り出す
+    // 素の作成の拒否の案内から、次に実行する 1 件を取り出す。配布 clone の agent-hooks（その配布 clone の brw を指す）から得る。
+    // 書き換えの項目（updatedInput）を持つ応答は null にする（brw-core-slim 3.2・U5: 書き換えない）
     const replacementOf = async (d, f, command) => {
       const hooks = await import(pathToFileURL(join(d.clone, "scripts", "agent-hooks.mjs")).href);
       const decision = hooks.decideHook("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command }, cwd: f.clone });
       const resp = hooks.responseOf("claude", "PreToolUse", decision);
-      return resp?.hookSpecificOutput?.updatedInput?.command ?? null;
+      if (!resp || decision.verdict !== "deny" || "updatedInput" in resp.hookSpecificOutput) return null;
+      const next = String(resp.hookSpecificOutput.permissionDecisionReason ?? "").split("\n")[1] ?? "";
+      return next.startsWith("次に実行: ") ? next.slice("次に実行: ".length) : null;
     };
 
     // 最新のとき: 従来どおり成功する（create・--branch-only・--carry・名前つきの resume）
@@ -305,19 +308,19 @@ export const runFreshStartBrwChecks = async (eq) => {
       eq("6.5 遅れた配布元（目印つき・--carry）: 更新後の版で続き（目印）、--carry が効いて変更が新しい worktree へ移る", [r.status, out(r).includes("BRW-UPDATED-VERSION"), wts.length, newWt ? readFileSync(join(newWt, "a.txt"), "utf8") : null, readFileSync(join(f.clone, "a.txt"), "utf8")], [0, true, 2, "変更\n", "A\n"]);
     });
 
-    // 置き換え経由: フックが生成した置き換えのコマンドを、そのままシェルで実行する
+    // 案内経由: 素の作成の拒否が示した次のコマンド（brw create <名前>）を、そのままシェルで実行する（brw-core-slim 3.2）
     await withFixtures(async ({ d, f, tmp }) => {
       const replaced = await replacementOf(d, f, "git switch -c dev/h");
-      eq("6.5 置き換え経由（フックの生成）: 置き換えのコマンドは配布 clone の brw を指す", [typeof replaced === "string" && replaced.includes(join(d.clone, "scripts", "brw.mjs")), typeof replaced === "string" && replaced.includes(" create ")], [true, true]);
+      eq("6.5 案内経由（拒否の案内）: 次のコマンドは配布 clone の brw を指す", [typeof replaced === "string" && replaced.includes(join(d.clone, "scripts", "brw.mjs")), typeof replaced === "string" && replaced.includes(" create ")], [true, true]);
       const r = runShell(replaced, f.clone, tmp);
-      eq("6.5 置き換え経由（最新）: 生成されたコマンドを実行すると、最新化の確認を通って作業場所を作る", [r.status, hasBranch(f.clone, "dev/h"), worktreePaths(f.clone).length], [0, true, 2]);
+      eq("6.5 案内経由（最新）: 案内のコマンドを実行すると、最新化の確認を通って作業場所を作る", [r.status, hasBranch(f.clone, "dev/h"), worktreePaths(f.clone).length], [0, true, 2]);
     });
     await withFixtures(async ({ d, f, tmp }) => {
       d.stopOrigin();
       const before = snapshotOf(f.clone);
       const replaced = await replacementOf(d, f, "git switch -c dev/r");
       const r = runShell(replaced, f.clone, tmp);
-      eq("6.5 置き換え経由（配布元に届かない）: 生成されたコマンドは確認で中止し、何も作らない", [r.status, out(r).includes("[fresh-start] 中止: unknown-latest"), hasBranch(f.clone, "dev/r"), snapshotOf(f.clone) === before], [1, true, false, true]);
+      eq("6.5 案内経由（配布元に届かない）: 案内のコマンドは確認で中止し、何も作らない", [r.status, out(r).includes("[fresh-start] 中止: unknown-latest"), hasBranch(f.clone, "dev/r"), snapshotOf(f.clone) === before], [1, true, false, true]);
     });
 
     // resume: 最新化の確認は、作業リポジトリの origin からの取得（fetch）より前に行われ、取得の副作用が起きない

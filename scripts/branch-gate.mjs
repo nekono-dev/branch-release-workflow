@@ -41,6 +41,8 @@ export function guidanceOf({ conclusion, commands, reason }) {
 const BRW_CLI = join(dirname(fileURLToPath(import.meta.url)), "brw.mjs");
 // 置き換えの組み立てに使ってよいブランチ名・パスの文字。これ以外は組み立てず、拒否の案内にする
 const SAFE_VALUE = /^[A-Za-z0-9._/-]+$/;
+// 案内の次に実行を直接の形にできないときに、理由の 1 行へ添える文（元の対象を確認していないことを示す）
+export const UNCONFIRMED = "元の操作の対象は確認していないため、brw check で確かめてください";
 // 作成の入口ごとに許す指定。ここに無い指定は、BRW の作成と同じ結果にならないため置き換えない
 const VIA_OPTIONS = {
   switch: { value: "-c", allowed: ["-c", "--no-track", "-q", "--quiet"] },
@@ -160,9 +162,11 @@ const denied = (code, conclusion, commands, notes) => {
  * @param {string} oldPath 旧置き場の worktree のパス
  * @param {string} command 次に実行するコマンド（1 件）
  */
-const legacyDeny = (main, branch, oldPath, command) => {
+const legacyDeny = (dn, direct, main, branch, oldPath, command) => {
   const g = legacyMoveGuidance(main, branch, oldPath);
-  return denied("gate-legacy-placement", `作業場所（${oldPath}）は旧置き場のため、BRW の配置先として扱えず、置き換えられません`, [g.next[1]], [`ロックされているときは先に ${g.next[0]}、移したあとは ${command} を実行してください。`]);
+  // 移す手順（git worktree move など）は、操作の対象を確かめられるとき（直接の形）だけ示す
+  const note = direct ? `ロックされているときは先に ${g.next[0]}、移したあとは ${command} を実行してください。` : "移す手順は、操作の対象を確かめてから示します。";
+  return dn("gate-legacy-placement", `作業場所（${oldPath}）は旧置き場のため、BRW の配置先として扱えず、置き換えられません`, [g.next[1]], [note]);
 };
 
 /**
@@ -170,11 +174,12 @@ const legacyDeny = (main, branch, oldPath, command) => {
  * - gate-unresolved: 作業場所（配置先・パス）を確定できない、または判定できない
  * - gate-legacy-placement: 旧置き場の worktree を指す（専用の拒否。要件 1.5）
  * - gate-outside-placement: 配置先（`.worktree/<別名>`）以外を指す
+ * - gate-plain-create: 素の作成（switch -c・checkout -b）を書き換えず拒否する（brw-core-slim 3.2）
  * @typedef {string} GateDenyCode
  */
 
 // 作成の置き換え（rewrite）か拒否を決める本体。git は呼ばない
-function planCore({ command, op, config, facts, hasLeadingCd, unresolved }) {
+function planCore({ command, op, config, facts, hasLeadingCd, unresolved, here }) {
   const branch = op.branch ?? null;
   const safe = (v) => typeof v === "string" && v !== "" && SAFE_VALUE.test(v);
   const name = safe(branch) ? branch : "<名前>";
@@ -182,54 +187,69 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved }) {
   const flags = op.branchOnly === true ? " --branch-only" : "";
   // 操作の作業ディレクトリ（移動元の作業ツリー）。--carry の移動元と一致させるため、本体ではなくここへ移動してから実行する
   const dir = facts?.cwd ?? main;
-  // brw create の 1 件のコマンド
-  // 名前か作業ディレクトリを確定できないときは、`<名前>` などを含む作成の形を作らず、brw check の 1 件にする（要件 3.4）
-  const cmd = (extra = "") => (safe(branch) && facts?.cwd
-    ? `cd ${shellQuote(dir)} && node ${shellQuote(BRW_CLI)} create ${shellQuote(name)}${extra}${flags}`
-    : `${BRW_RUN} check`);
+  // 案内の 2 行目に出してよい形か（brw-core-slim 3.2 追記）。
+  // 単独の git 操作（先頭が git で、cd・git -C・複合・展開のない 1 件）で、今いる場所（here）と操作の対象（facts.cwd）が同じ実体のときだけ直接の形になる。
+  // 対象を移す形（cd・-C）は、シェルでの意味を再現して確かめない。直接の形でなければ、案内は brw check の 1 件にする（要件 3.4）。
+  const segments = splitWords(command);
+  const direct = Boolean(
+    facts?.cwd && !hasLeadingCd && segments !== null && segments.length === 1 &&
+    segments[0][0] === "git" && segments[0][1] !== "-C" && typeof here === "string" && sameDirectory(here, facts.cwd),
+  );
+  // 名前が規則に合う作業ブランチか（規則に合わない名前・保護ブランチは、作成の形を作らない）
+  const creatable = safe(branch) && classifyBranch(config, branch) === "development";
+  // 直接の形でないときは、理由の 1 行に、元の対象を確認していないことを添える
+  // 2 行目の実行形の唯一の出口（brw-core-slim 3.2 追記）。直接の形でないときは、create・resume・git worktree move などの種類によらず brw check に落とす
+  const deny = (code, conclusion, commands, notes) => (direct
+    ? denied(code, conclusion, commands, notes)
+    : denied(code, conclusion, [`${BRW_RUN} check`], [`${notes[0]}（${UNCONFIRMED}）`]));
+  // 案内用の brw create の 1 件。名前が規則に合い、直接の形のときだけ、今いる場所で実行する形を示す
+  const cmd = (extra = "") => (creatable && direct ? `${BRW_RUN} create ${shellQuote(name)}${extra}${flags}` : `${BRW_RUN} check`);
+  // 案内用の既存ブランチの再開（brw resume）の 1 件。直接の形のときだけ
+  const guideResume = direct && safe(branch) ? `${BRW_RUN} resume ${shellQuote(branch)}` : `${BRW_RUN} check`;
+  // 実行用の置き換え（rewrite の command）。操作の対象へ移してから実行する（案内の文面には使わない）
+  const execCreate = `cd ${shellQuote(dir)} && node ${shellQuote(BRW_CLI)} create ${shellQuote(name)}${flags}`;
+  const execResume = `cd ${shellQuote(dir)} && node ${shellQuote(BRW_CLI)} resume ${shellQuote(branch)}`;
 
-  if (!facts || !facts.mainRoot) return denied("gate-unresolved", "作業場所を確定できないため、置き換えられません", [cmd()], ["git の状態（本体の作業ツリー）を読めません。git リポジトリの中で実行してください。"]);
-  if (unresolved.length > 0) return denied("gate-unresolved", "対象を確定できないため、置き換えられません", [cmd()], [`対象を確定できません: ${unresolved.join(" ")}`]);
+  if (!facts || !facts.mainRoot) return deny("gate-unresolved", "作業場所を確定できないため、置き換えられません", [cmd()], ["git の状態（本体の作業ツリー）を読めません。git リポジトリの中で実行してください。"]);
+  if (unresolved.length > 0) return deny("gate-unresolved", "対象を確定できないため、置き換えられません", [cmd()], [`対象を確定できません: ${unresolved.join(" ")}`]);
 
   // 単独の git 操作か（先頭の cd を除く）
-  const segments = splitWords(command);
-  const compound = () => denied("gate-compound", "単独の git 操作として確定できないため、置き換えられません", [cmd()], [`他のコマンドと組み合わせた操作や、展開・記号を含むコマンドは置き換えません。${BRW_RUN} create を単独で実行してください。`]);
+  const compound = () => deny("gate-compound", "単独の git 操作として確定できないため、置き換えられません", [cmd()], [`他のコマンドと組み合わせた操作や、展開・記号を含むコマンドは置き換えません。${BRW_RUN} create を単独で実行してください。`]);
   if (segments === null) return compound();
   const lead = hasLeadingCd ? 1 : 0;
   if (segments.length !== lead + 1) return compound();
   if (hasLeadingCd && (segments[0].length !== 2 || segments[0][0] !== "cd")) return compound();
   const words = segments[lead];
-  const unsupported = (conclusion, notes) => denied("gate-action-unsupported", conclusion, [cmd()], notes);
+  const unsupported = (conclusion, notes) => deny("gate-action-unsupported", conclusion, [cmd()], notes);
 
   // 既存の開発ブランチの再開（brw resume）への置き換え。保護・分岐元は通常の承認に任せ、開発ブランチ以外は拒否する
   const planResume = () => {
-    const resumeCmd = `cd ${shellQuote(dir)} && node ${shellQuote(BRW_CLI)} resume ${shellQuote(branch)}`;
     const cls = branch ? classifyBranch(config, branch) : "undeclared";
-    if (!safe(branch)) return denied("gate-name-invalid", "切り替え先のブランチ名を確定できないため、置き換えられません", [cmd()], [`記号や空白を含む名前は置き換えません。再開するブランチを確認して ${BRW_RUN} resume <ブランチ> を実行してください。`]);
+    if (!safe(branch)) return deny("gate-name-invalid", "切り替え先のブランチ名を確定できないため、置き換えられません", [cmd()], [`記号や空白を含む名前は置き換えません。再開するブランチを確認して ${BRW_RUN} resume <ブランチ> を実行してください。`]);
     const existing = facts.branchExists(branch);
-    if (!existing.local && !existing.origin) return denied("gate-unresolved", `切り替え先 '${branch}' が既存のブランチと確認できないため、置き換えられません`, [cmd()], [`ローカルにもリモート（origin）にも無いブランチです。新しく作るなら ${BRW_RUN} create を実行してください。`]);
+    if (!existing.local && !existing.origin) return deny("gate-unresolved", `切り替え先 '${branch}' が既存のブランチと確認できないため、置き換えられません`, [cmd()], [`ローカルにもリモート（origin）にも無いブランチです。新しく作るなら ${BRW_RUN} create を実行してください。`]);
     if (cls === "protected" || cls === "base")
       return { verdict: "pass", code: "gate-resume-protected", reason: `'${branch}' は${cls === "protected" ? "保護ブランチ" : "恒常的な分岐元"}への切り替えで、ブランチは増えません。通常のホスト承認に任せます。` };
-    if (cls !== "development") return denied("gate-name-invalid", `'${branch}' は宣言の開発ブランチではないため、再開に置き換えられません`, [cmd()], [`${BRW_RUN} resume で再開できるのは、宣言の作業ブランチ（workBranches）に一致するブランチだけです。`, `新しく作るなら、命名規則に合う名前で brw create を実行してください。`]);
-    if (facts.mainBranch === branch) return denied("gate-action-unsupported", `ブランチ '${branch}' は本体の作業ツリーで使用中のため、再開に置き換えられません`, [cmd()], ["brw resume は worktree を作るため、本体で使用中のブランチは再開できません。"]);
+    if (cls !== "development") return deny("gate-name-invalid", `'${branch}' は宣言の開発ブランチではないため、再開に置き換えられません`, [cmd()], [`${BRW_RUN} resume で再開できるのは、宣言の作業ブランチ（workBranches）に一致するブランチだけです。`, `新しく作るなら、命名規則に合う名前で brw create を実行してください。`]);
+    if (facts.mainBranch === branch) return deny("gate-action-unsupported", `ブランチ '${branch}' は本体の作業ツリーで使用中のため、再開に置き換えられません`, [cmd()], ["brw resume は worktree を作るため、本体で使用中のブランチは再開できません。"]);
     // 再開先: 既にそのブランチの worktree があればそこ（旧置き場なら拒否、判定できなければ止める）。無ければ brw resume が作る配置先
     const existingWt = facts.worktreeOf(branch);
     if (existingWt !== null) {
       const zone = placementZone(main, existingWt);
-      if (zone === "legacy") return legacyDeny(main, branch, existingWt, resumeCmd);
-      if (zone === "unknown") return denied("gate-unresolved", `ブランチ '${branch}' の既存の worktree の所属を判定できないため、置き換えられません`, [resumeCmd], ["配置先（.worktree/）やその親がシンボリックリンクなどのため、worktree の所属を確定できません。"]);
+      if (zone === "legacy") return legacyDeny(deny, direct, main, branch, existingWt, guideResume);
+      if (zone === "unknown") return deny("gate-unresolved", `ブランチ '${branch}' の既存の worktree の所属を判定できないため、置き換えられません`, [guideResume], ["配置先（.worktree/）やその親がシンボリックリンクなどのため、worktree の所属を確定できません。"]);
     } else if (placementZone(main, placementOf(main, branch)) === "unknown") {
-      return denied("gate-unresolved", "配置先の状態を判定できないため、置き換えられません", [resumeCmd], ["配置先（.worktree/）やその親がシンボリックリンクなどのため、作業場所を確定できません。"]);
+      return deny("gate-unresolved", "配置先の状態を判定できないため、置き換えられません", [guideResume], ["配置先（.worktree/）やその親がシンボリックリンクなどのため、作業場所を確定できません。"]);
     }
     const wt = existingWt ?? placementOf(main, branch);
     if (op.via === "worktree" && op.path !== undefined && op.path !== null) {
       // 生の `..` は手前の判定で検査済み。ここでは旧置き場と判定できない状態を止める
       const pathZone = placementZone(main, resolve(op.path));
-      if (pathZone === "legacy") return legacyDeny(main, branch, op.path, resumeCmd);
-      if (pathZone === "unknown") return denied("gate-unresolved", `作業場所（${op.path}）の所属を判定できないため、置き換えられません`, [resumeCmd], ["配置先（.worktree/）やその親がシンボリックリンクなどのため、作業場所を確定できません。"]);
+      if (pathZone === "legacy") return legacyDeny(deny, direct, main, branch, op.path, guideResume);
+      if (pathZone === "unknown") return deny("gate-unresolved", `作業場所（${op.path}）の所属を判定できないため、置き換えられません`, [guideResume], ["配置先（.worktree/）やその親がシンボリックリンクなどのため、作業場所を確定できません。"]);
     }
     if (op.via === "worktree" && (op.path === undefined || op.path === null || resolve(op.path) !== resolve(wt)))
-      return denied("gate-outside-placement", `作業場所（${op.path ?? "不明"}）は BRW の再開先（${wt}）ではないため、置き換えられません`, [resumeCmd], [`${BRW_RUN} resume は本体の .worktree/ の配下か、そのブランチの既存の worktree を使います。`]);
+      return deny("gate-outside-placement", `作業場所（${op.path ?? "不明"}）は BRW の再開先（${wt}）ではないため、置き換えられません`, [guideResume], [`${BRW_RUN} resume は本体の .worktree/ の配下か、そのブランチの既存の worktree を使います。`]);
     const notes = [
       "既存の開発ブランチの再開として brw resume を実行します。リモートに更新があれば取り込みます。",
       `作業場所をブランチの worktree（${wt}）に移しました。続けて、この worktree で作業してください。`,
@@ -237,7 +257,7 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved }) {
     if (facts.trackedChanges > 0 || facts.untrackedChanges > 0) notes.push(`未コミットの変更（追跡済み ${facts.trackedChanges} 件・未追跡 ${facts.untrackedChanges} 件）は元の作業ツリー（${dir}）に残ります。`);
     const conclusion = `ブランチ '${branch}' への切り替えを BRW の再開に置き換えました`;
     const text = successText(conclusion, notes[1]);
-    return { verdict: "rewrite", command: `${resumeCmd} && cd ${shellQuote(wt)} && printf '%s\\n' ${shellQuote(text)}`, reason: conclusion, notice: notes, createCommand: resumeCmd, worktree: wt, branchOnly: false };
+    return { verdict: "rewrite", command: `${execResume} && cd ${shellQuote(wt)} && printf '%s\\n' ${shellQuote(text)}`, reason: conclusion, notice: notes, createCommand: execResume, guideCommand: guideResume, direct, worktree: wt, branchOnly: false };
   };
 
   // 指定の形（switch -c・checkout -b・branch・worktree add -b の各形だけを扱う）
@@ -271,7 +291,7 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved }) {
 
   // 配置先のパスの生の入力に `..` があれば、正規化（resolve）の前に判定できないとして止める（2026-11-28 の更新。要件 5.1）
   if (op.via === "worktree" && typeof operands[0] === "string" && hasParentSegment(operands[0]))
-    return denied("gate-unresolved", "配置先のパスに `..` を含むため、作業場所を確定できず、置き換えられません", [cmd()], ["`..` を含まない形で、配置先（`.worktree/<名前>`）のパスを指定してください。"]);
+    return deny("gate-unresolved", "配置先のパスに `..` を含むため、作業場所を確定できず、置き換えられません", [cmd()], ["`..` を含まない形で、配置先（`.worktree/<名前>`）のパスを指定してください。"]);
 
   // 開始点と、ブランチ名の位置
   let start = null;
@@ -305,50 +325,58 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved }) {
   // ブランチ名は宣言の開発ブランチとして有効なものだけ（接頭辞は補わない）
   const cls = branch ? classifyBranch(config, branch) : "undeclared";
   if (!safe(branch) || cls !== "development") {
-    if (cls === "protected" || cls === "base") return denied("gate-name-invalid", `'${branch}' は${cls === "protected" ? "保護ブランチ" : "恒常的な分岐元"}のため、作業ブランチとして作れません`, [cmd()], ["保護ブランチと分岐元は作業ブランチの名前にできません。"]);
+    if (cls === "protected" || cls === "base") return deny("gate-name-invalid", `'${branch}' は${cls === "protected" ? "保護ブランチ" : "恒常的な分岐元"}のため、作業ブランチとして作れません`, [cmd()], ["保護ブランチと分岐元は作業ブランチの名前にできません。"]);
     const why = safe(branch) ? checkName(config, branch) ?? `'${branch}' は workBranches（${config.workBranches.join(", ")}）に一致しません。` : "記号や空白を含む名前は置き換えません。";
-    return denied("gate-name-invalid", `ブランチ名 '${branch ?? ""}' は作業ブランチの命名規則に合わないため、置き換えられません`, [cmd()], [why, `接頭辞（dev/ など）は補いません。宣言の作業ブランチと命名規則に合う名前で、${BRW_RUN} create を実行してください。`]);
+    return deny("gate-name-invalid", `ブランチ名 '${branch ?? ""}' は作業ブランチの命名規則に合わないため、置き換えられません`, [cmd()], [why, `接頭辞（dev/ など）は補いません。宣言の作業ブランチと命名規則に合う名前で、${BRW_RUN} create を実行してください。`]);
   }
   const existing = facts.branchExists(branch);
-  if (existing.local || existing.origin) return denied("gate-action-unsupported", `ブランチ '${branch}' は既に存在するため、作成ではなく再開です`, [`cd ${shellQuote(main)} && node ${shellQuote(BRW_CLI)} resume ${shellQuote(branch)}`], [`既存のブランチの再開は ${BRW_RUN} resume で行ってください。`]);
+  if (existing.local || existing.origin) return deny("gate-action-unsupported", `ブランチ '${branch}' は既に存在するため、作成ではなく再開です`, [guideResume], [`既存のブランチの再開は ${BRW_RUN} resume で行ってください。`]);
 
   // 配置先（本体の .worktree/ の配下。brw create が作る場所と一致すること）
   const base = config.baseBranch;
   const wt = placementOf(main, branch);
   // 配置先そのものを判定できない（シンボリックリンクなど）ときは、worktree を作る前に止める（要件 5.1）
   if (placementZone(main, wt) === "unknown")
-    return denied("gate-unresolved", "配置先の状態を判定できないため、置き換えられません", [cmd()], ["配置先（.worktree/）やその親がシンボリックリンクなどのため、作業場所を確定できません。"]);
+    return deny("gate-unresolved", "配置先の状態を判定できないため、置き換えられません", [cmd()], ["配置先（.worktree/）やその親がシンボリックリンクなどのため、作業場所を確定できません。"]);
   if (op.via === "worktree" && op.path !== undefined && op.path !== null) {
     const pathZone = placementZone(main, resolve(op.path));
-    if (pathZone === "legacy") return legacyDeny(main, branch, op.path, cmd());
-    if (pathZone === "unknown") return denied("gate-unresolved", `作業場所（${op.path}）の所属を判定できないため、置き換えられません`, [cmd()], ["配置先（.worktree/）やその親がシンボリックリンクなどのため、作業場所を確定できません。"]);
+    if (pathZone === "legacy") return legacyDeny(deny, direct, main, branch, op.path, cmd());
+    if (pathZone === "unknown") return deny("gate-unresolved", `作業場所（${op.path}）の所属を判定できないため、置き換えられません`, [cmd()], ["配置先（.worktree/）やその親がシンボリックリンクなどのため、作業場所を確定できません。"]);
   }
   if (op.via === "worktree" && (op.path === undefined || op.path === null || resolve(op.path) !== resolve(wt)))
-    return denied("gate-outside-placement", `作業場所（${op.path ?? "不明"}）は BRW の配置先（${wt}）ではないため、置き換えられません`, [cmd()], [`BRW は本体の .worktree/ の配下にだけ worktree を作ります。${BRW_RUN} create で作ってください。`]);
+    return deny("gate-outside-placement", `作業場所（${op.path ?? "不明"}）は BRW の配置先（${wt}）ではないため、置き換えられません`, [cmd()], [`BRW は本体の .worktree/ の配下にだけ worktree を作ります。${BRW_RUN} create で作ってください。`]);
 
   // 開始点は分岐元（baseBranch か origin/baseBranch）に限る。現在のブランチから作る操作は分岐元からの作成と結果が違う
   if (start === null) {
     if (facts.currentBranch !== base) {
       const cur = facts.currentBranch;
-      return denied("gate-start-unsupported", `現在のブランチ（${cur ?? "なし"}）から分岐する操作のため、置き換えられません`, [safe(cur) ? cmd(` --base ${shellQuote(cur)}`) : cmd()], [`brw create は分岐元（${base}）から作ります。結果が変わるため、置き換えません。`, safe(cur) ? `分岐元を ${cur} にするなら --base で指定してください。` : `分岐元を指定しない作成は、${BRW_RUN} create の既定（分岐元）だけです。`]);
+      return deny("gate-start-unsupported", `現在のブランチ（${cur ?? "なし"}）から分岐する操作のため、置き換えられません`, [safe(cur) ? cmd(` --base ${shellQuote(cur)}`) : cmd()], [`brw create は分岐元（${base}）から作ります。結果が変わるため、置き換えません。`, safe(cur) ? `分岐元を ${cur} にするなら --base で指定してください。` : `分岐元を指定しない作成は、${BRW_RUN} create の既定（分岐元）だけです。`]);
     }
   } else if (start !== base && start !== `origin/${base}`) {
     const b = start.replace(/^origin\//, "");
     const e = safe(b) ? facts.branchExists(b) : { local: false, origin: false };
     const isBranch = e.local || e.origin;
-    return denied("gate-start-unsupported", `開始点 '${start}' は分岐元（${base}）ではないため、置き換えられません`, [isBranch ? cmd(` --base ${shellQuote(b)}`) : cmd()], [isBranch ? `--base で ${b} を指定すると、同じ開始点から作れます。` : "開始点がコミットなどの場合、brw create では指定できません。分岐元から作ってください。"]);
+    return deny("gate-start-unsupported", `開始点 '${start}' は分岐元（${base}）ではないため、置き換えられません`, [isBranch ? cmd(` --base ${shellQuote(b)}`) : cmd()], [isBranch ? `--base で ${b} を指定すると、同じ開始点から作れます。` : "開始点がコミットなどの場合、brw create では指定できません。分岐元から作ってください。"]);
   }
 
   // 追跡済みの未コミットの変更は、ブランチを切り替える作成だけ移さず拒否する（git branch は作業ツリーに触れないので置き換える）
   if (facts.trackedChanges > 0 && op.branchOnly !== true) {
-    return denied("gate-dirty", "追跡済みのファイルに未コミットの変更があるため、置き換えられません", [cmd()], [
+    return deny("gate-dirty", "追跡済みのファイルに未コミットの変更があるため、置き換えられません", [cmd()], [
       "変更を新しい worktree へ持ち越すなら、同じ作成に --carry を足してください（変更は元の作業ツリーから取り除かれます）。",
     ]);
   }
 
-  // 置き換え: brw create の実行、作業場所の移動、案内の表示をつないだコマンド
+  // 素の作成（switch -c・checkout -b）は書き換えず拒否し、実行できる 1 件を案内する（brw-core-slim 3.2・U5）。
+  // 名前は上で宣言の開発ブランチとして確認済み（SAFE_VALUE の文字だけ）なので、引用せずに示す
+  if (sub === "switch" || sub === "checkout") {
+    // 対象の作業ディレクトリ（cd や -C で指した先）が、今いる場所と違うときは、その場所へ移す 1 件にする（対象を落とすと別のリポジトリで作られる）
+    // 対象を確定できないときは、対象を書かない brw check の 1 件にする（deny の判定は変えない）
+    return deny("gate-plain-create", `ブランチ '${branch}' の素の作成（git ${sub}）は、BRW の作成に置き換えず止めます`, [creatable && direct ? `${BRW_RUN} create ${branch}` : `${BRW_RUN} check`], ["作業場所と分岐元は BRW の作成が決めるため、次の 1 件で作ってください（書き換えは行いません）。"]);
+  }
+
+  // 置き換え: brw create の実行、作業場所の移動、案内の表示をつないだコマンド（branch・worktree add -b の作成だけ）
   const branchOnly = op.branchOnly === true;
-  const createCommand = cmd();
+  const createCommand = execCreate;
   const notes = [
     // brw create は fetch 後の最新の origin/<分岐元> から作る。ローカルの分岐元が古くても、この点は元の git switch -c と違うので案内する
     `分岐元は、brw create が選ぶ開始点（取得できた最新の origin/${base} の先端。取得できないときは、手元に残っている origin/${base}、無ければ手元の ${base}）から作ります。`,
@@ -364,7 +392,7 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved }) {
   const print = `printf '%s\\n' ${shellQuote(text)}`;
   // branchOnly は作業場所を変えないようサブシェルで実行する（cd が呼び出し側に残らない）。それ以外は worktree へ移動してから案内を表示する
   const replaced = branchOnly ? `( ${createCommand} && ${print} )` : `${createCommand} && cd ${shellQuote(wt)} && ${print}`;
-  return { verdict: "rewrite", command: replaced, reason: conclusion, notice: notes, createCommand, worktree: workdir, branchOnly };
+  return { verdict: "rewrite", command: replaced, reason: conclusion, notice: notes, createCommand, guideCommand: cmd(), direct, worktree: workdir, branchOnly };
 }
 
 /**
@@ -377,6 +405,7 @@ function planCore({ command, op, config, facts, hasLeadingCd, unresolved }) {
  * @param {object|null} input.facts gatherFacts の結果（null は確定できない）
  * @param {boolean} [input.hasLeadingCd] 先頭が `cd <dir> &&` か
  * @param {string[]} [input.unresolved] 分類で確定できなかった理由
+ * @param {string} [input.here] 今いる作業ディレクトリ（フックの cwd・guard の cwd）。操作の対象と違うときは、案内に対象の cd を含める
  * @returns {{verdict: "rewrite", command: string, reason: string, notice: string[]} | {verdict: "deny", code: string, reason: string}}
  */
 export function planGate(input) {
@@ -384,11 +413,15 @@ export function planGate(input) {
   if (!op || op.kind !== "create") throw new Error("ゲートの計画には作成の操作（kind: create）が必要です");
   const plan = planCore({ ...input, unresolved: input.unresolved ?? op.unresolved ?? [], facts: facts ?? null, hasLeadingCd: input.hasLeadingCd === true });
   if (plan.verdict !== "rewrite" || host === "claude") return plan;
-  // Claude Code 以外は入力を書き換えられない。同じ作成と作業場所の移動を、次のコマンドとして示す拒否にする
+  // 直接の形でないときは、対象を移す形を案内に出さず brw check の 1 件にする（要件 3.4・brw-core-slim 3.2 追記）
+  if (!plan.direct) return denied("gate-host-no-rewrite", `この環境（${host}）では操作を書き換えられないため、置き換えず拒否します`, [`${BRW_RUN} check`], [
+    `元の操作の対象は確認していないため、brw check で確かめてください。`,
+  ]);
+  // Claude Code 以外は入力を書き換えられない。同じ作成と作業場所の移動を、次のコマンドとして示す拒否にする（今いる場所で実行する形）
   // branchOnly は作業場所を移さないので、案内を実行しても作業ディレクトリが変わらないようサブシェルで囲む（Claude の置き換えと同じ形）
   const cmdText = plan.worktree
-    ? `${plan.createCommand} && cd ${shellQuote(plan.worktree)}`
-    : plan.branchOnly ? `( ${plan.createCommand} )` : plan.createCommand;
+    ? `${plan.guideCommand} && cd ${shellQuote(plan.worktree)}`
+    : plan.branchOnly ? `( ${plan.guideCommand} )` : plan.guideCommand;
   return denied("gate-host-no-rewrite", `この環境（${host}）では操作を書き換えられないため、置き換えず拒否します`, [cmdText], [
     "この環境では元の操作を BRW の手順に書き換えられません。次のコマンドを実行してください。",
     "次のコマンドは、Claude Code で置き換えた場合と同じ作成と作業場所の移動を行います。",
@@ -410,7 +443,8 @@ const realOf = (p) => {
 
 // 2 つのパスが同じディレクトリ（実体）を指すか。どちらかを解決できないときは同じとは見なさない
 function sameDirectory(a, b) {
-  try { return realpathSync(a) === realpathSync(b); } catch { return false; }
+  // realpathSync.native は、`..` をシンボリックリンクの先から解決する（JS 版は字句的に解決して Git と違う結果になる）
+  try { return realpathSync.native(a) === realpathSync.native(b); } catch { return false; }
 }
 
 // 作業ディレクトリのリポジトリの状態。git が「リポジトリではない」と答えたときだけ outside。実行の失敗・権限などは unresolved（確定できない）
@@ -431,6 +465,10 @@ function repoOf(cwd) {
  * @returns {{verdict: "pass"} | {verdict: "deny", code: "gate-enter-name"|"gate-enter-path"|"gate-enter-legacy"|"gate-enter-unresolved", reason: string}}
  */
 export function judgeEnterWorktree(input, cwd) {
+  // 2 行目の直接の形は、repo の根が分かってから決まる。根が分からないまま例外になったときは直接の形にしない。
+  // catch も同じ出口を使うため、enterDeny は try の外（関数の先頭）で宣言する
+  let direct = false;
+  const enterDeny = (code, conclusion, commands, notes) => enterDenied(code, conclusion, direct ? commands : [`${BRW_RUN} check`], direct ? notes : [`${notes[0]}（${UNCONFIRMED}）`]);
   try {
     if (typeof cwd !== "string" || cwd === "" || !isAbsolute(cwd) || !existsSync(cwd))
       return enterDenied("gate-enter-unresolved", "作業場所を確定できないため、EnterWorktree を止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["作業ディレクトリを確定できません。git リポジトリの中で、brw create または brw resume で作業場所を用意してください。"]);
@@ -438,19 +476,21 @@ export function judgeEnterWorktree(input, cwd) {
     if (repo.state === "outside") return { verdict: "pass" }; // リポジトリの外
     if (repo.state !== "inside") return enterDenied("gate-enter-unresolved", "git の状態を確認できないため、EnterWorktree を止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["git を実行できない、またはリポジトリの状態を読めません。git の状態を確認してから、brw create または brw resume で作業場所を用意してください。"]);
     const root = repo.root;
+    // 案内の 2 行目（実行形）は、今いる場所（cwd）と repo の根が同じ実体のときだけ直接の形にする（brw-core-slim 3.2 追記）
+    direct = sameDirectory(cwd, root);
     const { config, error } = loadConfig(root);
-    if (error) return enterDenied("gate-enter-unresolved", "宣言ファイルが不正で規則を確認できないため、EnterWorktree を止めます", [`node ${shellQuote(BRW_CLI)} check`], [error.split("\n")[0], "宣言ファイルを修正してから再実行してください。"]);
+    if (error) return enterDeny("gate-enter-unresolved", "宣言ファイルが不正で規則を確認できないため、EnterWorktree を止めます", [`node ${shellQuote(BRW_CLI)} check`], [error.split("\n")[0], "宣言ファイルを修正してから再実行してください。"]);
     if (!config) return enabledInRepo(root)
-      ? enterDenied("gate-enter-unresolved", "BRW の導入設定はありますが宣言ファイルがなく、規則を確認できないため、EnterWorktree を止めます", [`node ${shellQuote(BRW_CLI)} check`], ["宣言ファイルを作成するか、導入設定を復旧してください。"])
+      ? enterDeny("gate-enter-unresolved", "BRW の導入設定はありますが宣言ファイルがなく、規則を確認できないため、EnterWorktree を止めます", [`node ${shellQuote(BRW_CLI)} check`], ["宣言ファイルを作成するか、導入設定を復旧してください。"])
       : { verdict: "pass" }; // 未導入のリポジトリ
     const list = worktrees(root);
     const main = list[0]?.path ?? null;
-    if (main === null) return enterDenied("gate-enter-unresolved", "本体の作業ツリーを確定できないため、EnterWorktree を止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["git の状態を読めません。git リポジトリの中で実行してください。"]);
+    if (main === null) return enterDeny("gate-enter-unresolved", "本体の作業ツリーを確定できないため、EnterWorktree を止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["git の状態を読めません。git リポジトリの中で実行してください。"]);
 
     // 入力の無い呼び出し（名前なしの作成）は空として扱う。オブジェクト以外は対象を確定できない
     const obj = input === undefined || input === null ? {} : input;
     if (typeof obj !== "object" || Array.isArray(obj))
-      return enterDenied("gate-enter-unresolved", "EnterWorktree の入力から対象を確定できないため、止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["入力はオブジェクト（name または path）で指定してください。"]);
+      return enterDeny("gate-enter-unresolved", "EnterWorktree の入力から対象を確定できないため、止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["入力はオブジェクト（name または path）で指定してください。"]);
     const name = obj.name;
     const path = obj.path;
     // 明示された null は指定とみなし、型の検査で拒否する（未指定の undefined だけが「無い」）
@@ -458,9 +498,9 @@ export function judgeEnterWorktree(input, cwd) {
     const hasPath = path !== undefined;
     const valid = (v) => typeof v === "string" && v.trim() !== "" && !/[\0\r\n]/.test(v);
     if ((hasName && !valid(name)) || (hasPath && !valid(path)))
-      return enterDenied("gate-enter-unresolved", "EnterWorktree の入力から対象を確定できないため、止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["name と path は空でない文字列で指定してください。BRW の worktree へは、path にそのパスを指定します。"]);
+      return enterDeny("gate-enter-unresolved", "EnterWorktree の入力から対象を確定できないため、止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["name と path は空でない文字列で指定してください。BRW の worktree へは、path にそのパスを指定します。"]);
     if (hasName && hasPath)
-      return enterDenied("gate-enter-unresolved", "EnterWorktree に name と path の両方が指定されているため、対象を確定できません", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["name（新規作成）と path（既存の worktree へ移動）は同時に指定できません。BRW の worktree へ入るには path だけを指定してください。"]);
+      return enterDeny("gate-enter-unresolved", "EnterWorktree に name と path の両方が指定されているため、対象を確定できません", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["name（新規作成）と path（既存の worktree へ移動）は同時に指定できません。BRW の worktree へ入るには path だけを指定してください。"]);
 
     if (!hasPath) {
       // 新しい worktree の作成（name 指定、または名前なし）。brw create の後に path 指定で入る 2 手を案内する
@@ -470,18 +510,18 @@ export function judgeEnterWorktree(input, cwd) {
       const reasonLine = branch === "<名前>"
         ? `作業ブランチの名前は、宣言の作業ブランチ（${config.workBranches.join(", ")}）と命名規則${config.namePattern ? `（${config.namePattern}）` : ""}に合う名前にしてください。`
         : `作成された worktree（${wt}）へは、続けて cd で移れます。`;
-      return enterDenied("gate-enter-name", "EnterWorktree による worktree の作成は、BRW の命名規則と分岐元を通らないため、止めます", [
+      return enterDeny("gate-enter-name", "EnterWorktree による worktree の作成は、BRW の命名規則と分岐元を通らないため、止めます", [
         branch === "<名前>" ? `${BRW_RUN} check` : `cd ${shellQuote(root)} && node ${shellQuote(BRW_CLI)} create ${shellQuote(branch)}`,
       ], [reasonLine]);
     }
 
     // path 指定: 生の入力の `..` は正規化（resolve）の前に検査し、判定できないとして止める（要件 2.4）
     if (hasParentSegment(path))
-      return enterDenied("gate-enter-unresolved", "EnterWorktree の path に `..` を含むため、対象を確定できないため止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`, ENTER_CD_ALT], ["path は `..` を含まない形で、配置先（.worktree/<名前>）の worktree を指定してください。"]);
+      return enterDeny("gate-enter-unresolved", "EnterWorktree の path に `..` を含むため、対象を確定できないため止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`, ENTER_CD_ALT], ["path は `..` を含まない形で、配置先（.worktree/<名前>）の worktree を指定してください。"]);
     const abs = isAbsolute(path) ? path : resolve(cwd, path);
     const target = realOf(abs);
     const entry = list.slice(1).find((w) => realOf(w.path) === target);
-    const pathDenied = (cause) => enterDenied("gate-enter-path", `指定された場所（${sanitize(String(path))}）は BRW の作業ブランチの worktree ではないため、EnterWorktree を止めます`, [
+    const pathDenied = (cause) => enterDeny("gate-enter-path", `指定された場所（${sanitize(String(path))}）は BRW の作業ブランチの worktree ではないため、EnterWorktree を止めます`, [
       `cd ${shellQuote(root)} && node ${shellQuote(BRW_CLI)} resume <ブランチ>`,
       "EnterWorktree を path に、brw resume が示した worktree を指定して呼ぶ",
     ], [
@@ -489,7 +529,7 @@ export function judgeEnterWorktree(input, cwd) {
       `既存の作業ブランチへ入るときは、${BRW_RUN} resume でその worktree を用意してから、path に指定してください。新しく作るときは ${BRW_RUN} create <名前> を使います。`,
     ]);
     // 所属が判定できないときの拒否（配置先やその親がシンボリックリンクなど）。一覧に載るかどうかに関わらず同じ案内にする
-    const unresolvedZone = () => enterDenied("gate-enter-unresolved", "配置先の状態を判定できないため、EnterWorktree を止めます（シンボリックリンクなど）", [`node ${shellQuote(BRW_CLI)} check`, ENTER_CD_ALT], [`配置先（.worktree/）やその親がシンボリックリンクなどのため、worktree の所属を確定できません。${BRW_RUN} check で導入の状態を確かめてから、作業場所を用意してください。`]);
+    const unresolvedZone = () => enterDeny("gate-enter-unresolved", "配置先の状態を判定できないため、EnterWorktree を止めます（シンボリックリンクなど）", [`node ${shellQuote(BRW_CLI)} check`, ENTER_CD_ALT], [`配置先（.worktree/）やその親がシンボリックリンクなどのため、worktree の所属を確定できません。${BRW_RUN} check で導入の状態を確かめてから、作業場所を用意してください。`]);
     // 一覧に無い場所は、worktree ではないため原則は従来の拒否。ただし所属を判定できない構成（シンボリックリンクなど）は判定不能として止める（要件 5.1）
     if (!entry) return placementZone(main, abs) === "unknown" ? unresolvedZone() : pathDenied("git の worktree 一覧に載っていません");
     // 一覧に載る worktree の所属（4 値）で分ける。判定できないときは止め、旧置き場は専用の拒否にする
@@ -498,7 +538,7 @@ export function judgeEnterWorktree(input, cwd) {
     if (zone === "legacy") {
       // 旧パス・新しい配置先・移動の手順（placement の案内）を載せる。ブランチが無いときは場所の名前で新しい配置先を示す
       const g = legacyMoveGuidance(main, entry.branch ?? basename(entry.path), entry.path);
-      return enterDenied("gate-enter-legacy", `指定された場所（${sanitize(String(path))}）は旧置き場の worktree のため、EnterWorktree を止めます`, [g.next[1]], [
+      return enterDeny("gate-enter-legacy", `指定された場所（${sanitize(String(path))}）は旧置き場の worktree のため、EnterWorktree を止めます`, [g.next[1]], [
         `ロックされているときは先に ${g.next[0]}、移したあとは ${g.next[2]} を実行してください。`,
       ]);
     }
@@ -508,6 +548,6 @@ export function judgeEnterWorktree(input, cwd) {
       : `使用中のブランチ '${entry.branch}' は宣言の開発ブランチではありません`;
     return pathDenied(cause);
   } catch {
-    return enterDenied("gate-enter-unresolved", "EnterWorktree の判定で内部エラーが起きたため、止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], [`判定を完了できませんでした。${BRW_RUN} create または ${BRW_RUN} resume で作業場所を用意してください。`]);
+    return enterDeny("gate-enter-unresolved", "EnterWorktree の判定で内部エラーが起きたため、止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], [`判定を完了できませんでした。${BRW_RUN} create または ${BRW_RUN} resume で作業場所を用意してください。`]);
   }
 }

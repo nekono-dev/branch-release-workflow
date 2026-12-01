@@ -836,7 +836,7 @@ function guard(args) {
   // 作成・再開・PR 作成を含むコマンドは、共通の判定（フックと同じ）が拒否したら、拒否の code によらず止める。
   // それ以外（commit・push だけ）は従来の判定へ進み、出力と終了コードを変えない
   const denial = denyOfCommand(args[0], process.cwd());
-  if (denial && denial.kinds.some((k) => GUARD_OP_KINDS.includes(k))) {
+  if (denial && (denial.kinds.some((k) => GUARD_OP_KINDS.includes(k)) || denial.branchUnparsed === true)) {
     console.log(`[deny] ${denial.reason}`);
     process.exit(1);
   }

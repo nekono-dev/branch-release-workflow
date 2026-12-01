@@ -90,7 +90,17 @@ export const runGuidanceChecks = async (eq) => {
   eq("guidance/(b) 結論の GitHub トークンは伏せられ、元の値は出ない", secretOut === null ? null : secretOut.includes("ghp_ZZZZZZZZZZZZ"), false);
   eq("guidance/(b) 補足の URL の資格情報は伏せられ、元の値は出ない", secretOut === null ? null : secretOut.includes("pass123"), false);
   eq("guidance/(b) コマンドの URL の資格情報は伏せられ、元の値は出ない（コマンドは残る）", secretOut === null ? null : [secretOut.includes("ghp_abcdefgh12345678"), secretOut.includes("alice:")], [false, false]);
-  eq("guidance/(b) 伏せ字が入ったコマンドは、そのまま 2 行目に残る（形は保つ）", linesOf(secretOut)?.[1] ?? null, "次に実行: git push https://***@github.com/o/r dev/x");
+  // 伏せ字で文字列が変わるコマンドは、実行できる形を保てないため案内に使わず、brw check の 1 件にする（レビュー 2 回目）
+  eq("guidance/(b) 伏せ字で変わるコマンドは、2 行目を brw check の 1 件にする（*** を含む別の形にしない）", linesOf(secretOut)?.[1] ?? null, CHECK_LINE);
+  eq("guidance/(b) 伏せ字で変わるコマンドの 2 行目に、*** を含まない", (linesOf(secretOut)?.[1] ?? "").includes("***"), false);
+  // 伏せ字が無いコマンドは、従来どおり形を保つ（回帰）
+  eq("guidance/(b) 伏せ字の無いコマンドは、そのまま 2 行目に残る（回帰）", linesOf(render({ line: LINE, command: "git push https://github.com/o/r dev/x", reason: REASON }))?.[1] ?? null, "次に実行: git push https://github.com/o/r dev/x");
+  // 対象パスに資格情報らしい語（ghp_...）を含むディレクトリ名のコマンドも、check にする（*** を含む別のディレクトリを指さない）
+  const tokenDirCmd = "cd '/tmp/ghp_abcdefgh12345678x' && node '/opt/brw/scripts/brw.mjs' create dev/foo";
+  eq("guidance/(d) 対象パスに ghp_ トークン様の語を含むコマンドは、2 行目を brw check の 1 件にする", linesOf(render({ line: LINE, command: tokenDirCmd, reason: REASON }))?.[1] ?? null, CHECK_LINE);
+  // 承認の案内も、伏せ字で変わるコマンドは「案内できません」の経路に落とす
+  const approvalRedacted = typeof mod.renderApproval === "function" ? mod.renderApproval({ line: "承認が要ります", reason: "利用者が確認してください", command: "git push https://alice:ghp_abcdefgh12345678@github.com/o/r dev/x" }) : "";
+  eq("guidance/(e) 承認の案内は、伏せ字で変わるコマンドを案内できないことと brw check を示す", [approvalRedacted.split("\n")[0].includes("承認用のコマンドを案内できません"), approvalRedacted.split("\n")[1] ?? null], [true, CHECK_LINE]);
 
   // ---- (c): 長すぎる入力は切り詰められる ----
   const longLine = "あ".repeat(600);

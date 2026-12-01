@@ -42,9 +42,10 @@
   - _Depends: 2.1_
   - _Requirements: 2.1, 2.4, 2.5, 2.6_
 
-- [ ] 3.2 素のブランチ作成を deny にし、実行できる 1 件を案内する
+- [x] 3.2 素のブランチ作成を deny にし、実行できる 1 件を案内する
   - `git switch -c`・`git checkout -b` を deny にし、名前が `namePattern` に合うときは `brw create <名前>`、合わないか取り出せないときは `brw check` を案内する（完了の判定: 名前ありのとき 2 行目が実在する名前の `brw create` になり、プレースホルダを含まない）
   - 書き換え（`updatedInput`）は行わない（完了の判定: 応答に書き換えの項目が無い）
+  - 案内の `create` は、対象を移す構文（`cd`・`git -C`・複合コマンド・展開・解析できない形）を再現せず、「単独の `git switch -c <名前>`・`git checkout -b <名前>` で、今いる場所（フックの cwd・`guard` の cwd）が実在し、操作の対象と同じ場所と確認できるとき」だけ、今いる場所で実行する `brw create <名前>` を示す。それ以外（対象を移す構文・対象不明・今いる場所が不明）は、対象を確定できないとして 2 行目を `brw check` にする（要件 3.4）。理由は 1 行で、元の対象は確認していないことを示す（完了の判定: `cd a && git switch -c x`・`git -C a switch -c x`・複数の `-C`・シンボリックリンクと `..`・`CDPATH` ありの `cd a` はすべて `brw check`。通常の同じ場所は有効な `create`）
   - _Boundary: C1 判定器_
   - _Requirements: 1.2, 3.2, 3.4_
 
@@ -67,6 +68,7 @@
 - [ ] 4. ホストの入口と guard を判定器に接続する
 - [ ] 4.1 `agent-hooks.mjs` には、ホストの入出力の変換だけを残す
   - 判定の本体の移動は 3.1 で済んでいる。ここでは、`agent-hooks.mjs` にホストの入出力の変換（`responseOf`・`HOST_EVENTS`）と PostToolUse・Stop だけが残り、規則を持たないことを確かめ、判定の呼び出しを `decide` の結果の受け取りに整える（完了の判定: `agent-hooks.mjs` が規則を持たず、判定の結果を decide から受け取る）
+  - 素の作成以外に残っている書き換えの経路（`git switch <既存の開発ブランチ>` の再開への置き換え、`git branch <名前>`、`git worktree add -b` の置き換え。`branch-gate.mjs` の rewrite・`planResume`・`successText`、`agent-hooks.mjs` の `responseOf` の `updatedInput` の分岐、`gate-host-no-rewrite`）を削除し、設計 U5・C3 に合わせて、deny と 1 件の案内（再開は `brw resume <ブランチ>`、作成は `brw create <名前>`、取り出せないときは `brw check`）にする。応答に `updatedInput` を出す経路が残らないことを試験する（完了の判定: Claude と Codex の応答に書き換えの項目が無く、`responseOf` が `updatedInput` を持たない。再開・`git branch`・`git worktree add -b` の各入力が deny と 1 件の案内になる）
   - _Boundary: C3 ホストの入口_
   - _Depends: 3.1_
   - _Requirements: 2.1, 2.3, 2.7, 7.3_
@@ -280,3 +282,6 @@
 - 3.1 の記録（2026-12-01）: 独立レビュー（Codex）が 3 回続けて、例外時の判定の別の抜け道を指摘した。原因調査（Codex）の結論: 「無関係」を禁止の列挙で見分ける方針が原因で、未知の操作を許可していた。確実な読み取りの許可リストだけを通し、それ以外を止める方式（案 A）に直す。要件 2.5（止める側に倒す）の範囲内で、人間の判断は不要。
 - 3.1 の追記（2026-12-01）: 4 回目の独立レビューが、Git の設定依存（外部 diff・textconv・リモートヘルパー）で別プログラムが起動しうると指摘した。コマンドの文字列だけで Git の読み取りの安全性は保証できないため、例外時は `git`・`gh` をすべて止める方式に単純化した（要件 2.5 の安全側の原則の範囲内。タスクの旧い文面「読み取りは止まらない」は、Git の読み取りについては緩める）。例外は内部エラーの異常時に限られ、案内は理由と `brw check` の 1 件。
 - 3.1 の追記 2（2026-12-01）: 6 回目の独立レビューが、例外時に `other-mcp`（識別できない MCP）と `Agent`・`Skill` などの委任系ツールが pass になる点を指摘した。例外時の方針を、ツールの種類にも一貫して適用する: 通すのは、読み取り専用の既知のツール（`Read`・`Glob`・`Grep`・`LS`・`TodoWrite`）と、Bash の少数の許可形だけ。それ以外のすべてのツール（MCP 全般、`Agent`・`Task`・`Skill`・`Write`・`Edit`・`NotebookEdit`・`WebFetch`・未知のツール）は止め、理由と `brw check` の 1 件を示す。例外は内部エラーの異常時に限る。
+- 3.2 の記録（2026-12-01）: 素の `git switch -c`・`git checkout -b` は両入口で deny（コード `gate-plain-create`）にした。素の作成以外の書き換え（再開・`git branch`・`git worktree add -b`）は 3.2 の範囲外で、4.1 に廃止を追記した。独立レビュー（Codex）の指摘: 拒否の案内が、対象のディレクトリ（`cd <dir> &&`・`git -C <dir>`）を落とすと、別の場所で実行されうる。
+- 3.2 の追記（2026-12-01）: 独立レビュー（Codex）が 3 回続けて、案内の対象ディレクトリの食い違い（対象を落とす／`..` とシンボリックリンク／伏せ字／`CDPATH`）を別々に指摘した。原因調査の結論: 「元のコマンドの `cd`・`-C` のシェルでの意味を再現して対象を確定する」方針が原因で、例外を足しても収束しない。対象を移す構文は再現せず `brw check` にする方針に直す（要件 3.4 の範囲内。人間の判断は不要）。`targetMatches`・`targetVerified` の再現処理は整理する。
+- 3.2 の完了の記録（2026-12-01）: 独立レビュー 8 回（Codex）と原因調査 1 回を経た。教訓: (1) 案内の「対象ディレクトリ」を、元のコマンドの `cd`・`git -C` の意味を再現して確定する方針は収束しない。対象を移す構文は `brw check` にする。(2) `brw guard` は、フックと別の判定の入口（`denyOfCommand`）を持つため、フックだけを直すと抜けが出る。実装者が `env -C /other git switch -c` が `guard` を通る既存の不具合を見つけて直した。`guard` を `decide` に接続する 4.3 で、判定の入口を 1 つにする。4.3 の試験に、次の入力を入れること: `env -C /other git --work-tree /other switch -c dev/foo`・`env -C /other git --git-dir /other/.git switch -c dev/foo`・`git -c core.x=1 --work-tree /x checkout -b dev/foo`・`sudo git --work-tree /x switch -c dev/foo`、止めてはいけない入力 `git branch --list`・`git checkout main -- file`・`git worktree list`・`git switch dev/foo`。暫定の過剰拒否（`env -C /tmp git log --grep switch` が `guard` で止まる）は、4.3 の統一で解消を確認する。

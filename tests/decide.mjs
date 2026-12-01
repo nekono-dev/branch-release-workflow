@@ -1,7 +1,7 @@
 // 判定器 decide.mjs（brw-core-slim 3.1）の試験。selftest.mjs から呼ばれる。
 // 移動の前に採った既存のフックの判定（golden）と、decide が同じ 4 項目（verdict・code・reason・guidance）を返すことを確かめる。
 // 作業場所（リポジトリのパス・一時ディレクトリ）は正規化して比べる。実際の git の一時リポジトリだけを使う。
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { render } from "../scripts/guidance.mjs";
@@ -78,13 +78,13 @@ const GOLDEN = {
   "switch-c-valid": {
     "verdict": "deny",
     "code": "gate-start-unsupported",
-    "reason": "[branch-release-workflow] 現在のブランチ（dev/foo）から分岐する操作のため、置き換えられません\n次に実行: cd '<TMP>/work' && node '<BRW_DIR>/scripts/brw.mjs' create 'dev/new' --base 'dev/foo'\n理由: brw create は分岐元（develop）から作ります。結果が変わるため、置き換えません。",
+    "reason": "[branch-release-workflow] 現在のブランチ（dev/foo）から分岐する操作のため、置き換えられません\n次に実行: node '<BRW_DIR>/scripts/brw.mjs' create 'dev/new' --base 'dev/foo'\n理由: brw create は分岐元（develop）から作ります。結果が変わるため、置き換えません。",
     "guided": true
   },
   "checkout-b-invalid": {
     "verdict": "deny",
     "code": "gate-name-invalid",
-    "reason": "[branch-release-workflow] ブランチ名 'Feature_X' は作業ブランチの命名規則に合わないため、置き換えられません\n次に実行: cd '<TMP>/work' && node '<BRW_DIR>/scripts/brw.mjs' create 'Feature_X'\n理由: 'Feature_X' は workBranches（dev/*）に一致しません。",
+    "reason": "[branch-release-workflow] ブランチ名 'Feature_X' は作業ブランチの命名規則に合わないため、置き換えられません\n次に実行: node '<BRW_DIR>/scripts/brw.mjs' check\n理由: 'Feature_X' は workBranches（dev/*）に一致しません。",
     "guided": true
   },
   "pull-rebase-main": {
@@ -159,6 +159,156 @@ export const runDecideChecks = async (eq) => {
       // 案内のある判定は、guidance を描画した文字列が reason と同じになる
       const gok = g.guided ? d.guidance !== null && norm(render(d.guidance)) === g.reason : d.guidance === null;
       eq("decide enter-worktree-new: guidance（結論・コマンド・補足）が reason と一致する", gok, true);
+    } finally {
+      r.cleanup();
+    }
+  }
+  // 素の作成（switch -c・checkout -b）は書き換えず拒否し、2 行目に実行できる 1 件を示す（brw-core-slim 3.2・U5）
+  {
+    const r = repoOf({ branch: "develop" });
+    try {
+      const run = (command) => decide("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command }, cwd: r.dir });
+      // 正規化（norm）の後の BRW の実行形。リポジトリのパスは <BRW_DIR> に置き換わる
+      const brwRun = "node '<BRW_DIR>/scripts/brw.mjs'";
+      const matched = run("git switch -c dev/new");
+      eq("decide 3.2 実在する名前の素の作成: deny（gate-plain-create）で、書き換えの項目を持たない", [matched.verdict, matched.code, "command" in matched], ["deny", "gate-plain-create", false]);
+      eq("decide 3.2 実在する名前の素の作成: 2 行目は brw create <名前>（プレースホルダなし）", norm(matched.reason ?? "").split("\n")[1], `次に実行: ${brwRun} create dev/new`);
+      eq("decide 3.2 実在する名前の素の作成: guidance が reason と一致する", matched.guidance ? norm(render(matched.guidance)) === norm(matched.reason) : false, true);
+      const nameless = run("git switch -c");
+      eq("decide 3.2 名前を取り出せない git switch -c: deny で、2 行目は brw check", [nameless.verdict, norm(nameless.reason ?? "").split("\n")[1]], ["deny", `次に実行: ${brwRun} check`]);
+      const expanded = run("git checkout -b $X");
+      eq("decide 3.2 名前を取り出せない git checkout -b $X: deny で、2 行目は brw check", [expanded.verdict, norm(expanded.reason ?? "").split("\n")[1]], ["deny", `次に実行: ${brwRun} check`]);
+      eq("decide 3.2 素の作成の判定は、規則に合わない名前でも書き換えの項目を持たない", "command" in run("git checkout -b Feature_X"), false);
+    } finally {
+      r.cleanup();
+    }
+  }
+  // 3.2 追記: 案内の 2 行目（create）は、単独の git 操作で今いる場所と対象が同じときだけ cd なしで示す。それ以外は brw check の 1 件。
+  // Claude Code と Codex の両入口で同じ（フックの cwd が今いる場所）
+  {
+    const r = repoOf({ branch: "develop" });
+    try {
+      const sub = join(r.dir, "sub");
+      mkdirSync(sub);
+      const brwRun = "node '<BRW_DIR>/scripts/brw.mjs'";
+      const checkLine = `次に実行: ${brwRun} check`;
+      const createLine = `次に実行: ${brwRun} create dev/new`;
+      for (const host of ["claude", "codex"]) {
+        const at = (command, cwd = r.dir) => decide(host, "PreToolUse", { tool_name: "Bash", tool_input: { command }, cwd });
+        const line2 = (d) => norm(d.reason ?? "").split("\n")[1];
+        eq(`decide 3.2 追記 ${host}: 同じ場所の git switch -c は cd なしの create の 1 件`, line2(at("git switch -c dev/new")), createLine);
+        eq(`decide 3.2 追記 ${host}: 同じ場所の git checkout -b は cd なしの create の 1 件`, line2(at("git checkout -b dev/new")), createLine);
+        eq(`decide 3.2 追記 ${host}: 今いる場所が sub で対象も sub なら、cd なしの create の 1 件`, line2(at("git switch -c dev/new", sub)), createLine);
+        eq(`decide 3.2 追記 ${host}: cd sub && の形は brw check の 1 件`, [at("cd sub && git switch -c dev/new").verdict, line2(at("cd sub && git switch -c dev/new"))], ["deny", checkLine]);
+        eq(`decide 3.2 追記 ${host}: git -C sub の形は brw check の 1 件`, [at("git -C sub switch -c dev/new").verdict, line2(at("git -C sub switch -c dev/new"))], ["deny", checkLine]);
+        eq(`decide 3.2 追記 ${host}: git -C sub -C . の形（複数の -C）は brw check の 1 件`, line2(at("git -C sub -C . switch -c dev/new")), checkLine);
+        eq(`decide 3.2 追記 ${host}: 複合コマンドは brw check の 1 件`, line2(at("git switch -c dev/new && git push")), checkLine);
+        eq(`decide 3.2 追記 ${host}: 解析できない形（閉じていない引用）は、拒否して brw check の 1 件`, [at("git switch -c 'dev/new").verdict, line2(at("git switch -c 'dev/new"))], ["deny", checkLine]);
+        const prevCdpath = process.env.CDPATH;
+        process.env.CDPATH = r.dir;
+        const cdpath = line2(at("cd sub && git switch -c dev/new"));
+        if (prevCdpath === undefined) delete process.env.CDPATH;
+        else process.env.CDPATH = prevCdpath;
+        eq(`decide 3.2 追記 ${host}: CDPATH を設定した cd sub の形も brw check の 1 件`, cdpath, checkLine);
+      }
+    } finally {
+      r.cleanup();
+    }
+  }
+  // 3.2 追記（4 回目のレビュー）: 旧置き場の worktree を指す既存ブランチの再開と、EnterWorktree の旧置き場の拒否。
+  // 別のリポジトリを cd・git -C で指すときは、移す手順（git worktree move）を示さず brw check の 1 件（対象を確認していないと理由に書く）。同じ場所では従来どおり移す手順
+  {
+    const a = repoOf({ branch: "develop" });
+    const b = repoOf({ branch: "develop" });
+    try {
+      for (const repo of [a, b]) {
+        gitOut(repo.dir, "branch", "dev/leg");
+        mkdirSync(join(repo.dir, ".claude", "worktrees"), { recursive: true });
+        gitOut(repo.dir, "worktree", "add", join(repo.dir, ".claude", "worktrees", "dev-leg"), "dev/leg");
+      }
+      const brwRun = "node '<BRW_DIR>/scripts/brw.mjs'";
+      const checkLine = `次に実行: ${brwRun} check`;
+      const line2 = (d) => norm(d.reason ?? "").split("\n")[1] ?? "";
+      const unconfirmed = "元の操作の対象は確認していないため、brw check で確かめてください";
+      const at = (host, command, cwd) => decide(host, "PreToolUse", { tool_name: "Bash", tool_input: { command }, cwd });
+      for (const host of ["claude", "codex"]) {
+        for (const command of [`cd ${b.dir} && git switch dev/leg`, `git -C ${b.dir} switch dev/leg`, `cd ${b.dir} && git checkout dev/leg`]) {
+          const d = at(host, command, a.dir);
+          eq(`decide 3.2 追記 ${host}: 別のリポジトリを指す旧置き場の再開は 2 行目が check（${command}）`, [d.verdict, line2(d), norm(d.reason ?? "").includes("git worktree move"), norm(d.reason ?? "").includes(unconfirmed)], ["deny", checkLine, false, true]);
+        }
+        const same = at(host, "git switch dev/leg", a.dir);
+        eq(`decide 3.2 追記 ${host}: 同じ場所の旧置き場の再開は、従来どおり git worktree move の案内`, [same.verdict, line2(same).startsWith("次に実行: git worktree move "), line2(same).includes(".claude/worktrees/dev-leg")], ["deny", true, true]);
+      }
+      // EnterWorktree（Claude Code）: 旧置き場の拒否も、作業場所（cwd）が repo の根と同じときだけ移す手順を示す
+      const legacy = join(a.dir, ".claude", "worktrees", "dev-leg");
+      const enterSame = decide("claude", "PreToolUse", { tool_name: "EnterWorktree", tool_input: { path: legacy }, cwd: a.dir });
+      eq("decide 3.2 追記 claude: EnterWorktree の旧置き場は、今いる場所が repo の根なら移す手順を 2 行目に示す", [enterSame.verdict, line2(enterSame).startsWith("次に実行: git worktree move ")], ["deny", true]);
+      mkdirSync(join(a.dir, "sub"));
+      const enterSub = decide("claude", "PreToolUse", { tool_name: "EnterWorktree", tool_input: { path: legacy }, cwd: join(a.dir, "sub") });
+      eq("decide 3.2 追記 claude: EnterWorktree の旧置き場は、repo の根でない場所からなら brw check の 1 件", [enterSub.verdict, line2(enterSub), norm(enterSub.reason ?? "").includes("git worktree move")], ["deny", checkLine, false]);
+    } finally {
+      a.cleanup();
+      b.cleanup();
+    }
+  }
+  // 3.2 追記（5 回目のレビュー）: 対象を確定できない作成（環境変数・--git-dir・--work-tree）は、理由に未確認の文を添え、2 行目は brw check
+  {
+    const r = repoOf({ branch: "develop" });
+    try {
+      const brwRun = "node '<BRW_DIR>/scripts/brw.mjs'";
+      const checkLine = `次に実行: ${brwRun} check`;
+      for (const host of ["claude", "codex"]) {
+        for (const command of ["GIT_DIR=/other/.git git switch -c dev/foo", "GIT_WORK_TREE=/other git switch -c dev/foo", "git --git-dir=/other/.git switch -c dev/foo", "git --work-tree=/other switch -c dev/foo"]) {
+          const d = decide(host, "PreToolUse", { tool_name: "Bash", tool_input: { command }, cwd: r.dir });
+          const lines = norm(d.reason ?? "").split("\n");
+          eq(`decide 3.2 追記 ${host}: 対象を確定できない作成（${command}）は、2 行目 check・理由に未確認の文`, [d.verdict, lines[1], lines.length <= 3, lines[2]?.includes("元の操作の対象は確認していないため、brw check で確かめてください") === true], ["deny", checkLine, true, true]);
+        }
+      }
+    } finally {
+      r.cleanup();
+    }
+  }
+  // 3.2 追記（6 回目のレビュー）: 実行可能な対象移動の構文（env -C・command など）は unparseable と分類されるが、理由に未確認の文を添え、2 行目は brw check
+  {
+    const r = repoOf({ branch: "develop" });
+    try {
+      const brwRun = "node '<BRW_DIR>/scripts/brw.mjs'";
+      const checkLine = `次に実行: ${brwRun} check`;
+      const unconfirmed = "元の操作の対象は確認していないため、brw check で確かめてください";
+      for (const host of ["claude", "codex"]) {
+        for (const command of ["env -C /other git switch -c dev/foo", "env GIT_DIR=/x git switch -c dev/foo", "command git switch -c dev/foo"]) {
+          const d = decide(host, "PreToolUse", { tool_name: "Bash", tool_input: { command }, cwd: r.dir });
+          const lines = norm(d.reason ?? "").split("\n");
+          eq(`decide 3.2 追記 ${host}: 対象移動の構文（${command}）は、拒否・2 行目 check・理由に未確認の文・3 行以内`, [d.verdict, lines[1], lines.length <= 3, lines[2]?.includes(unconfirmed) === true], ["deny", checkLine, true, true]);
+        }
+        // 対象移動ではない git の push（保護ブランチへの送り先）には、未確認の文を付けない
+        const push = decide(host, "PreToolUse", { tool_name: "Bash", tool_input: { command: "env GIT_DIR=/x git push origin HEAD:main" }, cwd: r.dir });
+        eq(`decide 3.2 追記 ${host}: 未確認とは関係のない git push の拒否には、未確認の文を付けない`, norm(push.reason ?? "").includes(unconfirmed), false);
+      }
+    } finally {
+      r.cleanup();
+    }
+  }
+  // 3.2 追記（7 回目のレビュー）: 値を空白で続けるグローバルオプション（--work-tree など）と wrapper の後ろの git のブランチ操作も、未確認の文つきの brw check の 1 件
+  {
+    const r = repoOf({ branch: "develop" });
+    try {
+      const brwRun = "node '<BRW_DIR>/scripts/brw.mjs'";
+      const checkLine = `次に実行: ${brwRun} check`;
+      const unconfirmed = "元の操作の対象は確認していないため、brw check で確かめてください";
+      const blocked = ["env -C /other git --work-tree /other switch -c dev/foo","env -C /other git --git-dir /other/.git switch -c dev/foo","git -c core.x=1 --work-tree /x checkout -b dev/foo","env -i git --git-dir /x switch -c dev/foo","sudo git --work-tree /x switch -c dev/foo","time git --git-dir /x checkout -b dev/foo"];
+      const passed = ["git branch --list","git checkout main -- file","git worktree list","git log --oneline"];
+      for (const host of ["claude", "codex"]) {
+        for (const command of blocked) {
+          const d = decide(host, "PreToolUse", { tool_name: "Bash", tool_input: { command }, cwd: r.dir });
+          const lines = norm(d.reason ?? "").split("\n");
+          eq(`decide 3.2 追記 ${host}: 対象移動・グローバルオプションの後ろの git ブランチ操作（${command}）は、拒否・2 行目 check・未確認の文・3 行以内`, [d.verdict, lines[1], lines.length <= 3, lines[2]?.includes(unconfirmed) === true], ["deny", checkLine, true, true]);
+        }
+        for (const command of passed) {
+          const d = decide(host, "PreToolUse", { tool_name: "Bash", tool_input: { command }, cwd: r.dir });
+          eq(`decide 3.2 追記 ${host}: 止めてはいけない照会（${command}）は従来どおり pass`, [d.verdict, norm(d.reason ?? "").includes("元の操作の対象は確認していない")], ["pass", false]);
+        }
+      }
     } finally {
       r.cleanup();
     }
