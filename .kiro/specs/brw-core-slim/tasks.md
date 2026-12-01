@@ -124,7 +124,7 @@
   - _Boundary: C5 CLI の表面_
   - _Requirements: 4.4_
 
-- [ ] 5.4 `pr` を公開の唯一の入口にする
+- [x] 5.4 `pr` を公開の唯一の入口にする
   - `pr --template` で雛形を出し、`pr --dry-run` で計画を表示する。`publish`・`pr-template`・`work plan` を外部のコマンドから外す（完了の判定: 公開の入口が `pr` 1 件になる）
   - _Boundary: C5 CLI の表面_
   - _Requirements: 4.3_
@@ -163,6 +163,7 @@
 - [ ] 8.1 計画の保存と、照合項目の作成
   - `pr --dry-run` で計画を作り、作業状態ファイルの `plans` に保存する。照合項目（workId・branch・headSha・pushUrl・pushBranch・repoId・base・targetClass・title・bodySha256）から計画 ID を作る。createdAt は照合しない（完了の判定: 同じ内容の計画は同じ ID になり、createdAt だけが違う計画は一致する）
   - remote への書き込みは行わない（完了の判定: dry-run の前後で remote の ref が変わらない）
+  - 恒常的な分岐元（`baseBranches`）の PR の経路（`base-pr.mjs`）も、同じ `pr --dry-run`・`--confirmed` の計画と照合を通す。5.4 の時点では分岐元の経路は `--dry-run` を受け付けず使い方の誤り（終了コード 2）になる（`--template` は雛形を出す）ため、この項で分岐元の計画の保存・照合・消費を実装する（完了の判定: 分岐元から `pr --dry-run` で計画が作られ、`--confirmed` が保存済みの計画を照合してから PR を作る。保存計画の無い承認は実行されない）
   - 試験は最小限にとどめ、全体の再整理は `brw-test-rebuild` が行う
   - _Boundary: C7 公開・片付け_
   - _Depends: 5.4_
@@ -297,3 +298,4 @@
 - 4.5 の記録: `judgeCommand`・`pushTargets`・`autoApprovable`・`hook`・`merge` と、旧「フック用」節の補助関数を削除した。旧 autoApprovable の確認省略の試験は削除し、守る振る舞いは `decide` の試験に向け直した。`git push --no-verify` は確認省略の対象から外した（旧 autoApprovable と同じ。`PUSH_SAFE_FLAGS` から削除。以後は deny `unresolved`）。タグの push・宣言不正・`--all` の期待値は deny（decide の golden と同じ）。案内文の `brw merge` は `git merge <実在名>` または山括弧なしの文に直した。残件: `ALT_SYNC`・`ALT_PULL_PLAIN` の `<基底>`・`<その作業ツリー>` のプレースホルダ（5.1 で扱う）、SKILL.md 152・172 行と references/setup.md 95 行の `brw merge`（brw-entry-unify 4.3・4.4・5.1・5.2 で書き直し・退役）。
 - 4.6 の記録: 同値性は、(1) 3 経路（Claude PreToolUse・Codex PreToolUse・Codex PermissionRequest）の `decide` の結果（code・verdict・理由・案内）の完全一致、(2) deny・ask の guard 出力（`[verdict] ` を除く）とフックの理由文の完全一致、(3) Codex の verdict と guard の終了コードの対応表、で固定した。allow の理由は、guard が従来どおり固定の `[allow] `（2.19 の固定、4.3 の決定）、フックは理由を返す、という非対称を契約とする。code は guard の出力に出ないため、decide の結果の比較で確かめる。不明な cwd の guard 側は試験できない（guard は自分の cwd を使う）。
 - 順序の変更（5.1 の実装担当の指摘による）: 5.1 の差し替え先（`pr --template`・`pr --dry-run`・`work pause`）は 5.3・5.4 で作るため、実装の順序を 5.4 → 5.3 → 5.2 → 5.1 → 5.5 に入れ替える（5.1 に `_Depends: 5.3, 5.4_` を足した）。5.1 の完了時に、案内・試験の文言から削除したコマンドの参照を一括で消す。`tests/real-env/` の `brw pr-template` の参照は、brw-test-rebuild が実環境の試験を整理する（削除・統合）ため、この仕様では触らない。
+- 5.4 の記録: `pr --template`（`pr-template` と同じ関数）・`pr --dry-run`（計画を作って保存・表示。push・PR は行わない）を実装し、`pr` の内部の計画は `runPlan` を直接呼ぶ形にした。`--confirmed` は入口で非対話端末を副作用より前に止める（分岐元・公開済み・開発ブランチの 3 経路で試験）。旧入口（`publish`・`pr-template`・`work plan`）は 5.1 で削除する。`pr --dry-run` は準備（`work ready`）を行わず、計画の保存は作業ごとに 1 件（`work.plan`）。`plans` 配列・consumed・照合項目の一式は 8.1〜8.3、分岐元の `--dry-run` は 8.1、複数作業の案内（`work list`）は 5.2・8.2 の担当。

@@ -19,6 +19,7 @@ import { runCarryChecks } from "./carry.mjs";
 import { runCleanupChecks } from "./cleanup.mjs";
 import { runPrFlowChecks } from "./pr-flow.mjs";
 import { runPrTemplateChecks } from "./pr-template.mjs";
+import { runPrEntryChecks } from "./pr-entry.mjs";
 import { runBodyDocsChecks } from "./body-docs.mjs";
 import { runTidyChecks } from "./tidy.mjs";
 import { runDecisionChecks } from "./decision.mjs";
@@ -453,6 +454,7 @@ await runPrTemplateChecks(eq);
 await runBodyDocsChecks(eq);
 await runCleanupChecks(eq);
 await runPrFlowChecks(eq);
+await runPrEntryChecks(eq);
 await runGithubWriteChecks(eq);
 
 // ---- 操作可否の共通判定（brw-enforcement 2.3） ----

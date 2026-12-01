@@ -21,9 +21,9 @@ const FAKE_SSH = `#!/bin/sh
 cmd=$(printf '%s' "$2" | sed "s#acme/app.git#$BRW_TEST_BARE#")
 exec sh -c "$cmd"
 `;
-const DONE = "依頼の完了条件を満たした";
-const VERIFY = "npm test が成功";
-const ARGS = ["--title", "変更の要約", "--completion", DONE, "--verification", VERIFY];
+export const DONE = "依頼の完了条件を満たした";
+export const VERIFY = "npm test が成功";
+export const ARGS = ["--title", "変更の要約", "--completion", DONE, "--verification", VERIFY];
 
 const PR = (head) => ({
   number: 7, html_url: "https://github.com/acme/app/pull/7", state: "open", draft: false,
@@ -32,7 +32,7 @@ const PR = (head) => ({
 });
 
 // repo（本体は main）と、push 済みの作業ブランチ dev/foo の worktree を作る。PR の応答の head は、その時点の worktree の HEAD になる
-function setup({ config = CONFIG, body = "## 概要\n\n書き終えた本文\n", mutate } = {}) {
+export function setup({ config = CONFIG, body = "## 概要\n\n書き終えた本文\n", mutate } = {}) {
   const r = mkRepoWithRemote({ branch: "main", config });
   gitOut(r.dir, "remote", "set-url", "origin", GH_SSH);
   process.env.BRW_TEST_BARE = r.remote;
@@ -68,7 +68,7 @@ const BASE_PR = (head) => ({
   base: { ref: "main", repo: { id: 4242, full_name: "acme/app" } },
   head: { ref: "develop", sha: head, repo: { id: 4242, full_name: "acme/app" } },
 });
-function setupBase() {
+export function setupBase() {
   const r = mkRepoWithRemote({ branch: "main", config: CONFIG });
   gitOut(r.dir, "remote", "set-url", "origin", GH_SSH);
   process.env.BRW_TEST_BARE = r.remote;
@@ -92,14 +92,14 @@ function setupBase() {
   return { ...r, bodyPath, fake, session };
 }
 
-const run = async (t, args, extra = {}) => {
+export const run = async (t, args, extra = {}) => {
   const out = [];
   const err = [];
   const code = await runPr(args, { cwd: extra.cwd ?? t.wt, session: () => t.session, stdinIsTTY: extra.tty === true, io: { out: (s) => out.push(s), err: (s) => err.push(s) } });
   return { code, out: out.join("\n"), err: err.join("\n") };
 };
-const branchExists = (t) => { try { gitOut(t.dir, "rev-parse", "--verify", "--quiet", "refs/heads/dev/foo"); return true; } catch { return false; } };
-const remoteHas = (t) => gitOut(t.dir, "ls-remote", "origin", "refs/heads/dev/foo").length > 0;
+export const branchExists = (t) => { try { gitOut(t.dir, "rev-parse", "--verify", "--quiet", "refs/heads/dev/foo"); return true; } catch { return false; } };
+export const remoteHas = (t) => gitOut(t.dir, "ls-remote", "origin", "refs/heads/dev/foo").length > 0;
 
 export const runPrFlowChecks = async (eq) => {
   const sshDir = mkdtempSync(join(tmpdir(), "brw-ssh-flow-"));

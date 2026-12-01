@@ -2,25 +2,28 @@
 // `brw pr`（brw-pr-handoff）: 完了公開（準備・計画・公開）を 1 つの入口にまとめ、PR 作成後に作業場所を片付ける調整役。
 // 既存の公開の段階（brw work ready / plan・brw publish）を、出力を捕捉する io で呼ぶ。済んだ段階は飛ばして再実行できる。
 // 手順: 事前確認 → 作業の特定 → 本文の確認 → 別コミット（tidy）→ 準備 → 計画 → 公開 → 片付け（宣言の afterPublish.cleanup が有効なとき）。
+// 雛形（--template）・計画だけ（--dry-run）・利用者の端末での承認（--confirmed、保存した計画だけを使う）も、この入口で行う（brw-core-slim 5.4）。
 // 終了コード: 0 完了、1 途中で止まった（次の操作を表示。再実行で続きから進む）、2 使い方・入力の誤り。外部依存なし。
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { branchBase, classifyBranch, currentBranch, git, loadConfig, repoRoot, worktrees } from "./lib.mjs";
+import { branchBase, classifyBranch, currentBranch, git, loadConfig, repoRoot, worktrees, CONFIG_REL } from "./lib.mjs";
 import { cleanupAfterPr } from "./cleanup.mjs";
 import { runBasePr } from "./base-pr.mjs";
 import * as publish from "./publish.mjs";
-import { runPublish, runWork } from "./publish-cli.mjs";
-import { basePrGuidance, bodyPathOf, UNFILLED_MARK } from "./pr-template.mjs";
+import { runPublish, runPlan, runWork } from "./publish-cli.mjs";
+import { basePrGuidance, bodyPathOf, instruction, prepareBody, UNFILLED_MARK } from "./pr-template.mjs";
+import { resolveTarget } from "./base-sync.mjs";
 import { BRW_CLI_PATH, BRW_RUN } from "./brw-cmd.mjs";
-import { renderApproval, renderMessage } from "./guidance.mjs";
+import { render, renderApproval, renderMessage } from "./guidance.mjs";
 import { RESUME_LINE_HEAD, RESUME_MANUAL_NOTE, readSessionHint, writeRecord } from "./resume-record.mjs";
 import { plainPath, visible } from "./work-remainder.mjs";
-import { tidyChanges } from "./tidy.mjs";
+import { previewTidy, tidyChanges } from "./tidy.mjs";
 
 const consoleIo = { out: (s) => console.log(s), err: (s) => console.error(s) };
 const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 const VALUED = ["--title", "--body-file", "--completion", "--verification", "--target", "--work"];
-const FLAGS = ["--failed", "--confirmed"];
+// --template: 雛形を出す（brw-core-slim 5.4）。--dry-run: 計画を作って保存し、表示するだけ（push・PR を行わない）
+const FLAGS = ["--failed", "--confirmed", "--template", "--dry-run"];
 
 function parse(args) {
   const o = {};
@@ -81,6 +84,17 @@ export async function runPr(args, deps = {}) {
   const p = parse(args);
   if (p.error) { d.io.err(`エラー: ${p.error}`); return 2; }
   const o = p.o;
+  // 雛形（--template）は単独で使う。pr-template と同じ出力（brw-core-slim 5.4）
+  if (o["--template"] === true) {
+    if (Object.keys(o).length > 1) { d.io.err("エラー: 使い方: brw pr --template（ほかの引数は付けられません）"); return 2; }
+    return runPrTemplate([], d);
+  }
+  if (o["--dry-run"] === true && o["--confirmed"] === true) { d.io.err("エラー: --dry-run と --confirmed は同時に使えません。"); return 2; }
+  // --confirmed は利用者の対話端末からだけ受け付ける。副作用（分岐元の経路・片付け・計画・push・PR）より前に、何もせず止める
+  if (o["--confirmed"] === true && !d.stdinIsTTY) {
+    d.io.err(renderApproval({ line: "--confirmed は、利用者が自分の端末で実行したときだけ有効です。エージェントは付けないでください。この時点では push・PR・片付けを行っていません。", reason: "利用者が自分の端末で実行します。", command: rerunLine(o, " --confirmed") }));
+    return 1;
+  }
 
   // 1. 事前確認: 導入済み・開発ブランチ
   const root = repoRoot(d.cwd);
@@ -115,6 +129,8 @@ export async function runPr(args, deps = {}) {
   }
 
   let workId = work?.workId;
+  // --dry-run: 公開の計画を作って保存し、表示するだけ。準備・別コミット・push・PR・片付けは行わない（brw-core-slim 5.4・U1）
+  if (o["--dry-run"] === true) return dryRun({ d, work, workId });
   if (work && work.status === "published") return finishUp({ d, config, main, others, branch, workId, o, prOut: null });
 
   // 3. 本文の確認: 取り込み先が保護対象（PR を作りうる）のとき、記入済みの本文ファイルが無ければ副作用の前に止める
@@ -125,6 +141,38 @@ export async function runPr(args, deps = {}) {
     if (!existsSync(bodyFile)) return stop("body", `PR の本文ファイルがありません（${bodyFile}）。`, "先に brw pr-template を実行して本文の雛形と記入指示を得て、本文を書いてから、もう一度 brw pr を実行してください。");
     if (readFileSync(bodyFile, "utf8").includes(UNFILLED_MARK)) return stop("body", `PR の本文ファイルが未記入です（先頭の「未記入」の印が残っています: ${bodyFile}）。`, "本文を書き終えて、先頭の印の行を削除してから、もう一度 brw pr を実行してください。");
   }
+  // 公開（7）: 計画 ID で実行する。承認が要るのに --confirmed が無いときは、利用者の端末で実行する 1 件を案内して止まる
+  const publishNow = async (planId) => {
+    const pubArgs = ["--work", workId, "--plan", planId];
+    if (o["--title"] !== undefined) pubArgs.push("--title", o["--title"]);
+    if (mayCreatePr) pubArgs.push("--body-file", bodyFile);
+    if (o["--confirmed"]) pubArgs.push("--confirmed");
+    const pub = await capture(runPublish, pubArgs, d);
+    if (pub.code !== 0) {
+      if (/通常の承認が必要/.test(pub.text)) {
+        d.io.err(renderApproval({ line: "PR の公開には通常の承認が必要です。承認はエージェントが代行できません。", reason: "利用者が自分の端末で、作業ツリー（この worktree）の中から実行します（エージェントは --confirmed を付けない）。", command: rerunLine(o, " --confirmed") }));
+        return 1;
+      }
+      if (/タイトルが必要/.test(pub.text)) return stop("publish", "新規の PR を作るにはタイトルが必要です。", `利用者にタイトルを確認し、--title を付けて、もう一度 brw pr を実行してください。`);
+      return stop("publish", pub.text.trim());
+    }
+    for (const line of pub.out) d.io.out(line);
+    if (/取り込みは push で完了/.test(pub.text)) {
+      // 開発ブランチへの取り込みは PR を作らない。作業場所は片付けず、取り込みの手順を案内する
+      return 0;
+    }
+    return finishUp({ d, config, main, others, branch, workId, o, prOut: pub.out });
+  };
+
+  // --confirmed（利用者の端末での承認）: 準備・計画を作り直さず、--dry-run で保存した計画だけを使う。照合は公開の実行時に行う（U1）
+  if (o["--confirmed"] === true) {
+    if (!work || !work.plan) {
+      d.io.err(renderMessage("この作業に有効な公開の計画がありません。", `${BRW_RUN} pr --dry-run`));
+      return 1;
+    }
+    return publishNow(work.plan.planId);
+  }
+
   const needDeclaration = () => stop("ready", "--completion（完了の申告）と --verification（検証の要約）が必要です。", "例: brw pr --title '<タイトル>' --completion '<何を完了したか>' --verification '<何をどう確かめたか>'");
   if (!work && (o["--completion"] === undefined || o["--verification"] === undefined)) return needDeclaration();
 
@@ -171,31 +219,113 @@ export async function runPr(args, deps = {}) {
   }
 
   // 6. 計画
-  const plan = await capture(runWork, ["plan", "--work", workId], d);
+  // 計画は --dry-run と同じ内部関数で作る（外部のコマンドに依存しない）。案内は出さない（pr が次の操作を決める）
+  const plan = await capture((a, dd) => runPlan(a, dd, { guide: false }), ["--work", workId], d);
   if (plan.code !== 0) return stop("plan", plan.text.trim());
   const planId = /計画 ID: (\S+)/.exec(plan.text)?.[1];
   if (!planId) return stop("plan", "公開の計画の ID を読み取れませんでした。");
 
-  // 7. 公開
-  const pubArgs = ["--work", workId, "--plan", planId];
-  if (o["--title"] !== undefined) pubArgs.push("--title", o["--title"]);
-  if (mayCreatePr) pubArgs.push("--body-file", bodyFile);
-  if (o["--confirmed"]) pubArgs.push("--confirmed");
-  const pub = await capture(runPublish, pubArgs, d);
-  if (pub.code !== 0) {
-    if (/通常の承認が必要/.test(pub.text)) {
-      d.io.err(renderApproval({ line: "PR の公開には通常の承認が必要です。承認はエージェントが代行できません。", reason: "利用者が自分の端末で、作業ツリー（この worktree）の中から実行します（エージェントは --confirmed を付けない）。", command: rerunLine(o, " --confirmed") }));
-      return 1;
-    }
-    if (/タイトルが必要/.test(pub.text)) return stop("publish", "新規の PR を作るにはタイトルが必要です。", `利用者にタイトルを確認し、--title を付けて、もう一度 brw pr を実行してください。`);
-    return stop("publish", pub.text.trim());
+  // 7. 公開（今の計画で実行する）
+  return publishNow(planId);
+}
+
+/**
+ * `pr --dry-run`: 公開の計画を作って保存し、表示する。push・PR・準備・片付けは行わない（brw-core-slim 5.4・U1）。
+ * 計画は作業ごとに最新の 1 件だけを残す。同じ引数で再実行しても作業は増えず、遠隔は変わらない。
+ */
+async function dryRun({ d, work, workId }) {
+  if (!work) {
+    d.io.err(renderMessage("この worktree に計画を作る作業がありません。\n先に brw work start で作業を始め、brw work ready で完了を申告してください。", `${BRW_RUN} work start`));
+    return 1;
   }
-  for (const line of pub.out) d.io.out(line);
-  if (/取り込みは push で完了/.test(pub.text)) {
-    // 開発ブランチへの取り込みは PR を作らない。作業場所は片付けず、取り込みの手順を案内する
-    return 0;
+  if (work.status === "published") {
+    d.io.err(renderMessage("この作業は公開済みのため、計画は作りません。", `${BRW_RUN} pr`));
+    return 1;
   }
-  return finishUp({ d, config, main, others, branch, workId, o, prOut: pub.out });
+  const plan = await capture((a, dd) => runPlan(a, dd, { guide: false }), ["--work", workId], d);
+  if (plan.code !== 0) return stopPlan(d, plan.text.trim());
+  for (const line of plan.out) d.io.out(line);
+  const writes = publish.readWork(d.cwd, workId).work?.plan?.writes?.length ?? 0;
+  d.io.out(writes > 0
+    ? renderApproval({ line: "公開の計画を保存しました（push・PR はまだ行っていません）。", reason: "利用者が自分の端末で実行します（エージェントは --confirmed を付けない）。", command: `${BRW_RUN} pr --confirmed --work ${workId}` })
+    : renderMessage("この計画では実行する書き込みがありません（禁止・承認の対象外などのため）。"));
+  return 0;
+}
+
+/** 計画の作成が止まったときの案内（dryRun 用）。 */
+function stopPlan(d, message) {
+  d.io.err(renderMessage(`${message}\n止まった段階: plan。原因を直して、もう一度 ${BRW_RUN} pr --dry-run を実行してください。`, `${BRW_RUN} pr --dry-run`));
+  return 1;
+}
+
+/**
+ * 雛形（brw-core-slim 5.4）: `pr --template` と `pr-template` が共有する。本文置き場に雛形を書き出し、記入指示を出す。
+ * 書き終えた本文・記入途中の本文は上書きしない。出力は io に出す。終了コードを返す。
+ */
+export function runPrTemplate(args, deps = {}) {
+  const io = deps.io ?? consoleIo;
+  const cwd = deps.cwd ?? process.cwd();
+  if (args.length > 0) return templateFail(io, "使い方: brw pr-template（引数はありません）", 2);
+  const root = repoRoot(cwd);
+  if (!root) return templateFail(io, "git リポジトリ内で実行してください。", 2);
+  const loaded = loadConfig(root);
+  if (loaded.error) return templateFail(io, loaded.error);
+  if (!loaded.config) return templateFail(io, `宣言ファイル ${CONFIG_REL} がありません。スキルの assets/config.example.json を元に作成してください。`);
+  const config = loaded.config;
+  const branch = currentBranch(cwd);
+  if (!branch) return templateFail(io, "ブランチを確定できません（detached HEAD）。開発ブランチ、または恒常的な分岐元の worktree で実行してください。");
+  const cls = classifyBranch(config, branch);
+  if (cls === "base") return templateFromBase(io, cwd, config, branch);
+  if (cls === "protected") return templateFail(io, `'${branch}' は保護ブランチで、開発ブランチではないため、本文を用意しません。${basePrGuidance(config)}`);
+  if (cls !== "development") return templateFail(io, `'${branch}' は開発ブランチではないため、本文を用意しません。開発ブランチは brw create で作ったブランチの worktree で実行してください。`);
+  const main = worktrees(cwd)[0]?.path ?? root;
+  const base = branchBase(cwd, config, branch);
+  const language = config.pullRequest.language;
+  // 検証の要約が記録されていれば差し込む（準備の前は無い）
+  const cur = publish.currentWork(cwd);
+  const ver = cur.ok ? cur.work?.ready?.verification : null;
+  const planned = previewTidy(cwd);
+  if (planned?.secretLike.length) return templateFail(io, `秘密情報らしい名前のファイルが未コミットの変更に含まれます: ${planned.secretLike.join(", ")}。コミットしないなら .gitignore に追加するか削除してください（含まれたままでは brw pr が止まります）。`);
+  emitBody(io, bodyPathOf(main, branch), { worktree: cwd, language, base, planned: planned?.files ?? [], verification: ver?.summary ?? null, failed: ver ? ver.passed === false : false }, language);
+  return 0;
+}
+
+/** 雛形の失敗の出力（従来の brw の失敗と同じ文言）。使い方の誤りは終了コード 2、それ以外は指定の終了コード。 */
+function templateFail(io, msg, code = 1) {
+  if (code === 2) {
+    io.err(`エラー: ${msg}`);
+    return code;
+  }
+  const [line, ...rest] = String(msg).split("\n").map((l) => l.trim()).filter((l) => l !== "");
+  io.err(render({ line: line ?? "操作を止めました", command: `${BRW_RUN} check`, reason: rest[0] }));
+  return code;
+}
+
+/** 分岐元の worktree での雛形（brw-pr-handoff 7.4）。作成元（分岐元）と作成先（保護ブランチ）を示し、作業外の変更の節は該当なしとする。 */
+function templateFromBase(io, cwd, config, branch) {
+  const main = worktrees(cwd)[0]?.path ?? repoRoot(cwd);
+  const language = config.pullRequest.language;
+  const resolved = resolveTarget(config, undefined);
+  const target = resolved.ok ? resolved.target : undefined;
+  io.out(`作成元（分岐元）: ${branch}`);
+  io.out(target !== undefined
+    ? `作成先（保護ブランチ）: ${target}`
+    : "作成先を決められない（宣言の保護ブランチが 1 つに決まらない）。brw pr --target <保護ブランチ> で指定してください。");
+  const fromBase = { remote: publish.remoteNameOf(cwd, branch), base: branch, target };
+  emitBody(io, bodyPathOf(main, branch), { worktree: cwd, language, base: target, noTidy: true }, language, fromBase);
+  return 0;
+}
+
+/** 本文ファイルを用意して、状態と記入指示を出力する（書き終えた本文・記入途中の本文は上書きしない）。 */
+function emitBody(io, path, ctx, language, fromBase) {
+  const r = prepareBody(path, ctx);
+  if (r.filled) {
+    io.out(`本文は記入済みです（上書きしません）: ${path}`);
+    io.out("書き直すときは、そのファイルを直接編集します。書き終えていれば、brw pr を実行してください。");
+    return;
+  }
+  io.out(r.written ? `本文の雛形を書き出しました: ${path}` : `本文ファイルは既にあります（上書きしません）: ${path}`);
+  io.out(instruction({ bodyPath: path, base: ctx.base, language, fromBase }));
 }
 
 /** 片付け（宣言で有効なとき）と、片付け後の案内。公開済みの作業を対象にする。 */

@@ -5,6 +5,8 @@
 //   pr-template                PR 本文の雛形（本文置き場のファイル）と記入指示を出す。本文は、書き手が記入する
 //   pr --completion <申告> --verification <要約> [--title <タイトル>] [--body-file <ファイル>] [--failed] [--target <取り込み先>]
 //                              PR 作成の入口。作業外の変更の別コミット・準備・計画・公開・片付け（宣言で有効なとき）を順に行う
+//   pr --template              PR 本文の雛形を出す（pr-template と同じ出力）
+//   pr --dry-run [--work <id>] 公開の計画を作って保存し、表示する（push・PR は行わない）。承認は pr --confirmed --work <id> を利用者が端末で実行する
 //   resume <ブランチ>          作業ブランチの続きを始める（無ければリモートかローカルのブランチから worktree を作る）
 //   resume                     再開できる作業ブランチの一覧を表示する（ネットワークは使わない）
 //   work start                 変更作業を始め、作業 ID を 1 つ出力する（調査だけの依頼では使わない）
@@ -34,11 +36,7 @@ import { removeWorkRecordAt } from "./publish.mjs";
 import { installWorktreeHooks } from "./hook-install.mjs";
 import { runPause, runPublish, runWork } from "./publish-cli.mjs";
 import { runPrMerge } from "./pr-merge.mjs";
-import { runPr } from "./pr-flow.mjs";
-import { basePrGuidance, bodyPathOf, instruction, prepareBody } from "./pr-template.mjs";
-import { resolveTarget } from "./base-sync.mjs";
-import { previewTidy } from "./tidy.mjs";
-import * as publishState from "./publish.mjs";
+import { runPr, runPrTemplate } from "./pr-flow.mjs";
 import { runSetup, runStateCheck } from "./setup-cli.mjs";
 import { ignoreStatus, ignoreWarning, legacyMoveGuidance, placementOf, placementRoot, placementZone } from "./placement.mjs";
 import { freshStart } from "./brw-fresh.mjs";
@@ -395,55 +393,6 @@ function restoreBase(mainPath, config, branch) {
   else console.error(`警告: 切り出し元の復元に失敗しました（${branch} の brwBase を ${base} に設定できませんでした）。続きの公開で取り込み先が既存の PR と食い違うときは \`brw pr --target <取り込み先>\` を指定してください。`);
 }
 
-// 分岐元の worktree での pr-template（brw-pr-handoff 7.4）。作成元（分岐元）と作成先（保護ブランチ）を示し、作業外の変更の節は該当なしとする。
-// 別コミットの予定や過去の一覧は読まない。記入指示の取り込み先は作成先にする。作成先が 1 つに決まらないときは、--target の指定を注記する。
-function prTemplateFromBase(cwd, config, branch) {
-  const main = worktrees(cwd)[0]?.path ?? repoRoot(cwd);
-  const language = config.pullRequest.language;
-  const resolved = resolveTarget(config, undefined);
-  const target = resolved.ok ? resolved.target : undefined;
-  console.log(`作成元（分岐元）: ${branch}`);
-  console.log(target !== undefined
-    ? `作成先（保護ブランチ）: ${target}`
-    : "作成先を決められない（宣言の保護ブランチが 1 つに決まらない）。brw pr --target <保護ブランチ> で指定してください。");
-  const fromBase = { remote: publishState.remoteNameOf(cwd, branch), base: branch, target };
-  emitBody(bodyPathOf(main, branch), { worktree: cwd, language, base: target, noTidy: true }, language, fromBase);
-}
-
-// 本文ファイルを用意して、状態と記入指示を出力する（書き終えた本文・記入途中の本文は上書きしない）
-function emitBody(path, ctx, language, fromBase) {
-  const r = prepareBody(path, ctx);
-  if (r.filled) {
-    console.log(`本文は記入済みです（上書きしません）: ${path}`);
-    console.log("書き直すときは、そのファイルを直接編集します。書き終えていれば、brw pr を実行してください。");
-    return;
-  }
-  console.log(r.written ? `本文の雛形を書き出しました: ${path}` : `本文ファイルは既にあります（上書きしません）: ${path}`);
-  console.log(instruction({ bodyPath: path, base: ctx.base, language, fromBase }));
-}
-
-// PR 本文の雛形を本文置き場に書き出し、記入指示を出力する（記入そのものは書き手が行う。書き終えた本文は上書きしない）
-function prTemplate(args) {
-  if (args.length > 0) fail("使い方: brw pr-template（引数はありません）", 2);
-  const cwd = process.cwd();
-  const root = repoRoot(cwd) ?? fail("git リポジトリ内で実行してください。", 2);
-  const config = need(root);
-  const branch = currentBranch(cwd) ?? fail("ブランチを確定できません（detached HEAD）。開発ブランチ、または恒常的な分岐元の worktree で実行してください。");
-  const cls = classifyBranch(config, branch);
-  if (cls === "base") return prTemplateFromBase(cwd, config, branch);
-  if (cls === "protected") fail(`'${branch}' は保護ブランチで、開発ブランチではないため、本文を用意しません。${basePrGuidance(config)}`);
-  if (cls !== "development") fail(`'${branch}' は開発ブランチではないため、本文を用意しません。開発ブランチは brw create で作ったブランチの worktree で実行してください。`);
-  const main = worktrees(cwd)[0]?.path ?? root;
-  const base = branchBase(cwd, config, branch);
-  const language = config.pullRequest.language;
-  // 検証の要約が記録されていれば差し込む（準備の前は無い）
-  const cur = publishState.currentWork(cwd);
-  const ver = cur.ok ? cur.work?.ready?.verification : null;
-  const planned = previewTidy(cwd);
-  if (planned?.secretLike.length) fail(`秘密情報らしい名前のファイルが未コミットの変更に含まれます: ${planned.secretLike.join(", ")}。コミットしないなら .gitignore に追加するか削除してください（含まれたままでは brw pr が止まります）。`);
-  emitBody(bodyPathOf(main, branch), { worktree: cwd, language, base, planned: planned?.files ?? [], verification: ver?.summary ?? null, failed: ver ? ver.passed === false : false }, language);
-}
-
 // 終了コードを返す（既存の宣言・workflow の誤りは 1）。読み捨てた項目は注意だけを出し、終了コードには影響させない（5.3）。
 // フックの状態は setup-cli の追加節で表示する（7.3）
 async function check(args = []) {
@@ -503,7 +452,9 @@ const isMain = process.argv[1] && fileURLToPath(import.meta.url) === realpathSyn
 if (isMain) {
   const [sub, ...rest] = process.argv.slice(2);
   const cmds = {
-    guard, create, finish, resume, "pr-template": prTemplate,
+    guard, create, finish, resume,
+    // 雛形は pr --template と同じ関数で出す（brw-core-slim 5.4。この入口は 5.1 で外す）
+    "pr-template": (a) => { process.exitCode = runPrTemplate(a); },
     pr: async (a) => { process.exitCode = await runPr(a); },
     // 導入・移行と状態検査（7.3）。終了コードは各関数が返す
     check: async (a) => { process.exitCode = await check(a); },

@@ -243,7 +243,8 @@ const EXCLUDED = (x) => (x.approval === "prohibited" ? "禁止されている"
       : x.code === "push-not-planned" ? "push が計画されていない"
         : String(x.code));
 
-async function cmdPlan(args, d) {
+// guide が真のときだけ、末尾に次の操作（従来の `work plan` の案内）を出す。`pr --dry-run` は自分の案内を出すため偽にする
+async function cmdPlan(args, d, guide = true) {
   const p = parseArgs(args, ["--work"]);
   const id = workIdOf(p.opts ?? {});
   if (p.error || p.pos.length || !id) return usage(d.io, "使い方: brw work plan --work <作業 ID>");
@@ -267,7 +268,7 @@ async function cmdPlan(args, d) {
   }
   if (r.reuse) d.io.out(`  実行する: 既存の PR を再利用する${r.reuse.url ? `（${r.reuse.url}）` : ""}`);
   for (const x of r.excluded) d.io.out(`  実行しない: ${x.operation === "push" ? "push" : "PR 作成"}（${EXCLUDED(x)}）`);
-  d.io.out(`次に brw publish --work ${id} --plan ${plan.planId} を実行してください。PR を作る場合は --title を付けます（タイトルと本文は利用者に確認してから渡してください）。`);
+  if (guide) d.io.out(`次に brw publish --work ${id} --plan ${plan.planId} を実行してください。PR を作る場合は --title を付けます（タイトルと本文は利用者に確認してから渡してください）。`);
   return 0;
 }
 
@@ -402,6 +403,14 @@ export async function runWork(args, deps) {
 /** `brw publish` を実行する。終了コードを返す。 */
 export async function runPublish(args, deps) {
   return cmdPublish(args, norm(deps));
+}
+
+/**
+ * 公開の計画を作って保存する（`pr --dry-run` と `pr` の内部が共有する）。終了コードを返す。
+ * guide が偽のときは、次の操作の案内を出さない（呼び出し元が案内を出す）。
+ */
+export async function runPlan(args, deps, { guide = true } = {}) {
+  return cmdPlan(args, norm(deps), guide);
 }
 
 /** `brw pause` を実行する。終了コードを返す。 */
