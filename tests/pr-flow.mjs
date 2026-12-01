@@ -134,6 +134,27 @@ export const runPrFlowChecks = async (eq) => {
       unfilled.cleanup();
     }
 
+    // ---- 承認を要さない（autoApprove の対象）の pr は、--confirmed なしで完了し、計画を使用済み（consumed）にする（brw-core-slim 8.5） ----
+    {
+      // 片付けを無効にする（片付けると作業の状態ファイルが消え、計画を読めないため）
+      const t = setup({ config: { ...CONFIG, afterPublish: { cleanup: false } } });
+      const x = await run(t, ARGS);
+      const plans = publish.load(publish.stateFileOf(t.wt)).state.plans;
+      eq("brw-core-slim/8.5 作業ブランチの対象の pr は --confirmed なしで完了し、計画は consumed になり有効な計画は残らない", [x.code, t.fake.writeCount, plans.some((p) => p.status === "consumed"), plans.some((p) => p.status === "valid")], [0, 1, true, false]);
+      t.cleanup();
+    }
+
+    // ---- 承認が要る pr（対象外）は、計画を保存して承認の案内を示して止まり、遠隔へ書き込まない（brw-core-slim 8.5） ----
+    // push も承認が要る宣言（push: false・pullRequest: false）: push せず、PR も作らず、計画は有効なまま残る
+    {
+      const t = setup({ config: { ...CONFIG, autoApprove: { push: false, pullRequest: false } } });
+      const refBefore = gitOut(t.remote, "for-each-ref", "--format=%(objectname)", "refs/heads/dev/foo").trim();
+      const x = await run(t, ARGS);
+      const plans = publish.load(publish.stateFileOf(t.wt)).state.plans;
+      eq("brw-core-slim/8.5 対象外の pr は計画を保存して止まり、遠隔の ref も PR も変えず、計画は有効なまま残る", [x.code, t.fake.writeCount, gitOut(t.remote, "for-each-ref", "--format=%(objectname)", "refs/heads/dev/foo").trim() === refBefore, plans.some((p) => p.status === "valid"), x.err.includes("--confirmed")], [1, 0, true, true, true]);
+      t.cleanup();
+    }
+
     // ---- 承認待ちで止まり、利用者の端末での再実行で続きから進む ----
     {
       const t = setup({ config: { ...CONFIG, autoApprove: { push: true, pullRequest: false } } });
@@ -292,7 +313,9 @@ export const runPrFlowChecks = async (eq) => {
       const sent = b.fake.applied[0]?.body;
       eq("brw-pr-handoff/7.4 分岐元のチェックアウトの brw pr は分岐元からの PR へ渡り、PR を作って終了コード 0 にする", [x.code, x.out.includes("PR を作成しました"), b.fake.writeCount], [0, true, 1]);
       eq("brw-pr-handoff/7.4 分岐元からの PR の引数は head（分岐元）・base（保護ブランチ）・本文の実際の値", [sent?.head, sent?.base, sent?.body], ["develop", "main", BASE_BODY]);
-      eq("brw-pr-handoff/7.4 分岐元からの PR は作業の記録を作らず、分岐元のブランチが残る", [existsSync(publish.stateFileOf(b.dir)), gitOut(b.dir, "branch", "--show-current")], [false, "develop"]);
+      // 期待値の移行（brw-core-slim 8.5）: 承認を要さない分岐元の PR は計画を保存して消費するため、状態ファイルは残る。作業の記録（works）は作らない
+      const worksCount = existsSync(publish.stateFileOf(b.dir)) ? Object.keys(publish.load(publish.stateFileOf(b.dir)).state.works).length : 0;
+      eq("brw-pr-handoff/7.4 分岐元からの PR は作業の記録を作らず、分岐元のブランチが残る", [worksCount, gitOut(b.dir, "branch", "--show-current")], [0, "develop"]);
       b.cleanup();
     }
 

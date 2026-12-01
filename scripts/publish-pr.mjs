@@ -46,6 +46,8 @@ const NOTICE_PUSH = "開発ブランチへの取り込みは push で完了し�
 const noticePr = (base) => `GitHub 上で PR を開き、取り込み先 ${base} へ squash マージしてください。BRW は GitHub のマージを行いません。`;
 
 const msgOf = (code) => PR_MESSAGES[code] ?? (code.startsWith("pr-") ? `GitHub が PR の操作を受け付けませんでした（${code.slice(3)}）。` : "PR を作成できませんでした。");
+/** 判別の code から利用者への文言を引く（分岐元の PR の経路と共用する）。 */
+export const prMessage = (code) => msgOf(code);
 const shellQuote = (s) => `'${s.replace(/'/g, "'\\''")}'`;
 const eqi = (a, b) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
 const validTitle = (t) => typeof t === "string" && t.trim() !== "" && t.trim().length <= TITLE_MAX && !/[\r\n\u0000]/.test(t);
@@ -112,6 +114,19 @@ function decidePr(cwd, w, { base, branch, title, repository }, confirmed) {
   if (d.verdict === "eligibleForApproval") return { kind: "proceed", execution: "auto" };
   if (confirmed) return { kind: "proceed", execution: "confirmed" };
   return { kind: "needsApproval" };
+}
+
+/**
+ * 作成・再利用の直前に、遠隔の head が承認した head のままかを読む（読み取りのみ。brw-core-slim 8.4）。
+ * 作業ブランチの公開（runPublishPr）と分岐元の PR（base-pr.mjs）が共用する。一致すれば null。
+ * 読めないとき・ずれているときは、PR を作らず止める結果を返す（ずれたときは遠隔の値を remoteHead に入れる）。
+ */
+export function remoteHeadStop(cwd, remote, branch, head) {
+  const r = remoteOidOf(cwd, remote, branch);
+  // 読めないときは不一致と区別する（確認できなかったため作らない）
+  if (r.error) return { ok: false, kind: "failed", code: "remote-unconfirmed-before", message: msgOf("remote-unconfirmed-before") };
+  if (r.oid !== head) return { ok: false, kind: "failed", code: "remote-mismatch", message: msgOf("remote-mismatch"), remoteHead: r.oid };
+  return null;
 }
 
 /** 確認省略で作成するときは、計画に同じ PR（取り込み先・head・対象リポジトリ）が含まれていなければならない。 */
@@ -350,16 +365,10 @@ async function prLocked(cwd, file, workId, o) {
     return null;
   };
 
-  // 遠隔の head が承認した headSha のままかを読む（読み取りのみ）。作成・再利用の直前と直後に使う
+  // 遠隔の head が承認した headSha のままかを読む（読み取りのみ）。作成・再利用の直後に使う
   const remoteStillHead = () => remoteOidOf(cwd, remote, branch);
-  // 作成・再利用の直前の確認（8.4・3a）。ずれていれば PR を作らず止める（計画は消費済みのまま）
-  const beforeWrite = () => {
-    const r = remoteStillHead();
-    // 読めないときは不一致と区別する（確認できなかったため作らない）
-    if (r.error) return { ok: false, kind: "failed", code: "remote-unconfirmed-before" };
-    if (r.oid !== head) return { ok: false, kind: "failed", code: "remote-mismatch", remoteHead: r.oid };
-    return null;
-  };
+  // 作成・再利用の直前の確認（8.4・3a）。ずれていれば PR を作らず止める（計画は消費済みのまま）。分岐元の経路と共用する
+  const beforeWrite = () => remoteHeadStop(cwd, remote, branch, head);
 
   const made = await createOrReusePr(session, repository, { branch, base, headOid: head, title: titleText, body, beforeCreate: gate, beforeWrite });
   if (!made.ok) {

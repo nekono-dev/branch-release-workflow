@@ -146,16 +146,24 @@ export const runIntegrationBasePrChecks = async (eq) => {
     localRefs: gitOut(r.dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"),
     remoteRefs: gitOut(r.remote, "for-each-ref", "--format=%(refname) %(objectname)"),
     receivePacks: pushesOf(r),
-    stateFile: existsSync(join(r.dir, ".git", "brw")),
+    // 作業の記録（works）の件数。分岐元の計画（plans）は brw-core-slim 8.5 で状態ファイルに残るため、件数の比較に含めない
+    works: worksOf(r),
     worktrees: gitOut(r.dir, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ") || l.startsWith("branch ")).join("\n"),
   });
+  /** 作業の記録（works）の件数。状態ファイルが無ければ 0、読めなければ -1。 */
+  const worksOf = (r) => {
+    const f = stateFileOf(r.dir);
+    if (!existsSync(f)) return 0;
+    const { state, error } = load(f);
+    return error ? -1 : Object.keys(state.works ?? {}).length;
+  };
   /** 片付けが行われていないこと: 作業の記録が無い・対象のパスとブランチで worktree が登録されたまま・ディレクトリが残る。 */
   const keptOf = (r, branch) => {
     const registered = gitOut(r.dir, "worktree", "list", "--porcelain").split("\n\n").some((b) => {
       const lines = b.split("\n");
       return lines.includes(`worktree ${r.dir}`) && lines.includes(`branch refs/heads/${branch}`);
     });
-    return [existsSync(join(r.dir, ".git", "brw")), registered, existsSync(r.dir)];
+    return [worksOf(r) > 0, registered, existsSync(r.dir)];
   };
 
   /**
@@ -212,7 +220,7 @@ export const runIntegrationBasePrChecks = async (eq) => {
       const res = brw(r, ["pr", "--title", TITLE], { gh: ghCfg({ [POST]: created(PR(oid)) }) });
       eq("integration/8.1 分岐元が最新: PR を作成し、URL を報告して終了コード 0 にする", [res.status, res.stdout.includes(`PR を作成しました: ${PR_URL}`), res.stdout.includes("取り込み先: main")], [0, true, true]);
       eq("integration/8.1 分岐元が最新: 作成の要求は 1 件で、head=develop・base=main・タイトル・本文が一致する", [postsOf(r).length, appliedBodiesOf(r)], [1, [{ title: TITLE, body: BODY, head: "develop", base: "main" }]]);
-      eq("integration/8.1 分岐元が最新: 実行の前後で全体の状態が同じ（別コミットなし・遠隔の全 ref 不変・push 0 件・状態ファイルなし・worktree の登録不変）", snapshotOf(r), before);
+      eq("integration/8.1 分岐元が最新: 実行の前後で全体の状態が同じ（別コミットなし・遠隔の全 ref 不変・push 0 件・作業の記録なし・worktree の登録不変）", snapshotOf(r), before);
       eq("integration/8.1 分岐元が最新: 片付けが行われず（作業の記録なし・ブランチと作業場所が残る）、GitHub への書き込みは作成の 1 件だけ", [keptOf(r, "develop"), writesOf(r)], [KEPT, 1]);
       eq("integration/8.1 分岐元が最新: 未コミットの変更が残り、件数が表示される", [res.stdout.includes("未コミットの変更が 1 件あり、PR には含まれません（commit はしません）。"), gitOut(r.dir, "status", "--porcelain"), readFileSync(join(r.dir, "notes.txt"), "utf8")], [true, "?? notes.txt", "未コミットの作業\n"]);
       r.cleanup();
@@ -307,7 +315,7 @@ export const runIntegrationBasePrChecks = async (eq) => {
       const res = brw(r, ["pr", "--title", TITLE], { gh: ghCfg({ [LIST]: ok([PR(oid)]), [FILTERED]: ok([PR(oid)]) }) });
       eq("integration/8.1 既存の PR: 作成せず、既存の URL を報告して終了コード 0 にする", [res.status, res.stdout.includes(`PR を再利用しました: ${PR_URL}`)], [0, true]);
       eq("integration/8.1 既存の PR: PR の作成の要求が 0 件で、書き込みも 0 件", [postsOf(r).length, writesOf(r)], [0, 0]);
-      eq("integration/8.1 既存の PR: 実行の前後で全体の状態が同じ（別コミット・push・状態ファイルなし・worktree の登録不変）", snapshotOf(r), before);
+      eq("integration/8.1 既存の PR: 実行の前後で全体の状態が同じ（別コミット・push・作業の記録なし・worktree の登録不変）", snapshotOf(r), before);
       eq("integration/8.1 既存の PR: 片付けが行われない（作業の記録なし・ブランチと作業場所が残る）", keptOf(r, "develop"), KEPT);
       r.cleanup();
     }
@@ -322,8 +330,8 @@ export const runIntegrationBasePrChecks = async (eq) => {
       const second = brw(r, ["pr", "--title", TITLE], { gh: ghCfg({ [LIST]: ok([PR(oid)]), [FILTERED]: ok([PR(oid)]), [POST]: created(PR(oid)) }) });
       eq("integration/8.1 再実行: 1 回目は作成、2 回目は再利用して、どちらも終了コード 0", [first.status, first.stdout.includes(`PR を作成しました: ${PR_URL}`), second.status, second.stdout.includes(`PR を再利用しました: ${PR_URL}`)], [0, true, 0, true]);
       eq("integration/8.1 再実行: PR の作成の要求は 1 回だけで、適用も 1 件（重複しない）", [postsOf(r).length, appliedPostsOf(r).length], [1, 1]);
-      eq("integration/8.1 再実行: 1 回目の前後で全体の状態が同じ（別コミット・push・状態ファイルなし・worktree の登録不変）", afterFirst, before);
-      eq("integration/8.1 再実行: 2 回目の前後でも全体の状態が同じ（別コミット・push・状態ファイルなし・worktree の登録不変）", snapshotOf(r), before);
+      eq("integration/8.1 再実行: 1 回目の前後で全体の状態が同じ（別コミット・push・作業の記録なし・worktree の登録不変）", afterFirst, before);
+      eq("integration/8.1 再実行: 2 回目の前後でも全体の状態が同じ（別コミット・push・作業の記録なし・worktree の登録不変）", snapshotOf(r), before);
       eq("integration/8.1 再実行: 片付けが行われない（作業の記録なし・ブランチと作業場所が残る）", keptOf(r, "develop"), KEPT);
       r.cleanup();
     }
@@ -338,12 +346,12 @@ export const runIntegrationBasePrChecks = async (eq) => {
       const res = brw(r, ["pr", "--title", TITLE], { gh: ghCfg({ [POST]: created(PR(before.head)) }) });
       eq("integration/8.1 承認が必要: PR を作らず、終了コード 1 で、--confirmed つきの全文を案内する", [res.status, res.stderr.includes("PR 作成には通常の承認が必要です"), res.stderr.includes(`brw pr --title '${TITLE}'`), res.stderr.includes("--confirmed")], [1, true, true, true]);
       // 状態ファイルは計画の保存（brw-core-slim 8.1）だけが変わる。それ以外（HEAD・ref・worktree・PR の要求）は変わらない
-      const { stateFile: _beforeState, ...beforeRest } = before;
-      const { stateFile: afterState, ...afterRest } = snapshotOf(r);
+      const { works: _beforeWorks, ...beforeRest } = before;
+      const { works: afterWorks, ...afterRest } = snapshotOf(r);
       eq("integration/8.1 承認が必要: PR の作成の要求が 0 件、書き込み 0 件、状態ファイル以外の全体の状態が同じ", [postsOf(r).length, writesOf(r), afterRest], [0, 0, beforeRest]);
       // 承認の案内の前に、分岐元の有効な計画が 1 件保存されている（状態ファイルの plans を読む）
       const planCount = (() => { const f = stateFileOf(r.dir); const { state, error } = load(f); return error ? -1 : state.plans.filter((x) => x.status === "valid" && x.workId === null).length; })();
-      eq("integration/8.1 承認が必要: 承認の案内の前に計画を保存する（分岐元の有効な計画 1 件）", [afterState, planCount], [true, 1]);
+      eq("integration/8.1 承認が必要: 承認の案内の前に計画を保存する（分岐元の有効な計画 1 件）", [existsSync(stateFileOf(r.dir)), planCount], [true, 1]);
       writeFileSync(r.sshLog, "");
       writeFileSync(r.ghLog, "");
       const beforeConfirmed = snapshotOf(r);

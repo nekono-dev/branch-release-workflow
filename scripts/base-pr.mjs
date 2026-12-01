@@ -12,7 +12,7 @@ import { classifyBranch, currentBranch, git, repoRoot, worktrees } from "./lib.m
 import { classifyCommand } from "./operation-policy.mjs";
 import { evaluateAll } from "./operation-decision.mjs";
 import { countDiff, resolveTarget, syncBase } from "./base-sync.mjs";
-import { createOrReusePr } from "./publish-pr.mjs";
+import { createOrReusePr, prMessage, remoteHeadStop } from "./publish-pr.mjs";
 import { defaultSession, readBody } from "./publish-cli.mjs";
 import { githubRepoOf, unknownDestinationText } from "./remote-url.mjs";
 import { issueBasePlan, planIdOf, planItemsOf, remoteNameOf } from "./publish.mjs";
@@ -65,7 +65,8 @@ function rerunLine({ title, bodyFile, target }, flag = "--confirmed") {
 
 /**
  * 作成の直前の判定（共通判定 evaluateAll、origin "brw-publish"）。publish-pr.mjs の decidePr と同じ作り方にする。
- * 戻り値: null（作成してよい）、または止める結果（kind・code・message）。
+ * 戻り値: 止める結果（ok:false・kind・code・message）、または作成してよい結果（ok:true）。
+ * auto は、宣言の autoApprove で確認省略の対象のとき真（brw-core-slim 8.5: 計画を保存して消費してから作る）。
  * 承認が必要なときは、利用者が端末で --confirmed を付けて実行したときだけ作成してよい（端末判定は呼び出し前に済ませている）。
  */
 function judgeCreate({ cwd, repo, target, branch, title, confirmed }) {
@@ -73,8 +74,8 @@ function judgeCreate({ cwd, repo, target, branch, title, confirmed }) {
   const d = evaluateAll(classifyCommand(cmd, cwd), {}, { origin: "brw-publish" });
   if (d.approval === "prohibited") return { ok: false, kind: "prohibited", code: "work-restriction", message: "この操作は禁止されているため、PR を作成していません。" };
   if (d.verdict === "deny" || d.compliance !== "compliant") return { ok: false, kind: "denied", code: d.code, message: `共通判定が PR 作成を拒否したため、作成していません（${d.reason ?? d.code}）。` };
-  if (d.verdict === "eligibleForApproval") return null;
-  if (confirmed) return null;
+  if (d.verdict === "eligibleForApproval") return { ok: true, auto: true };
+  if (confirmed) return { ok: true, auto: false };
   return { ok: false, kind: "needsApproval", code: "normal-approval", message: "PR 作成には通常の承認が必要なため、作成していません。" };
 }
 
@@ -282,14 +283,34 @@ export async function runBasePr(args, deps = {}, ctx = {}) {
   }
 
   // 9. PR の作成（既存の PR があれば再利用。作成の直前に承認の判定を行う）
+  const planWrites = [{ operation: "pr", base: target, head: branch, repositoryId: repo.id }];
   const beforeCreate = () => {
     if (title === undefined) return { ok: false, kind: "invalidInput", code: "pr-title-required", message: "新規の PR を作るにはタイトルが必要です。" };
-    return judgeCreate({ cwd: d.cwd, repo, target, branch, title, confirmed });
+    const j = judgeCreate({ cwd: d.cwd, repo, target, branch, title, confirmed });
+    if (!j.ok) return j;
+    // 確認省略の対象（利用者の --confirmed が無いとき）は、計画を保存してから同じ消費の手順で使用済みにし、作成する（brw-core-slim 8.5）。
+    // --confirmed の計画は上で消費済みのため、ここでは保存しない
+    if (j.auto && !confirmed) {
+      const saved = issueBasePlan(d.cwd, { ...planInput, writes: planWrites });
+      if (!saved.ok) return { ok: false, kind: "failed", code: "plan-unsaved", message: saved.error.message };
+      const used = publish.consumeBasePlan(d.cwd, { branch, planId: saved.plan.planId, headSha: headOid });
+      if (!used.ok) return { ok: false, kind: "failed", code: "plan-unconsumed", message: used.error.message };
+    }
+    return null;
   };
-  const made = await createOrReusePr(session, repo, { branch, base: target, headOid, title, body, beforeCreate });
+  // 作成・再利用の直前の確認（遠隔の分岐元の head が承認した headOid のまま。8.4）
+  const beforeWrite = () => remoteHeadStop(d.cwd, remote, branch, headOid);
+  const made = await createOrReusePr(session, repo, { branch, base: target, headOid, title, body, beforeCreate, beforeWrite });
 
   if (made.ok) {
     const url = made.pull?.url;
+    // 作成・再利用の直後の確認（8.4）: ずれたら PR は取り消さず、番号・URL と事実を報告して止める（完了とは扱わない）
+    const after = publish.remoteOidOf(d.cwd, remote, branch);
+    if (after.error || after.oid !== headOid) {
+      d.io.out(made.reused ? `PR を再利用しました: ${url}` : `PR を作成しました: ${url}`);
+      const fact = after.error ? "遠隔の head: 確認できませんでした" : `遠隔の head: ${after.oid ?? "（対象ブランチが遠隔にありません）"}`;
+      return stop("publish", prMessage(after.error ? "remote-unconfirmed-after" : "remote-mismatch-after"), `PR の番号: #${made.pull?.number}\nURL: ${url}\n${fact}`);
+    }
     d.io.out(made.reused ? `PR を再利用しました: ${url}` : `PR を作成しました: ${url}`);
     d.io.out(`取り込み先: ${target}`);
     d.io.out(`GitHub 上で PR を開き、${target} へ squash マージしてください。BRW は GitHub のマージを行いません。`);
@@ -297,13 +318,16 @@ export async function runBasePr(args, deps = {}, ctx = {}) {
   }
   if (made.kind === "needsApproval") {
     // 承認の案内の前に、同じ内容の計画を保存する（--confirmed は保存済みの計画だけを使う。遠隔への書き込みはしない）
-    const saved = issueBasePlan(d.cwd, { ...planInput, writes: [{ operation: "pr", base: target, head: branch, repositoryId: repo.id }] });
+    const saved = issueBasePlan(d.cwd, { ...planInput, writes: planWrites });
     if (!saved.ok) return stop("plan", saved.error.message, "作業状態を確かめて、もう一度 brw pr を実行してください。");
     d.io.err("PR 作成には通常の承認が必要です。承認はエージェントが代行できません。利用者が自分の端末で、この worktree の中から次のコマンドを実行してください（エージェントは --confirmed を付けない）:");
     d.io.err(`  ${rerunLine({ title, bodyFile, target })}`);
     return 1;
   }
   if (made.code === "pr-title-required") return stop("publish", "新規の PR を作るにはタイトルが必要です。", "利用者にタイトルを確認し、--title を付けて、もう一度 brw pr を実行してください。");
+  // 作成の直前の確認で止まった（PR は作っていない）。遠隔の値を示し、計画をし直す
+  if (made.code === "remote-mismatch") return stop("publish", made.message, `遠隔の head: ${made.remoteHead ?? "（対象ブランチが遠隔にありません）"}\n${dryLine}（計画をし直してから、もう一度実行してください）`);
+  if (made.code === "remote-unconfirmed-before") return stop("publish", made.message, "通信を確認して、もう一度 brw pr を実行してください。");
   // 作成後に head の OID が期待値と違う: PR は作成済みなので、URL を案内し、成功とは扱わない（再実行でも同じ PR を重複して作らない）
   if (made.code === "pr-mismatch" && made.createdUrl) {
     return stop("publish", `作成された PR（${made.createdUrl}）の内容（取り込み元の commit）が ${remote}/${branch} と一致しません。PR は作成済みのため、成功とは扱いません。`, "GitHub で PR の内容を確認してください。再実行しても、同じ PR を重複して作ることはありません（既存の PR の照合で止まります）。");

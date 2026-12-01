@@ -39,7 +39,7 @@ const PR = (sha, over = {}) => ({
 });
 
 /** 偽の応答層を注入した GitHub クライアント。mutate は書き込みの適用後に経路の応答を差し替える。 */
-const github = ({ routes = {}, mutate } = {}) => {
+const github = ({ routes = {}, mutate, onRequest } = {}) => {
   const table = {
     [REPO_KEY]: { status: 200, body: { id: 4242, full_name: "acme/app" } },
     [LIST]: { status: 200, body: [] },
@@ -48,6 +48,8 @@ const github = ({ routes = {}, mutate } = {}) => {
   };
   const fake = createFakeGitHub({ scenario: "success", routes: table });
   const transport = async ({ method, path, body, host }) => {
+    // 要求の直前の試験用の操作（遠隔の分岐元を進める等）。要求の前に呼ぶ
+    onRequest?.(method, path);
     const before = fake.applied.length;
     try {
       return await fake.request(method, path, body, { host });
@@ -173,11 +175,12 @@ export const runBasePrChecks = async (eq) => {
       const x = await run(s, { args: ARGS(s), gh });
       eq("brw-pr-handoff/7.3 a 最新の分岐元から PR を作成し、終了コード 0 と URL を表示する", [x.code, x.out.includes(`PR を作成しました: ${PR_URL}`)], [0, true]);
       eq("brw-pr-handoff/7.3 a 書き込みは作成の 1 件で、引数は head（分岐元）・base（保護）・タイトル・本文の実際の値", [gh.fake.writeCount, gh.fake.applied[0]?.body], [1, { title: TITLE, body: BODY, head: "develop", base: "main" }]);
-      eq("brw-pr-handoff/7.3 a 作業の記録（.git/brw）・別コミット・push・片付けが起きない（HEAD と commit 数、bare の ref、分岐元の枝と worktree が残る）", [
-        existsSync(join(s.w, ".git", "brw")), git(s.w, "rev-list", "--count", "HEAD") === commitsBefore, headOf(s) === headBefore,
+      // 期待値の移行（brw-core-slim 8.5）: 承認を要さない PR は計画を保存して消費するため、.git/brw には計画だけが残る。作業の記録（works）は作らない
+      eq("brw-pr-handoff/7.3 a 作業の記録（works）・別コミット・push・片付けが起きない（HEAD と commit 数、bare の ref、分岐元の枝と worktree が残る）", [
+        existsSync(join(s.w, ".git", "brw")) ? Object.keys(publish.load(publish.stateFileOf(s.w)).state.works).length : 0, git(s.w, "rev-list", "--count", "HEAD") === commitsBefore, headOf(s) === headBefore,
         refOf(s, "refs/heads/main") === mainBefore, refOf(s, "refs/heads/develop") === devBefore,
         git(s.w, "branch", "--list", "develop") !== "", git(s.w, "worktree", "list").split("\n").length,
-      ], [false, true, true, true, true, true, 1]);
+      ], [0, true, true, true, true, true, 1]);
       const again = await run(s, { args: ARGS(s), gh });
       eq("brw-pr-handoff/7.3 a 同じ状態での再実行は既存の PR を再利用し、重複して作らない", [again.code, again.out.includes(`PR を再利用しました: ${PR_URL}`), gh.fake.writeCount], [0, true, 1]);
     } finally { s.restore(); }
@@ -258,6 +261,59 @@ export const runBasePrChecks = async (eq) => {
       const gh2 = github({ routes: { [POST]: { status: 201, body: PR(oid) } } });
       const conf = await run(s, { args: [...ARGS(s), "--confirmed"], gh: gh2, stdinIsTTY: true });
       eq("brw-core-slim/8.1 承認が必要な分岐元は、案内の前に計画を保存し、案内された --confirmed で PR を作成する", [savedPlans, conf.code, conf.out.includes(`PR を作成しました: ${PR_URL}`), gh2.fake.writeCount], [1, 0, true, 1]);
+    } finally { s.restore(); }
+  }
+
+  // i・j・k（brw-core-slim 8.5・8.4）: 承認を要さない分岐元は、計画を保存して消費してから作成する。作成の直前・直後の遠隔 head の確認も試験する
+  {
+    // i. 承認を要さない（autoApprove の対象）: --confirmed なしで PR を作り、保存した計画は使用済み（consumed・consumedBy pr）になる
+    const s = setup();
+    try {
+      const oid = refOf(s, "refs/heads/develop");
+      const gh = github({ routes: { [POST]: { status: 201, body: PR(oid) } } });
+      const x = await run(s, { args: ARGS(s), gh });
+      const plans = publish.load(publish.stateFileOf(s.w)).state.plans.filter((p) => p.workId === null && p.branch === "develop");
+      eq("brw-core-slim/8.5 i 承認を要さない分岐元は --confirmed なしで PR を作り、保存した計画を consumed（consumedBy pr）にする", [x.code, x.out.includes(`PR を作成しました: ${PR_URL}`), gh.fake.writeCount, plans.length, plans[0]?.status, plans[0]?.consumedBy], [0, true, 1, 1, "consumed", "pr"]);
+    } finally { s.restore(); }
+  }
+  {
+    // j. 作成の直前に遠隔の分岐元が進んだ（承認した head と違う）: PR を作らず止め、遠隔の値を示す（8.4）
+    const s = setup();
+    try {
+      const oid = refOf(s, "refs/heads/develop");
+      let moved = false;
+      const gh = github({
+        routes: { [POST]: { status: 201, body: PR(oid) } },
+        // 既存 PR の探索（GET）の後、作成の直前に遠隔の develop を進める
+        onRequest: (method, path) => {
+          if (!moved && `${method} ${path}` === LIST) {
+            moved = true;
+            commitFile(s.other, "d4.txt", "d4");
+            git(s.other, "push", "-q", "origin", "develop");
+          }
+        },
+      });
+      const x = await run(s, { args: ARGS(s), gh });
+      eq("brw-core-slim/8.4 j 作成の直前の遠隔 head の不一致では PR を作らず止め、遠隔の値を示す（書き込み 0）", [x.code, gh.fake.writeCount, x.err.includes("遠隔の head: "), x.err.includes(refOf(s, "refs/heads/develop"))], [1, 0, true, true]);
+    } finally { s.restore(); }
+  }
+  {
+    // k. 作成の直後に遠隔の分岐元が進んだ: PR の番号・URL と事実を報告して止める（PR は取り消さない。8.4）
+    const s = setup();
+    try {
+      const oid = refOf(s, "refs/heads/develop");
+      let moved = false;
+      const gh = github({
+        routes: { [POST]: { status: 201, body: PR(oid) } },
+        mutate: () => {
+          if (moved) return;
+          moved = true;
+          commitFile(s.other, "d5.txt", "d5");
+          git(s.other, "push", "-q", "origin", "develop");
+        },
+      });
+      const x = await run(s, { args: ARGS(s), gh });
+      eq("brw-core-slim/8.4 k 作成の直後の不一致は、PR の URL と事実を報告して止める（PR は作成済み・取り消さない）", [x.code, gh.fake.writeCount, x.err.includes(PR_URL), x.err.includes("#7"), x.err.includes("遠隔の head: ")], [1, 1, true, true, true]);
     } finally { s.restore(); }
   }
 
