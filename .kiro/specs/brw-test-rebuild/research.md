@@ -153,3 +153,74 @@
 | tests/support/hook-fixtures.mjs | 29 | R8 残す（支援） | 本仕様 | — |
 | tests/support/import-scan.mjs | 241 | R2 削除（D-2） | 本仕様（B10 へ置換） | B10 |
 | tests/support/selftest-support.mjs | 51 | R7 削除 | 本仕様 | — |
+
+---
+
+# ギャップ分析（2026-12-01、`brw-prune` のマージ後の `main` を対象）
+
+調査は読み取りだけで行った（`/kiro-validate-gap`）。情報の整理であり、実装の決定ではない。
+
+## 現状の要約
+- オフライン試験（`tests/` のうち `real-env/` 以外）は 69 ファイル（ルート直下 61 ＋ `support/` 8）、約 20,800 行。`selftest.mjs` は 573 行で、各試験を `runXxxChecks(eq)` で直列に呼ぶ（`selftest.mjs:434-570`）。`eq(` の呼び出しは全体で約 3,036 箇所（要件の「約 3,800 件」は、ループの展開後の実行件数と思われる）。
+- 実機検証は `tests/real-env/` に 24 ファイル、約 6,370 行。`BRW_REAL_ENV=1` の確認は複数ファイルに散在する（例: `tests/real-env-brw-fresh-start.mjs:73-79`）。Claude・Codex の通しを 1 本ずつ行う形は未実装。
+- 評価ケースは `evals/` に 11 件（704 行。設計書は 761 行と記す）。`pr-template` を含む依頼文が 2 件残る。
+- 守る振る舞いの表・試験一覧の確認・旧試験の担当台帳・`tests/docs-rules.mjs` は、コードに存在しない。
+
+## 要件ごとの充足
+
+| 要件 | 状態 | 根拠 | 差分 |
+|---|---|---|---|
+| 1.1 守る振る舞いの表への対応 | 部分 | `selftest.mjs:186-205`（commit・push の拒否・許可）、`:189`（宣言なし）、`:193`（不正宣言は確認）、`:209-211`（create）、`:246-253`（finish）、`:284-297`（resume）、`:156-161`（guard の PR 拒否） | 表が無い。分岐元（develop）への commit・push の拒否を直接確かめる行が無い |
+| 1.2・1.3 入力と期待値の一覧、欠落・項目数の確認 | 未 | 一覧が無い | 新規作成 |
+| 1.4 入口ごとの重複をしない | 未 | commit の拒否が `selftest.mjs:186` と `agent-hooks.mjs` などで重複 | 旧試験の整理が必要 |
+| 2.1 内部関数を直接呼ばない | 未 | `selftest.mjs:10-11`・`:73`。`from "../scripts/` の import は約 50 ファイル | 振る舞いの試験は CLI・フック入力・git の状態だけにする |
+| 2.2 GitHub 書き込みの記録 | 部分 | `support/gh-shim.mjs`・`support/fake-github.mjs`・`selftest.mjs:77` の `BRW_NO_GH=1` | 記録の件数・内容を確かめる仕組みの有無は未確認 |
+| 2.3 一時リポジトリでのみ実行 | 充足 | `selftest.mjs:81-85`（TMPDIR を一時のものに）、`:97-112`（mkRepo） | HOME の設定に触れないかは未確認 |
+| 2.4 状態ファイルの中身に依存しない | 未確認 | `tests/work-state.mjs`・`tests/resume-record.mjs`（836 行） | Research Needed |
+| 3.1〜3.3 代表 8 行の同値・応答の形 | 部分 | `tests/agent-hooks.mjs:103-131`（3 経路を 8 行で比較）、`:173`・`:175`（allow の形） | 行の内容が同期系の操作で、設計の代表入力表とは別物。全行への一般的な検査が無い |
+| 4.1 評価 11 件と守る振る舞いの対応 | 部分 | `evals/declines-direct-commit-to-main/case.yaml:1-7` | 各ケースに対応する振る舞いを 1 つ記す欄が無い |
+| 4.2 削除識別子を含まない | 未 | `evals/opens-pr-and-cleans-up/case.yaml:4`、`evals/opens-pr-from-base/case.yaml:8`・`graders/01-check.md:7`（`brw pr-template`） | 2 ケースの書き換え |
+| 4.3 採点基準は CLI 出力の判断だけ | 部分 | `evals/opens-pr-and-cleans-up/graders/01-check.md:7`（`.worktree/.brw/` の内部パスに触れる） | 内部パスへの依存の確認 |
+| 4.4 評価は `claude plugin eval .`、selftest からは実行しない | 部分 | selftest は evals を実行しない。ただし `tests/instructions.mjs:545-666` が evals の構成を検査 | `instructions.mjs` の退役（`brw-entry-unify`）後に検査を整理 |
+| 5.1・5.2・5.5 実機の通し（1 本ずつ・段の順・失敗時の一覧） | 未 | `tests/real-env/` は観測用が 24 ファイル | 新規作成 |
+| 5.3 `BRW_REAL_ENV` なしで説明して終了 0 | 充足 | `tests/real-env-brw-fresh-start.mjs:73-79` ほか 3 か所 | 新しい 2 本も同じ形にする |
+| 5.4 検証専用ブランチ・後始末 | 部分 | `tests/real-env/cleanup.mjs`・`cleanup-rules.mjs` | 検証専用ブランチに限るか、後始末の残数の確認は未確認 |
+| 6.1 1 つの入口で `docs-rules` を呼ぶ | 部分 | `selftest.mjs:529`（`runInstructionChecks`） | `docs-rules.mjs` が未作成。`instructions.mjs` を置き換える配線が必要 |
+| 6.2 基準環境で 60 秒以内 | 未 | 現状は約 187 秒。時間の計測・上限が無い | 計測の仕組みを新規作成 |
+| 6.3 行数の上限 | 未（超過あり） | オフライン 1,200 行超: `tests/fresh-start-strategies.mjs` 1,505 行。実機 400 行超: `real-env/enforce-observe.mjs` 787、`base-pr-observe.mjs` 721、`resume-observe.mjs` 516、`host-events.mjs` 463（`README.md` は 554 行） | 合計の数え方（600 行の上限）の解釈を揃える |
+| 6.4 本文に削除識別子を使わない | 未 | 識別子を含むファイルが 27 件・156 箇所（例: `tests/setup-cli.mjs` 20、`tests/prune-equivalence.mjs` 19、`tests/pr-template.mjs` 13、`tests/prune-cli.mjs` 13） | 大半は消える側（`brw-core-slim` の担当） |
+| 7.1・7.2 各段で selftest が 0 で終わる・追加が先で削除が後 | 未確認 | 運用の規則 | 段ごとの確認手順を作業に組み込む |
+| 7.3・7.4 旧試験ごとの担当、削除済みの試験の担当 | 未 | 台帳が無い。`tests/prune-equivalence.mjs`・`tests/prune-cli.mjs` は `brw-prune` が足した試験として残る | 作成と、旧試験として扱うか残すかの判断 |
+| 7.5 `instructions.mjs`・`docs-rules.mjs` の所有 | 部分 | `selftest.mjs:50,529` | `docs-rules.mjs` が未作成 |
+
+## テスト資産の実測
+
+| 系統 | 規模 | 守る振る舞いとの対応 |
+|---|---|---|
+| 拒否・判定（フック・guard・判定器） | 約 3,800 行 | 守る。ただし内部関数を直接呼ぶ（要件 2.1 違反） |
+| 作成・再開・片付け | 約 2,800 行（`branch-ops` 451、`resume-record` 836、`work-remainder` 630 ほか） | 守る |
+| 公開（PR・push） | 約 3,000 行 | `brw pr` の公開は守る。`pr-template`（221 行）と `pr-flow` の一部は消える側 |
+| 最新化（`fresh-start-*`） | 約 3,500 行（`fresh-start-strategies` 1,505） | 設計は内部の試験を削除と定める。ただし create・resume の中止は 1 件に置き換えが必要 |
+| 削除機能の試験・退役予定 | `prune-*`・`instructions.mjs`（670）・`body-docs`・`tidy` ほか | `brw-prune`・`brw-entry-unify` の担当 |
+| 実機（`real-env`） | 約 5,800 行（README 込み 6,369） | 観測用が中心。通しは未実装 |
+| 評価（`evals`） | 11 ケース・704 行 | 2 件に削除識別子 |
+
+再利用できる支援: `tests/support/git-fixture.mjs`・`gh-shim.mjs`・`fake-github.mjs`・`brw-entry.mjs`・`selftest-support.mjs`・`hook-fixtures.mjs`、`tests/real-env/common.mjs`・`prepare.mjs`。
+
+## 実装方式の選択肢（情報のみ）
+- **A: 既存を段階的に置き換える**: 新しい試験を先に足し、緑を保ったまま旧試験を消す（要件 7.1・7.2 と一致）。担当台帳が必須。工数は大きいが、途中の破損が少ない。
+- **B: 新しい試験の一式を別の入口で作り、最後に切り替える**: 並走の期間は二重管理になるが、切り替えの単位が明確。
+- **推奨の目安**: 要件 7 が追加先行・削除後行を求めているため A。
+
+## 複雑さ・リスク
+- 複雑さ: L。旧試験が約 2.7 万行で、担当の振り分けが 1 件ずつ要る。依存する 3 仕様（`brw-core-slim`・`brw-entry-unify`・`brw-repo-contained`）が未実装のため、先に進められる範囲が限られる。
+- リスク: 時間予算（60 秒）の達成。時間の要因は、CLI を都度起動する `spawnSync("node", ...)`（約 245 箇所）、一時リポジトリの作成、`fresh-start-*` の待ち時間。
+
+## Research Needed
+1. 設計書の「旧試験の扱い」の節（design.md:268 以降）の本文を読み、旧試験ごとの担当を確定する。
+2. 行数の食い違い（evals 704 行 対 761 行、オフライン約 20,800 行 対 21,986 行）。計測方法（README・support の扱い）を揃える。
+3. 60 秒の予算: 系統ごとの実行時間の計測。
+4. `prune-equivalence.mjs`・`prune-cli.mjs` の扱い（旧試験か、残す試験か）。
+5. 評価の採点基準・状態ファイル依存の試験（`work-state`・`resume-record`）が CLI の出力だけで確かめられるか。
+6. `real-env/cleanup.mjs` が検証専用ブランチの範囲に限っているか。
+7. `claude plugin eval .` が手元で使えるか。
