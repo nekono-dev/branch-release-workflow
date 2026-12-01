@@ -185,16 +185,19 @@ export const runCliSurfaceChecks = async (eq) => {
         [p.status, publish.readWork(t.dir, id).work.pausedReason, p.stdout.includes("中断しました"), p.stdout.includes(`brw work resume --work ${id}`)],
         [0, "依頼の変更", true, true]);
 
-      // 旧入口 pause と同じ結果（状態・終了コード・出力）。作業 ID 以外は同じ文言になる
+      // 旧入口 pause は削除した（終了コード 2 で work pause を案内し、作業の状態を変えない）
       const id2 = run(t.dir, "work", "start").stdout.trim();
       const old = run(t.dir, "pause", "--work", id2, "--reason", "依頼の変更");
       const oldRec = publish.readWork(t.dir, id2).work.pausedReason;
       const id3 = run(t.dir, "work", "start").stdout.trim();
       const neu = run(t.dir, "work", "pause", "--work", id3, "--reason", "依頼の変更");
       const neuRec = publish.readWork(t.dir, id3).work.pausedReason;
-      eq("cli-surface/5.3 work pause は旧入口 pause と同じ終了コード・出力・記録になる",
-        [neu.status, neu.stdout.replaceAll(id3, "ID"), neuRec],
-        [old.status, old.stdout.replaceAll(id2, "ID"), oldRec]);
+      eq("cli-surface/5.3 旧入口 pause は終了コード 2 で work pause を案内し、作業を中断しない",
+        [old.status, old.stderr.includes("brw work pause"), oldRec ?? null],
+        [2, true, null]);
+      eq("cli-surface/5.3 work pause は中断として記録する",
+        [neu.status, neu.stdout.replaceAll(id3, "ID").includes("brw work resume --work ID"), neuRec],
+        [0, true, "依頼の変更"]);
 
       // 使い方の誤り（終了コード 2）は、どれも作業の状態を変えない
       const id4 = run(t.dir, "work", "start").stdout.trim();

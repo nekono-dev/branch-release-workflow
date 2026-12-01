@@ -105,7 +105,7 @@
   - _Requirements: 2.2, 2.7_
 
 - [ ] 5. CLI の表面を 9 件にする
-- [ ] 5.1 ディスパッチ表を 9 件にし、削除したコマンドは終了コード 2 にする
+- [x] 5.1 ディスパッチ表を 9 件にし、削除したコマンドは終了コード 2 にする
   - 案内・補足に残る削除コマンドの参照（`brw merge`・`brw pr-template`・`brw publish`・`brw pause`・`work plan`）を、代わりのコマンドに差し替える。2.2 のレビューで見つかった場所: `operation-decision.mjs`（`ALT_MERGE`・`prFlowAlternative`・`:101`・`:117`・`:289`）、`publish-cli.mjs`（`:191`・`:269`・`:306`・`:316`・`:343`・`:359`・`:369`・`:376`）、`base-pr.mjs:130-133`、`pr-flow.mjs:125`、`brw.mjs:771`、`agent-hooks.mjs:863・864`（Stop の案内）（完了の判定: `scripts/` と `tests/` の案内・補足・試験の文言に、削除したコマンドの参照が残らない。削除したコマンドを呼ぶと終了コード 2 になる試験だけが例外）
   - 最上位の `guard`・`create`・`resume`・`work`・`pr`・`finish`・`pr-merge`・`check`・`setup` だけを残す（完了の判定: 一覧が 9 件）
   - 削除した `hook`・`merge`・`pr-template`・`publish`・`pause` を呼ぶと、終了コード 2 と代わりの 1 件を 1 行で示す（完了の判定: 各コマンドの試験で終了コードと案内を確認できる）
@@ -228,6 +228,7 @@
 - [ ] 10.1 削除したコマンドを呼ぶ試験を置き換えるか記録し、残りの試験の成功を確かめる
   - 削除した `merge`・`hook`・`pr-template`・`publish`・`pause`・`setup --migrate` を呼ぶ試験と、`tests/agent-hooks.mjs` の「`brw guard` は取り込み・fetch を判定せず常に通す」の試験を、新しい形の試験に置き換えるか記録する（完了の判定: 試験の一覧で、旧い形の試験が残らないか記録されている）
   - 記録して除外した旧形式の試験は、selftest から外す（または新しい形に置き換える）。完了時点で selftest は終了コード 0 にする
+  - あわせて、削除した `brw publish` を確認省略の対象として扱う判定（`scripts/decide.mjs` の `publishCall`・`PUBLISH_OPTS`）と、対応する試験（`tests/agent-hooks.mjs` の `publishCmd`、`tests/publish-cli.mjs` の 411 行付近、`tests/integration-publish.mjs` の試験専用の実行口 `tests/support/publish-stage-runner.mjs`）を、`pr --confirmed` の経路に置き換えるか撤去する（5.1 のレビューで見つかった後始末。完了の判定: `publishCall`・`PUBLISH_OPTS` がコードに残らない）
   - 記録した試験（置き換えか記録の対象）を除く、残りのすべての試験（`node tests/selftest.mjs` を含む）が成功する（完了の判定: 未除外の試験の失敗が 0 件。失敗の記録は調査用であり、完了の条件を満たすためには使わない）
   - _Requirements: 7.2_
 
@@ -301,3 +302,4 @@
 - 5.4 の記録: `pr --template`（`pr-template` と同じ関数）・`pr --dry-run`（計画を作って保存・表示。push・PR は行わない）を実装し、`pr` の内部の計画は `runPlan` を直接呼ぶ形にした。`--confirmed` は入口で非対話端末を副作用より前に止める（分岐元・公開済み・開発ブランチの 3 経路で試験）。旧入口（`publish`・`pr-template`・`work plan`）は 5.1 で削除する。`pr --dry-run` は準備（`work ready`）を行わず、計画の保存は作業ごとに 1 件（`work.plan`）。`plans` 配列・consumed・照合項目の一式は 8.1〜8.3、分岐元の `--dry-run` は 8.1、複数作業の案内（`work list`）は 5.2・8.2 の担当。
 - 5.2 の記録: `create --branch-only`・`finish --merged` を削除（使い方の誤り、終了コード 2）。`--base` は共通の `baseValueOf` で全件を副作用の前に検査する（値の欠落・空文字・`--` 始まり・異なる値の重複は終了コード 2）。`work list` を新設（この worktree の作業状態ファイルを読み、作業 ID・ブランチ・作成時刻・完了の申告の有無を出す。ID は自動選択しない）。`finish --merged` の一括片付けは無くなり、`brw finish <ブランチ>` を 1 件ずつ実行する（設計の削除の表どおり）。残件: SKILL.md の `--branch-only`・`--merged` の記述と `evals/cleans-up-merged-worktree/graders/01-check.md`（brw-entry-unify・brw-test-rebuild で書き換え）。
 - 5.3 の記録: `work pause --work <id> --reason <理由>` を追加（旧 `pause` と同じ `cmdPause` を呼ぶ）。`work` の usage は start|resume|restrict|ready|pause|list の 6 件。最上位の `pause` と `work plan` は 5.1 で削除する（暫定で残す）。5.1 で、`publish-cli.mjs:395` の `brw pause` の案内と、旧入口を呼ぶ試験（`tests/publish-cli.mjs` の 157・159・421 行、`tests/integration-publish.mjs:219`）を `work pause` へ向け直す。
+- 5.1 の記録: 最上位は guard・create・finish・resume・pr・check・setup・work・pr-merge の 9 件。削除した `hook`・`merge`・`pr-template`・`publish`・`pause` と `work plan` は終了コード 2 と代わりの 1 行を返す（ディスパッチ・削除案内の表とも `Object.hasOwn` で自分のプロパティだけを見る）。案内の参照は `pr --template`・`pr --dry-run`・`pr --confirmed`・`work pause`・素の `git merge` に差し替えた。承認の全文は `brw pr --confirmed --work <id>`。`ALT_SYNC`・`ALT_PULL_PLAIN` の名前のプレースホルダは除いた。残件（5.1 のレビューの提案）: `pr-flow.mjs` の完了申告不足時の補足と `decide.mjs` の `pr-merge` 拒否時の補足に、山括弧入りの実行例が残る（9.2 の案内の整理で具体的な文章にする）。`decide.mjs` の `publishCall`・`PUBLISH_OPTS` と試験専用の実行口 `tests/support/publish-stage-runner.mjs` は 10.1 で撤去する。

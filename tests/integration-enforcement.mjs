@@ -373,8 +373,8 @@ export const runIntegrationEnforcementChecks = async (eq) => {
       commitOnly(r, wt, "f.txt", "f");
       const head = git(r, wt, "rev-parse", "HEAD");
       const bodyPath = bodyPathOf(r.dir, "dev/foo");
-      const tpl = brw(r, wt, ["pr-template"]);
-      eq("integration/19.1 brw pr-template は本文の雛形を置く（終了コード 0）", [tpl.status, existsSync(bodyPath)], [0, true]);
+      const tpl = brw(r, wt, ["pr", "--template"]);
+      eq("integration/19.1 brw pr --template は本文の雛形を置く（終了コード 0）", [tpl.status, existsSync(bodyPath)], [0, true]);
       writeFileSync(bodyPath, "## 概要\n\n書き終えた本文\n");
       // マージ経路の拒否は、brw pr で worktree を片付ける前（cwd が存在するうち）に確かめる
       eq("integration/19.1 PR のマージ経路（gh pr merge）は Claude・Codex とも deny し、案内に brw pr-merge を含む", [preOf(r, "claude", wt, "gh pr merge 7 --squash"), preOf(r, "codex", wt, "gh pr merge 7 --squash"), preReasonOf(r, "claude", wt, "gh pr merge 7 --squash").includes("brw pr-merge")], ["deny", "deny", true]);

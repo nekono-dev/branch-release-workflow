@@ -165,8 +165,8 @@ export const runPruneEquivalenceChecks = async (eq) => {
 
   const pW = [planOf(WITH, "dev/parent"), planOf(WITH, null)];
   const pO = [planOf(WITHOUT, "dev/parent"), planOf(WITHOUT, null)];
-  eq("prune/5.1 brw publish の計画（issuePlan）の結果は 2 通りで一致する", pW, pO);
-  eq("prune/5.1 brw publish の計画は宣言どおり（開発間は push だけ、既存 PR が無い保護対象は pr-unconfirmed）", pO, [
+  eq("prune/5.1 公開（brw pr）の計画（issuePlan）の結果は 2 通りで一致する", pW, pO);
+  eq("prune/5.1 公開（brw pr）の計画は宣言どおり（開発間は push だけ、既存 PR が無い保護対象は pr-unconfirmed）", pO, [
     { ok: true, code: null, writes: [["push", "origin", "refs/heads/dev/foo", true]] },
     { ok: false, code: "pr-unconfirmed", writes: [] },
   ]);

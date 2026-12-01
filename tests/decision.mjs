@@ -348,8 +348,8 @@ export const runDecisionChecks = async (eq) => {
     const full = (cmd) => { const o = classifyCommand(cmd, w).operations[0]; return evaluate(o, contextFor(o)); };
     const cfgSet = (k, v) => gitOut(w, "config", k, v);
     const cfgUnset = (k) => gitOut(w, "config", "--unset", k);
-    const altOk = (x) => [/git -C <[^>]+> pull --ff-only origin main/.test(x.alternative ?? ""), /PR/.test(x.alternative ?? ""), /merge/.test(x.alternative ?? "")];
-    const altBase = (x) => [/git -C <[^>]+> pull --ff-only origin <基底>/.test(x.alternative ?? ""), /PR/.test(x.alternative ?? ""), /merge/.test(x.alternative ?? "")];
+    const altOk = (x) => [/`git pull --ff-only origin main`/.test(x.alternative ?? ""), /PR/.test(x.alternative ?? ""), /merge/.test(x.alternative ?? "")];
+    const altBase = (x) => [/`git pull --ff-only origin` に基底の名前/.test(x.alternative ?? ""), /PR/.test(x.alternative ?? ""), /merge/.test(x.alternative ?? "")];
     // 基底の更新（形 A）が設定由来のリベースで拒否される: 設定のキーと値・分類・別の作業ツリーの案内・facts
     gitOut(w, "checkout", "-q", "main");
     cfgSet("pull.rebase", "true");
@@ -454,7 +454,7 @@ export const runDecisionChecks = async (eq) => {
         [Array(4).fill(dn), "merge-development", "sync-base-merge"]);
       gitOut(Q.w, "checkout", "-q", "main");
       eq(`sync-base-branch/2.4 基底上の git pull --ff-only origin main:main も拒否し、理由と案内を持つ（登録${reg ? "済み" : "なし"}）`,
-        (() => { const o = classifyCommand("git pull --ff-only origin main:main", Q.w).operations[0]; const x = evaluate(o, contextFor(o)); return [jq("git pull --ff-only origin main:main"), jq("git pull --ff-only origin main")[2], /手元のブランチを書き換える pull は許可しません/.test(x.reason), /git pull origin <ブランチ>/.test(x.alternative) && /pull --ff-only origin/.test(x.alternative)]; })(),
+        (() => { const o = classifyCommand("git pull --ff-only origin main:main", Q.w).operations[0]; const x = evaluate(o, contextFor(o)); return [jq("git pull --ff-only origin main:main"), jq("git pull --ff-only origin main")[2], /手元のブランチを書き換える pull は許可しません/.test(x.reason), /`git pull origin` に取り込み元のブランチ名/.test(x.alternative) && /pull --ff-only origin/.test(x.alternative)]; })(),
         [dn, "sync-base-fast-forward", true, true]);
       Q.cleanup();
     }
@@ -539,7 +539,7 @@ export const runDecisionChecks = async (eq) => {
     const gh = agent("gh pr create --head dev/foo --base main --title t --body b");
     const rest = agent("gh api repos/acme/app/pulls -f title=t -f head=dev/foo -f base=main");
     const mcp = (() => { const op = classifyMcpCall("mcp__github__create_pull_request", { owner: "acme", repo: "app", title: "t", head: "dev/foo", base: "main" }, d).operations[0]; return evaluate(op, { ...contextFor(op), origin: "agent" }); })();
-    return [gh, rest, mcp].map((x) => [x.verdict, x.code, /brw\.mjs.? pr-template/.test(x.alternative) && /brw\.mjs.? pr[`\s]/.test(x.alternative)]);
+    return [gh, rest, mcp].map((x) => [x.verdict, x.code, /brw\.mjs.? pr --template/.test(x.alternative) && /brw\.mjs.? pr[`\s]/.test(x.alternative)]);
   })(), Array(3).fill(["deny", "pr-create-use-brw", true]));
   eq("brw-pr-handoff/1.1 起点を渡さない判定（既定）も拒否側になる（渡し忘れが安全側）", sig(evaluateAll(classifyCommand("gh pr create --head dev/foo --base main --title t --body b", d))).slice(0, 2).concat(evaluateAll(classifyCommand("gh pr create --head dev/foo --base main --title t --body b", d)).code), ["deny", "compliant", "pr-create-use-brw"]);
   eq("brw-pr-handoff/1.1 不適合の PR 作成の拒否の理由と案内は従来のまま（brw pr に置き換えない）", (() => { const x = ev("gh pr create --head dev/foo --base dev/other --title t --body b", {}, d, "agent"); return [x.verdict, x.code]; })(), ["deny", "pr-create-development"]);
@@ -603,8 +603,8 @@ export const runDecisionChecks = async (eq) => {
     ["development", "protected", "fork", "dev/foo", "main", "https://github.com/acme/app/compare/main...fork:dev/foo?expand=1"],
   ];
   const altOf = ([hc, bc, owner, head, base], extra = {}) => prAlternative(hc, bc, { repository: REPO, headOwner: owner, head, base, ...extra });
-  eq("brw-pr-handoff/6.2 brw pr で作れる組の案内は brw pr-template と brw pr を示し、作成画面の URL を出さない", CREATABLE.map(([hc, bc]) => { const t = altOf([hc, bc, null, "dev/foo", "main"]); return [/brw\.mjs.? pr-template/.test(t), /brw\.mjs.? pr[`\s]/.test(t), t.includes("compare/")]; }), Array(3).fill([true, true, false]));
-  eq("brw-pr-handoff/6.2 作れない組の案内は brw pr を含まず、作成画面の URL を含む", NOT_CREATABLE.map((c) => { const t = altOf(c.slice(0, 5)); return [/brw\.mjs.? pr-template/.test(t), /brw\.mjs.? pr[`\s]/.test(t), t.includes(c[5])]; }), Array(NOT_CREATABLE.length).fill([false, false, true]));
+  eq("brw-pr-handoff/6.2 brw pr で作れる組の案内は brw pr --template と brw pr を示し、作成画面の URL を出さない", CREATABLE.map(([hc, bc]) => { const t = altOf([hc, bc, null, "dev/foo", "main"]); return [/brw\.mjs.? pr --template/.test(t), /brw\.mjs.? pr[`\s]/.test(t), t.includes("compare/")]; }), Array(3).fill([true, true, false]));
+  eq("brw-pr-handoff/6.2 作れない組の案内は brw pr を含まず、作成画面の URL を含む", NOT_CREATABLE.map((c) => { const t = altOf(c.slice(0, 5)); return [/brw\.mjs.? pr --template/.test(t), /brw\.mjs.? pr[`\s]/.test(t), t.includes(c[5])]; }), Array(NOT_CREATABLE.length).fill([false, false, true]));
   // 同名（取り込み元と取り込み先が同じブランチ）は、取り込みが要らないと案内する。git merge も作成画面の URL も示さない（判定の verdict・code は変えない）
   eq("brw-pr-handoff/6.2 同名の組（dev/foo→dev/foo・develop→develop・main→main）の案内は、同じブランチで取り込み不要と示し、git merge と URL を含まない", (() => {
     const cases = [["development", "development", "dev/foo"], ["base", "base", "develop"], ["protected", "protected", "main"]];
@@ -618,7 +618,7 @@ export const runDecisionChecks = async (eq) => {
   // 取り込み元が確定できるときだけ具体名の git merge を示し、確定できないときは山括弧を含まない文にする
   eq("brw-pr-handoff/6.2 取り込み元が確定できる開発ブランチ間の案内は、具体名の git merge を示し、山括弧を含まない", (() => { const t = prAlternative("development", "development", { repository: REPO, head: "dev/foo", base: "dev/other" }); return [t.includes("`git merge dev/foo`"), /[<>]/.test(t)]; })(), [true, false]);
   eq("brw-pr-handoff/6.2 取り込み元が確定できない開発ブランチ間の案内は、山括弧を含まず、素の git merge の文を示す", (() => { const t = prAlternative("development", "development", { repository: REPO, head: "", base: "dev/other" }); return [t.includes("取り込み元のブランチを確かめてから素の git merge"), /[<>]/.test(t), t.includes("git merge dev/")]; })(), [true, false, false]);
-  eq("brw-pr-handoff/6.2 開発ブランチ間の案内は URL を含まず、git merge をローカルの取り込みとして示す（brw pr は含まない）", (() => { const t = altOf(["development", "development", null, "dev/foo", "dev/other"]); return [t.includes("compare/"), t.includes("git merge"), /brw\.mjs.? merge/.test(t), /brw\.mjs.? pr[`\s]/.test(t), /brw\.mjs.? pr-template/.test(t)]; })(), [false, true, false, false, false]);
+  eq("brw-pr-handoff/6.2 開発ブランチ間の案内は URL を含まず、git merge をローカルの取り込みとして示す（brw pr は含まない）", (() => { const t = altOf(["development", "development", null, "dev/foo", "dev/other"]); return [t.includes("compare/"), t.includes("git merge"), /brw\.mjs.? merge/.test(t), /brw\.mjs.? pr[`\s]/.test(t), /brw\.mjs.? pr --template/.test(t)]; })(), [false, true, false, false, false]);
   // Git の ref 名の規則（空白・制御文字・~^:?*[\ ・.. ・@{ ・先頭末尾の / や . ・.lock 終わり ・連続 //）と、書式制御・空白類・私用・未割当・代理の符号位置を除く
   eq("brw-pr-handoff/6.2 作成画面の URL は、Git の ref 名として不正な名前（不可視文字を含む名前を含む）では出さず、Web 画面の手順だけを示す", [
     "dev/a b", "dev/a..b", "dev/\u0001x", "dev/x?y", "/dev/x", "dev/x/", "dev//x", "dev/.x", "dev/x.lock", "dev/x.", "dev/a~b", "dev/a^b", "dev/a:b", "dev/a*b", "dev/a[b", "dev/a\\b", "dev/a@{b",
@@ -693,7 +693,7 @@ export const runDecisionChecks = async (eq) => {
     prAlternative("protected", "main", { repository: null, head: "dev/foo", base: "main" }),
   ].map((t) => [t.includes("compare/"), t.includes("GitHub の Web 画面（Pull requests の New）")]), Array(4).fill([false, true]));
   eq("brw-pr-handoff/6.2 安全な ref 名の区間（/ の両側）は URL に残る", prAlternative("protected", "main", { repository: REPO, head: "dev/a-b_c.d", base: "release/1.0" }).includes("https://github.com/acme/app/compare/release/1.0...dev/a-b_c.d?expand=1"), true);
-  eq("brw-pr-handoff/6.2 エージェント起点の直接の作成の案内も、brw pr-template と brw pr を示す（従来の文面）", (() => { const x = prIn(d, "dev/foo", "main", "agent"); return [/brw\.mjs.? pr-template/.test(x.alternative), /brw\.mjs.? pr[`\s]/.test(x.alternative)]; })(), [true, true]);
+  eq("brw-pr-handoff/6.2 エージェント起点の直接の作成の案内も、brw pr --template と brw pr を示す（従来の文面）", (() => { const x = prIn(d, "dev/foo", "main", "agent"); return [/brw\.mjs.? pr --template/.test(x.alternative), /brw\.mjs.? pr[`\s]/.test(x.alternative)]; })(), [true, true]);
   eq("brw-pr-handoff/6.2 開発ブランチ間の拒否の案内は URL を含まず、git merge を示す", (() => { const x = prIn(d, "dev/foo", "dev/other"); return [x.alternative.includes("compare/"), x.alternative.includes("git merge"), /brw\.mjs.? pr[`\s]/.test(x.alternative)]; })(), [false, true, false]);
   eq("brw-pr-handoff/6.2 宣言外・保護の取り込み元の拒否も、作れない組の案内（URL）を示す", [prIn(d, "other/z", "main"), prIn(d, "main", "develop")].map((x) => x.alternative.includes("compare/") && !/brw\.mjs.? pr[`\s]/.test(x.alternative)), [true, true]);
   // 500 字の切り詰め（フック経路の reason と alternative の連結）でも、作れる・作れないの区別・手順・URL が残る。実行する形（長いパス）は末尾
@@ -704,10 +704,10 @@ export const runDecisionChecks = async (eq) => {
     const devDev = prAlternative("development", "development", { repository: REPO, head: "dev/foo", base: "dev/other", run: LONG_RUN });
     const reason = "エージェントによる PR の直接の作成は行えません。";
     const head500 = (text) => text.slice(0, 500);
-    eq("brw-pr-handoff/6.2 長いパスでも、作れる組の手順（brw pr-template・brw pr）は 500 字の切り詰めの内側に残る", [head500(`${reason} ${creatable}`).includes("brw pr-template"), head500(`${reason} ${creatable}`).includes("brw pr`")], [true, true]);
+    eq("brw-pr-handoff/6.2 長いパスでも、作れる組の手順（brw pr --template・brw pr）は 500 字の切り詰めの内側に残る", [head500(`${reason} ${creatable}`).includes("brw pr --template"), head500(`${reason} ${creatable}`).includes("brw pr`")], [true, true]);
     eq("brw-pr-handoff/6.2 長いパスでも、作れない組の URL は 500 字の切り詰めの内側に残る", [head500(`${reason} ${notCreatable}`).includes("https://github.com/acme/app/compare/main...dev/foo?expand=1")], [true]);
     eq("brw-pr-handoff/6.2 長いパスでも、開発ブランチ間の git merge の案内は 500 字の切り詰めの内側に残る", [head500(`${reason} ${devDev}`).includes("git merge"), devDev.includes("compare/")], [true, false]);
-    eq("brw-pr-handoff/6.2 長いパスの実行する形は案内の末尾に置く", [creatable.endsWith("を実行）") && creatable.includes(`（実行する形: ${LONG_RUN} pr-template`), creatable.indexOf(LONG_RUN) > creatable.indexOf("brw pr-template")], [true, true]);
+    eq("brw-pr-handoff/6.2 長いパスの実行する形は案内の末尾に置く", [creatable.endsWith("を実行）") && creatable.includes(`（実行する形: ${LONG_RUN} pr --template`), creatable.indexOf(LONG_RUN) > creatable.indexOf("brw pr --template")], [true, true]);
   }
   eq("brw-pr-handoff/6.2 通常の長さの拒否の理由と案内の連結は 500 字以内", [prIn(d, "dev/foo", "dev/other"), prIn(d, "other/z", "main"), prIn(d, "main", "develop")].map((x) => `${x.reason} ${x.alternative}`.length <= 500), [true, true, true]);
   eq("enforcement/3.3 別のリポジトリ・fork の head・対象を確定できない PR 作成は拒否する", ["gh pr create --head dev/foo --base main -R other/repo -t t -b b", "gh pr create --head fork:dev/foo --base main -t t -b b", "gh pr create --head dev/foo -t t -b b", "gh api graphql -f query='mutation { createPullRequest(input:{repositoryId:\"R\", headRefName:\"dev/foo\", baseRefName:\"main\", title:\"t\"}) { pullRequest { url } } }'"].map((x) => ev(x).verdict), Array(4).fill("deny"));

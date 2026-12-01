@@ -172,8 +172,8 @@ function publishGuidance(ev) {
       const kind = pendingOf(w, head);
       if (kind === null) continue;
       const id = w.workId;
-      if (kind === "stale") lines.push(`- 作業 ${id}: 準備の後に HEAD が変わりました。\`${BRW_RUN} work resume --work ${id}\` で再開して準備をやり直すか、\`${BRW_RUN} pause --work ${id} --reason "<理由>"\` で中断してください。`);
-      else lines.push(`- 作業 ${id}: 公開を続けるには、\`${BRW_RUN} work plan --work ${id}\` で計画 ID を取得し、\`${BRW_RUN} publish --work ${id} --plan <計画 ID>\` を実行してください。中断するなら \`${BRW_RUN} pause --work ${id} --reason "<理由>"\` を実行してください。`);
+      if (kind === "stale") lines.push(`- 作業 ${id}: 準備の後に HEAD が変わりました。\`${BRW_RUN} work resume --work ${id}\` で再開して準備をやり直すか、\`${BRW_RUN} work pause --work ${id} --reason\`（具体的な理由を書く）で中断してください。`);
+      else lines.push(`- 作業 ${id}: 公開を続けるには、\`${BRW_RUN} pr --dry-run --work ${id}\` で計画を作り、表示された案内（利用者が自分の端末で \`${BRW_RUN} pr --confirmed --work ${id}\` を実行する）に従ってください。中断するなら、具体的な理由を書いて \`${BRW_RUN} work pause --work ${id} --reason\` を実行してください。`);
     }
     if (lines.length === 0) return null;
     return `準備済みで公開が終わっていない作業があります。次のいずれかを行ってから終了してください。\n${lines.join("\n")}`;

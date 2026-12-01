@@ -43,7 +43,7 @@ function readStatus(worktree) {
 
 const secretsOf = (files) => files.filter((f) => SECRET_PATTERNS.some((re) => re.test(basename(f))));
 
-/** コミットせずに、別コミットになる予定のファイルと、秘密らしい名前のファイルを返す（brw pr-template が使う）。読めなければ null */
+/** コミットせずに、別コミットになる予定のファイルと、秘密らしい名前のファイルを返す（brw pr --template が使う）。読めなければ null */
 export function previewTidy(worktree) {
   const s = readStatus(worktree);
   return s ? { files: s.files, secretLike: secretsOf(s.files) } : null;

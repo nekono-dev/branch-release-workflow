@@ -148,7 +148,7 @@ export const runGuidanceChecks = async (eq) => {
   const APPROVE_REASON = "利用者が自分の端末で実行します（エージェントは --confirmed を付けない）。";
   const runnable = approval ? approval({ line: APPROVE_LINE, reason: APPROVE_REASON, command: COMMAND }) : null;
   eq("guidance/(f) 実行できる承認の形は、そのまま次に実行に出る", runnable === null ? null : runnable.split("\n"), [`${HEADING} ${APPROVE_LINE}`, `次に実行: ${COMMAND}`, `理由: ${APPROVE_REASON}`]);
-  const tooLong = approval ? approval({ line: APPROVE_LINE, reason: APPROVE_REASON, command: `node /opt/brw/scripts/brw.mjs publish --confirmed ${"x".repeat(600)}` }) : null;
+  const tooLong = approval ? approval({ line: APPROVE_LINE, reason: APPROVE_REASON, command: `node /opt/brw/scripts/brw.mjs pr --confirmed --work ${"x".repeat(600)}` }) : null;
   const tooLongLines = linesOf(tooLong) ?? [];
   eq("guidance/(f) 上限を超える承認の形は、約束しない結論と brw check の 1 件にする", [tooLongLines[0], tooLongLines[1]], [`${HEADING} 承認用のコマンドを案内できません。brw check で確認してください。`, CHECK_LINE]);
   eq("guidance/(f) 上限を超えたときも、承認が必要な理由は補足に残り、3 行以内", [tooLongLines.length <= 3, tooLongLines[2]?.includes(APPROVE_LINE) === true], [true, true]);

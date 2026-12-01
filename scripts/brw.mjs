@@ -2,10 +2,9 @@
 // branch-release-workflow の CLI。サブコマンド:
 //   create <名前> [--base b] [--carry]   作業ブランチ（と worktree）を命名規則に従って作成（--carry は追跡済みの未コミットの変更も新しい worktree へ移す）
 //   finish [ブランチ] [--base b]  切り出し元へ取り込まれた（保護ブランチへの PR がある）作業ブランチの worktree を片付ける（1 件ずつ）
-//   pr-template                PR 本文の雛形（本文置き場のファイル）と記入指示を出す。本文は、書き手が記入する
 //   pr --completion <申告> --verification <要約> [--title <タイトル>] [--body-file <ファイル>] [--failed] [--target <取り込み先>]
 //                              PR 作成の入口。作業外の変更の別コミット・準備・計画・公開・片付け（宣言で有効なとき）を順に行う
-//   pr --template              PR 本文の雛形を出す（pr-template と同じ出力）
+//   pr --template              PR 本文の雛形（本文置き場のファイル）と記入指示を出す。本文は、書き手が記入する
 //   pr --dry-run [--work <id>] 公開の計画を作って保存し、表示する（push・PR は行わない）。承認は pr --confirmed --work <id> を利用者が端末で実行する
 //   resume <ブランチ>          作業ブランチの続きを始める（無ければリモートかローカルのブランチから worktree を作る）
 //   resume                     再開できる作業ブランチの一覧を表示する（ネットワークは使わない）
@@ -14,10 +13,7 @@
 //   work resume --work <id>    中断した作業を明示して再開する（作業 ID を 1 つ出力する）
 //   work restrict --work <id> --no-push|--no-pr   作業で push・PR 作成を禁止する（追加のみ。外せない）
 //   work ready --work <id> --completion <申告> --verification <要約> [--failed] [--target <取り込み先>]   完了を申告して公開の準備を確定する
-//   work plan --work <id>      公開の計画を作り、計画 ID を出力する（読み取りと記録だけ。遠隔は書き換えない）
-//   publish --work <id> --plan <計画 ID> [--title <t> --body-file <path>]   計画どおりに push し、保護対象は PR を作成・再利用する（--confirmed は利用者が自分の端末で実行するときだけ有効）
-//   work pause --work <id> --reason <理由>   作業の次の公開を保留する（再開は work resume）。旧入口の pause は 5.1 で外す
-//   pause --work <id> --reason <理由>   （旧入口。5.1 で削除し、終了コード 2 で work pause を案内する）
+//   work pause --work <id> --reason <理由>   作業の次の公開を保留する（再開は work resume）
 //   pr-merge <PR 番号>         取り込み先が恒常的な分岐元の PR を、利用者の端末で確認してから squash でマージする（エージェントからは実行できない）。終了コード: 0 マージ済み、1 実行せず・失敗、2 使い方
 //   check [--branches-only]    宣言・workflow の整合検査と、読み捨てた項目の注意を出す。続けてフックの稼働を経路ごとに表示する（--branches-only は宣言と分岐の整合だけを見る）
 //                              終了コード: 0 問題なし、1 宣言・整合の誤り（フックの状態と読み捨ての注意は終了コードに含めない）
@@ -36,9 +32,9 @@ import { carryChanges } from "./carry.mjs";
 import { finishBlocker, recordedState, removeBranch } from "./cleanup.mjs";
 import { removeWorkRecordAt } from "./publish.mjs";
 import { installWorktreeHooks } from "./hook-install.mjs";
-import { runPause, runPublish, runWork } from "./publish-cli.mjs";
+import { runWork } from "./publish-cli.mjs";
 import { runPrMerge } from "./pr-merge.mjs";
-import { runPr, runPrTemplate } from "./pr-flow.mjs";
+import { runPr } from "./pr-flow.mjs";
 import { runSetup, runStateCheck } from "./setup-cli.mjs";
 import { ignoreStatus, ignoreWarning, legacyMoveGuidance, placementOf, placementRoot, placementZone } from "./placement.mjs";
 import { freshStart } from "./brw-fresh.mjs";
@@ -449,23 +445,30 @@ function guard(args) {
 
 // Node は import.meta.url を実体のパスに解決するが、argv は Codex 導入先のリンクのまま。
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1]);
+// 削除したコマンドと、代わりに使うコマンドの案内（終了コード 2 で 1 行）
+const REMOVED = {
+  hook: "brw hook は削除しました。フックは brw setup が登録するものを使ってください（brw setup）。",
+  merge: "brw merge は削除しました。開発ブランチ間の取り込みは素の git merge で行ってください（git merge <取り込み元>）。",
+  "pr-template": "brw pr-template は削除しました。代わりに brw pr --template で本文の雛形を出してください。",
+  publish: "brw publish は削除しました。公開は brw pr で行い、承認は利用者が自分の端末で brw pr --confirmed --work <作業 ID> を実行してください。",
+  pause: "brw pause は削除しました。代わりに brw work pause --work <作業 ID> --reason <理由> を使ってください。",
+};
+
 if (isMain) {
   const [sub, ...rest] = process.argv.slice(2);
   const cmds = {
     guard, create, finish, resume,
-    // 雛形は pr --template と同じ関数で出す（brw-core-slim 5.4。この入口は 5.1 で外す）
-    "pr-template": (a) => { process.exitCode = runPrTemplate(a); },
     pr: async (a) => { process.exitCode = await runPr(a); },
     // 導入・移行と状態検査（7.3）。終了コードは各関数が返す
     check: async (a) => { process.exitCode = await check(a); },
     setup: async (a) => { process.exitCode = await runSetup(a); },
     // 完了公開（7.2）。終了コードは各関数が返す
     work: async (a) => { process.exitCode = await runWork(a); },
-    publish: async (a) => { process.exitCode = await runPublish(a); },
-    pause: async (a) => { process.exitCode = await runPause(a); },
     // PR のマージ（18.3）。利用者の端末でだけ実行できる（端末判定は pr-merge.mjs が行う）
     "pr-merge": async (a) => { process.exitCode = await runPrMerge(a); },
   };
-  if (!cmds[sub]) fail(`サブコマンドは ${Object.keys(cmds).join(" / ")} のいずれかです。`, 2);
+  // 削除したコマンド（5.1・4.5）は終了コード 2 と、代わりの 1 件を 1 行で示す
+  if (Object.hasOwn(REMOVED, sub)) fail(REMOVED[sub], 2);
+  if (!Object.hasOwn(cmds, sub)) fail(`サブコマンドは ${Object.keys(cmds).join(" / ")} のいずれかです。`, 2);
   await cmds[sub](rest);
 }

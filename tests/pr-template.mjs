@@ -1,4 +1,4 @@
-// PR 本文の雛形・記入指示・本文ファイル（pr-template）の試験。selftest.mjs から呼ばれる。
+// PR 本文の雛形・記入指示・本文ファイル（pr --template）の試験。selftest.mjs から呼ばれる。
 import { brwEntry } from "./support/brw-entry.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -81,11 +81,11 @@ export const runPrTemplateChecks = async (eq) => {
   eq("brw-pr-handoff/3.7 記入指示は本文のパス・各節の書き方・事実だけ・参照する情報・書き終えた後のコマンドを含む", [
     ins.includes(path), ins.includes("事実だけ"), ins.includes("git log develop..HEAD"), ins.includes("git diff --stat develop"), ins.includes(`brw pr --body-file ${path}`),
   ], [true, true, true, true, true]);
-  // ---- 分岐元での brw pr-template（brw-pr-handoff 7.4）: 実際の scripts/brw.mjs を spawn する ----
+  // ---- 分岐元での brw pr --template（brw-pr-handoff 7.4）: 実際の scripts/brw.mjs を spawn する ----
   const BRW = brwEntry();
   const TPL_CONFIG = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop" };
   const tpl = (cwd) => {
-    const r = spawnSync(process.execPath, [BRW, "pr-template"], { cwd, encoding: "utf8", env: { ...process.env, BRW_NO_GH: "1" } });
+    const r = spawnSync(process.execPath, [BRW, "pr", "--template"], { cwd, encoding: "utf8", env: { ...process.env, BRW_NO_GH: "1" } });
     return { code: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
   };
   // 分岐元（develop）のチェックアウト。未コミットの作業外の変更を 1 件置く（分岐元の本文には載せないことを確かめる）
@@ -99,11 +99,11 @@ export const runPrTemplateChecks = async (eq) => {
       writeFileSync(join(r.dir, "extra.txt"), "作業外\n");
       const x = tpl(r.dir);
       const body = existsSync(bodyPathOf(r.dir, "develop")) ? readFileSync(bodyPathOf(r.dir, "develop"), "utf8") : "";
-      eq("brw-pr-handoff/7.4 分岐元の pr-template は雛形と記入指示を出し、本文を bodyPathOf の場所に書く（終了コード 0）", [x.code, existsSync(bodyPathOf(r.dir, "develop")), body.startsWith(UNFILLED_MARK)], [0, true, true]);
-      eq("brw-pr-handoff/7.4 分岐元の pr-template は作成元（develop）と作成先（main）を示す", [x.out.includes("作成元"), x.out.includes("develop"), x.out.includes("作成先"), x.out.includes("main")], [true, true, true, true]);
+      eq("brw-pr-handoff/7.4 分岐元の pr --template は雛形と記入指示を出し、本文を bodyPathOf の場所に書く（終了コード 0）", [x.code, existsSync(bodyPathOf(r.dir, "develop")), body.startsWith(UNFILLED_MARK)], [0, true, true]);
+      eq("brw-pr-handoff/7.4 分岐元の pr --template は作成元（develop）と作成先（main）を示す", [x.out.includes("作成元"), x.out.includes("develop"), x.out.includes("作成先"), x.out.includes("main")], [true, true, true, true]);
       eq("brw-pr-handoff/7.4 分岐元の作業外の変更の節は該当なしとし、別コミットの予定を出さない（本文にも出力にも未コミットのファイル名を載せない）", [body.includes("該当なし"), body.includes("extra.txt"), x.out.includes("extra.txt"), body.includes("別コミットに含めたファイル")], [true, false, false, false]);
       eq("brw-pr-handoff/7.4 分岐元の記入指示の取り込み先は作成先（main）で、リモートの比較（refs/remotes/origin/main..refs/remotes/origin/develop）を案内する", [x.out.includes("refs/remotes/origin/main..refs/remotes/origin/develop"), x.out.includes("git log develop..HEAD")], [true, false]);
-      eq("brw-pr-handoff/7.4 分岐元の pr-template は、作業の記録（.git/brw）を作らない", existsSync(join(r.dir, ".git", "brw")), false);
+      eq("brw-pr-handoff/7.4 分岐元の pr --template は、作業の記録（.git/brw）を作らない", existsSync(join(r.dir, ".git", "brw")), false);
     } finally { r.cleanup(); }
   }
   {
@@ -119,7 +119,7 @@ export const runPrTemplateChecks = async (eq) => {
     try {
       gitOut(r.dir, "checkout", "-q", "-b", "dev/foo");
       const x = tpl(r.dir);
-      eq("brw-pr-handoff/7.4 開発ブランチの pr-template は従来どおり（作成先の表示なし・作業外の変更の節あり）", [x.code, x.out.includes("作成先"), readFileSync(bodyPathOf(r.dir, "dev/foo"), "utf8").includes("## 作業外の変更")], [0, false, true]);
+      eq("brw-pr-handoff/7.4 開発ブランチの pr --template は従来どおり（作成先の表示なし・作業外の変更の節あり）", [x.code, x.out.includes("作成先"), readFileSync(bodyPathOf(r.dir, "dev/foo"), "utf8").includes("## 作業外の変更")], [0, false, true]);
     } finally { r.cleanup(); }
   }
   for (const [label, checkout] of [["保護ブランチ（main）", null], ["宣言外（feature/x）", "feature/x"]]) {
@@ -152,7 +152,7 @@ export const runPrTemplateChecks = async (eq) => {
       gitOut(other, "push", "-q", "origin", "main");
       gitOut(r.dir, "fetch", "-q", "origin");
       writeFileSync(join(r.dir, "extra.txt"), "未コミット\n");
-      const x = brwRun(r.dir, ["pr-template"]);
+      const x = brwRun(r.dir, ["pr", "--template"]);
       eq("brw-pr-handoff/7.4 分岐元の記入指示は、明示した refspec で両方の参照を更新してから、完全参照名のリモートの比較を案内する", [x.out.includes("git fetch origin +refs/heads/main:refs/remotes/origin/main +refs/heads/develop:refs/remotes/origin/develop"), x.out.includes("refs/remotes/origin/main..refs/remotes/origin/develop"), x.out.includes("refs/remotes/origin/main...refs/remotes/origin/develop")], [true, true, true]);
       eq("brw-pr-handoff/7.4 分岐元の記入指示は、取得の有無に依らず比較の前に必ず更新する（「まだ取得していなければ」の条件を含めない）", [x.out.includes("まだ取得していなければ"), x.out.includes("比較の前に必ず")], [false, true]);
       eq("brw-pr-handoff/7.4 分岐元の記入指示は、古いローカルの保護ブランチ基準（main..HEAD・git diff --stat main）を案内しない", [x.out.includes("main..HEAD"), x.out.includes("git diff --stat main")], [false, false]);
@@ -163,9 +163,9 @@ export const runPrTemplateChecks = async (eq) => {
     // 保護ブランチが唯一の恒常的な分岐元（baseBranch と protectedBranches がともに main）
     const r = mkRepoWithRemote({ branch: "main", config: { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "main" } });
     try {
-      const x = brwRun(r.dir, ["pr-template"]);
+      const x = brwRun(r.dir, ["pr", "--template"]);
       const y = brwRun(r.dir, ["pr", "--title", "t"]);
-      eq("brw-pr-handoff/7.4 恒常的な分岐元がすべて保護ブランチのとき、brw pr-template・brw pr は分岐元のチェックアウトを案内せず、宣言の見直しを案内する", [
+      eq("brw-pr-handoff/7.4 恒常的な分岐元がすべて保護ブランチのとき、brw pr --template・brw pr は分岐元のチェックアウトを案内せず、宣言の見直しを案内する", [
         x.code, y.code, x.out.includes("分岐元のチェックアウトで brw pr"), y.out.includes("分岐元のチェックアウトで brw pr"), x.out.includes("見直"), y.out.includes("見直"),
       ], [1, 1, false, false, true, true]);
     } finally { r.cleanup(); }
@@ -174,7 +174,7 @@ export const runPrTemplateChecks = async (eq) => {
     // 別の分岐元 develop がある宣言（protectedBranches は main）では、従来どおり develop のチェックアウトを案内する
     const r = mkRepoWithRemote({ branch: "main", config: TPL_CONFIG });
     try {
-      const x = brwRun(r.dir, ["pr-template"]);
+      const x = brwRun(r.dir, ["pr", "--template"]);
       const y = brwRun(r.dir, ["pr", "--title", "t"]);
       eq("brw-pr-handoff/7.4 別の分岐元（develop）がある宣言では、保護ブランチの案内が develop のチェックアウトを示す", [
         x.out.includes("分岐元（develop）のチェックアウトで brw pr"), y.out.includes("分岐元（develop）のチェックアウトで brw pr"), y.out.includes("見直"),
@@ -207,7 +207,7 @@ export const runPrTemplateChecks = async (eq) => {
       const remoteMain = gitOut(r.remote, "rev-parse", "refs/heads/main");
       const remoteDevelop = gitOut(r.remote, "rev-parse", "refs/heads/develop");
       const before = [gitOut(r.dir, "rev-parse", "refs/remotes/origin/main") === remoteMain, gitOut(r.dir, "rev-parse", "refs/remotes/origin/develop") === remoteDevelop];
-      const x = brwRun(r.dir, ["pr-template"]);
+      const x = brwRun(r.dir, ["pr", "--template"]);
       // 案内の fetch コマンドを取り出し、シェルを介さず実行する
       const cmd = /`(git fetch [^`]+)`/.exec(x.out)?.[1] ?? "";
       let ran = true;

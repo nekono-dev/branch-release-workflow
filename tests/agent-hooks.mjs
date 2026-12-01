@@ -73,7 +73,7 @@ export const runAgentHookChecks = async (eq) => {
     gitOut(r.dir, "update-ref", "refs/remotes/origin/main", "main");
     gitOut(r.dir, "update-ref", "refs/remotes/origin/dev/bar", "dev/foo");
     gitOut(r.dir, "branch", "dev/bar");
-    const guide = (host, cmd) => { const t = preReasonOf(host, cmd, r.dir); return [/git -C <[^>]+> pull --ff-only origin/.test(t), /PR/.test(t), /merge origin\/|素の git merge/.test(t)]; };
+    const guide = (host, cmd) => { const t = preReasonOf(host, cmd, r.dir); return [/`git pull --ff-only origin/.test(t), /PR/.test(t), /merge origin\/|素の git merge/.test(t)]; };
     gitOut(r.dir, "checkout", "-q", "main");
     gitOut(r.dir, "config", "pull.rebase", "true");
     const cases = [["main", "git pull --ff-only origin main"], ["main", "git pull origin main"], ["main", "git fetch origin dev/bar:dev/bar"]];
@@ -85,7 +85,7 @@ export const runAgentHookChecks = async (eq) => {
     // 2.4 <元>:<先> の pull の拒否も、フック出力（500 文字）に理由と案内が残る
     gitOut(r.dir, "checkout", "-q", "dev/foo");
     const got24 = [];
-    for (const host of ["claude", "codex"]) { const t = preReasonOf(host, "git pull origin dev/bar:main", r.dir); got24.push([/手元のブランチを書き換える pull は許可しません/.test(t), /git pull origin <ブランチ>/.test(t), /pull --ff-only origin/.test(t)]); }
+    for (const host of ["claude", "codex"]) { const t = preReasonOf(host, "git pull origin dev/bar:main", r.dir); got24.push([/手元のブランチを書き換える pull は許可しません/.test(t), /`git pull origin` に取り込み元のブランチ名/.test(t), /pull --ff-only origin/.test(t)]); }
     eq("sync-base-branch/2.4 フック出力に <元>:<先> の pull の拒否理由と代わりの手順が残る（Claude・Codex）", got24, Array(2).fill([true, true, true]));
     r.cleanup();
   }
@@ -486,7 +486,7 @@ export const runAgentHookChecks = async (eq) => {
       `echo node ${BRW} pr-merge 5`,
       `node ${BRW} pr-merged`,
       `node ${BRW} pr 5`,
-      `node ${BRW} pr-template`,
+      `node ${BRW} pr --template`,
       `node ./other.mjs pr-merge 5`,
       `cat <<'EOF'\nnode ${BRW} pr-merge 5\nEOF`,
       `git commit -F - <<'EOF'\nnode ${BRW} pr-merge 5\nEOF`,

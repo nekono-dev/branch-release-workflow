@@ -296,7 +296,7 @@ export const runBranchOpsChecks = async (eq) => {
     commitFile(b, "b.txt", "b");
     return { ...t, a, b };
   };
-  // 取り込みは素の git merge で行い、判定だけを decide で見る（brw merge は廃止した）
+  // 取り込みは素の git merge で行い、判定だけを decide で見る（旧コマンドは持たない）
   const judge = (cwd, cmd) => decide("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: cmd }, cwd }).verdict;
   const gitMerge = (cwd, src, env = {}) => spawnSync("git", ["merge", "--no-ff", "--no-edit", src], { cwd, encoding: "utf8", env: { ...process.env, ...ID, ...env } });
   {
@@ -359,7 +359,7 @@ export const runBranchOpsChecks = async (eq) => {
       post?.();
       return v;
     });
-    // 同名（dev/a へ dev/a）の取り込みは git の no-op で、判定器は allow を返す（旧 brw merge の同名拒否は引き継がれない。判定器は変更しない）
+    // 同名（dev/a へ dev/a）の取り込みは git の no-op で、判定器は allow を返す（旧コマンドの同名拒否は引き継がれない。判定器は変更しない）
     eq("branch-ops/7.1 保護・分岐元・宣言外・存在しない・detached の取り込みは判定で deny になる（同名の no-op は allow）", results, cases.map(([name]) => (name === "取り込み元が取り込み先と同じ" ? "allow" : "deny")));
     m.cleanup();
   }

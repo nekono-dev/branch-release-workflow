@@ -182,10 +182,10 @@ export const runIntegrationBasePrChecks = async (eq) => {
     writeFileSync(r.ghLog, "");
     return r;
   };
-  /** 本文の雛形を用意し、記入済みの内容に置き換える（brw pr-template の既定の置き場）。 */
+  /** 本文の雛形を用意し、記入済みの内容に置き換える（brw pr --template の既定の置き場）。 */
   const prepareBody = (r) => {
-    const t = brw(r, ["pr-template"]);
-    if (t.status !== 0) throw new Error(`brw pr-template が失敗: ${t.stderr}`);
+    const t = brw(r, ["pr", "--template"]);
+    if (t.status !== 0) throw new Error(`brw pr --template が失敗: ${t.stderr}`);
     writeFileSync(join(r.dir, ".worktree", ".brw", "develop.md"), BODY);
   };
   /** 作成の要求の本文（POST の body）のうち、適用された分だけ。 */

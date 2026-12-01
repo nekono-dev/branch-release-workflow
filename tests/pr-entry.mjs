@@ -56,14 +56,13 @@ export const runPrEntryChecks = async (eq) => {
   process.env.GIT_SSH_COMMAND = sshPath;
   process.env.GIT_SSH_VARIANT = "simple";
   try {
-    // ---- pr --template は pr-template と同じ出力（同じ雛形・同じ記入指示）を出す ----
+    // ---- pr --template は雛形を本文置き場に書き出し、本文のパスと記入指示を出す ----
     {
       const t = setup({ body: null });
       const a = await run(t, ["--template"]);
       const written = existsSync(bodyPathOf(t.dir, "dev/foo"));
       rmSync(bodyPathOf(t.dir, "dev/foo"), { force: true });
-      const b = spawnSync(process.execPath, [brwEntry(), "pr-template"], { cwd: t.wt, encoding: "utf8", env: { ...process.env, BRW_NO_GH: "1" } });
-      eq("brw-core-slim/4.3 pr --template は雛形を本文置き場に書き出し、pr-template と同じ出力を出す", [a.code, written, b.status, a.out + "\n" === b.stdout, b.stderr], [0, true, 0, true, ""]);
+      eq("brw-core-slim/4.3 pr --template は雛形を本文置き場に書き出し、本文のパスを出す", [a.code, written, a.out.includes(bodyPathOf(t.dir, "dev/foo"))], [0, true, true]);
       eq("brw-core-slim/4.3 pr --template は push・PR を行わない", [t.fake.writeCount, remoteHas(t)], [0, false]);
       t.cleanup();
     }
@@ -171,6 +170,25 @@ export const runPrEntryChecks = async (eq) => {
       const x = await run(t, ["--dry-run", "--confirmed"], { tty: true });
       eq("brw-core-slim/4.3 --dry-run と --confirmed は同時に使えず、使い方の誤り（終了コード 2、書き込み 0）", [x.code, t.fake.writeCount], [2, 0]);
       t.cleanup();
+    }
+    // ---- 削除したコマンド（brw-core-slim 5.1）は終了コード 2 と、代わりの 1 件を 1 行で示す（書き込みはしない） ----
+    const REMOVED_CASES = [
+      [["pr-template"], "brw pr --template"],
+      [["publish", "--work", "x", "--plan", "p"], "brw pr --confirmed"],
+      [["pause", "--work", "x", "--reason", "r"], "brw work pause"],
+      [["work", "plan", "--work", "x"], "brw pr --dry-run"],
+      [["hook"], "brw setup"],
+      [["merge", "dev/x"], "git merge"],
+    ];
+    // 未知のコマンド名（継承プロパティを含む）は、削除案内にも一覧にも一致させず、終了コード 2 と 9 件の一覧を示す
+    for (const name of ["bogus", "toString", "constructor", "__proto__", "hasOwnProperty"]) {
+      const x = spawnSync(process.execPath, [brwEntry(), name], { cwd: tmpdir(), encoding: "utf8", env: { ...process.env, BRW_NO_GH: "1" } });
+      eq(`brw-core-slim/5.1 未知のコマンド（${name}）は終了コード 2 と 9 件の一覧を示す`, [x.status, x.stderr.includes("guard / create / finish / resume / pr / check / setup / work / pr-merge"), x.stdout], [2, true, ""]);
+    }
+    for (const [args, hint] of REMOVED_CASES) {
+      const x = spawnSync(process.execPath, [brwEntry(), ...args], { cwd: tmpdir(), encoding: "utf8", env: { ...process.env, BRW_NO_GH: "1" } });
+      const lines = x.stderr.split("\n").filter((l) => l !== "");
+      eq(`brw-core-slim/5.1 削除したコマンド（${args.join(" ")}）は終了コード 2 と代わりの 1 件を 1 行で示す`, [x.status, lines.length, lines[0]?.includes(hint) === true, x.stdout], [2, 1, true, ""]);
     }
   } finally {
     for (const [k, v] of [["GIT_SSH_COMMAND", saved.cmd], ["GIT_SSH_VARIANT", saved.variant], ["BRW_TEST_BARE", saved.bare]]) {

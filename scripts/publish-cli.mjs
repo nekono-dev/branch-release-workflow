@@ -1,5 +1,5 @@
-// 完了公開の CLI（brw-enforcement 7.2）: `brw work start|resume|restrict|ready|pause|plan|list`・`brw publish`・`brw pause` の入口。
-// `brw pause` は 5.1 で外す旧入口。`brw work pause`（brw-core-slim 5.3）と同じ処理（cmdPause）を呼ぶ。
+// 完了公開の CLI（brw-enforcement 7.2）: `brw work start|resume|restrict|ready|pause|list` の入口。
+// 公開（push・PR）の段階（cmdPublish・cmdPlan）は `brw pr` が呼ぶ（利用者向けの入口は brw pr のみ）。
 // 実処理は publish.mjs（作業の状態・準備・計画・push）と publish-pr.mjs（PR）に任せる。ここでは引数の検査、
 // GitHub の照合（対象のリポジトリ ID・既存 PR）、利用者へ返す文言・次の操作の案内だけを扱う。
 // 出力: work start・resume は作業 ID を 1 つだけ標準出力に出す（PostToolUse が読む）。
@@ -87,12 +87,12 @@ const fail = (io, msg, code = 1) => { io.err(code === 2 ? `エラー: ${msg}` : 
 const usage = (io, msg) => fail(io, msg, 2);
 
 const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
-/** 利用者が自分の端末で実行するための publish の全文（--confirmed を付ける）。 */
+/** 利用者が自分の端末で実行するための承認の全文（pr --confirmed。保存済みの計画を使う）。 */
 function confirmLine(o) {
-  let s = `${BRW_RUN} publish --work ${o["--work"]} --plan ${o["--plan"]}`;
+  let s = `${BRW_RUN} pr --confirmed --work ${o["--work"]}`;
   if (o["--title"] !== undefined) s += ` --title ${shq(o["--title"])}`;
   if (o["--body-file"] !== undefined) s += ` --body-file ${shq(o["--body-file"])}`;
-  return `${s} --confirmed`;
+  return s;
 }
 
 /** 宣言とリポジトリの前提。対象外なら error。 */
@@ -139,7 +139,7 @@ async function existingFor(session, repo, branch, base, head) {
   return { ok: false, error: { kind: "conflict", code: ex.code, message: ex.code } };
 }
 
-// ---- work start・resume・restrict・pause（`brw work pause` と旧入口の `brw pause` が共有する）----
+// ---- work start・resume・restrict・pause ----
 
 function cmdStart(args, d) {
   const p = parseArgs(args, []);
@@ -149,7 +149,7 @@ function cmdStart(args, d) {
   const branch = currentBranch(d.cwd);
   const cls = branch ? classifyBranch(c.config, branch) : "undeclared";
   // 分岐元からは作業を始めないが、分岐元から保護ブランチへの PR は brw pr で作れる（brw-pr-handoff 6.2）
-  const prNote = cls === "base" ? " 分岐元から保護ブランチへの PR は brw pr で作れます（brw pr-template で本文を用意してから brw pr）。" : "";
+  const prNote = cls === "base" ? " 分岐元から保護ブランチへの PR は brw pr で作れます（brw pr --template で本文を用意してから brw pr）。" : "";
   if (cls !== "development") return fail(d.io, `'${branch ?? "（ブランチなし）"}' は${LABEL[cls]}のため、作業を始めません。開発ブランチで brw create または brw work resume を使ってください。${prNote}`);
   const cur = publish.currentWork(d.cwd);
   if (!cur.ok) return fail(d.io, cur.error.message);
@@ -255,11 +255,11 @@ async function cmdReady(args, d) {
   if (!r.ok) return fail(d.io, r.error.message);
   const ref = r.ready.integration.ref;
   d.io.out(`準備しました: 作業 ${id}（取り込み先 ${ref}、${r.ready.publication === "push" ? "開発ブランチへの取り込みで、push で完了します" : "保護対象への取り込みで、PR を伴います"}）。`);
-  d.io.out(`次に brw work plan --work ${id} を実行して、公開の計画を作ってください。`);
+  d.io.out(`次に brw pr --dry-run --work ${id} を実行して、公開の計画を作ってください。`);
   return 0;
 }
 
-// ---- work plan（公開計画） ----
+// ---- 公開計画（brw pr --dry-run と brw pr が呼ぶ）----
 
 const EXCLUDED = (x) => (x.approval === "prohibited" ? "禁止されている"
   : x.approval === "normal" ? "通常の承認が必要"
@@ -267,11 +267,10 @@ const EXCLUDED = (x) => (x.approval === "prohibited" ? "禁止されている"
       : x.code === "push-not-planned" ? "push が計画されていない"
         : String(x.code));
 
-// guide が真のときだけ、末尾に次の操作（従来の `work plan` の案内）を出す。`pr --dry-run` は自分の案内を出すため偽にする
-async function cmdPlan(args, d, guide = true) {
+async function cmdPlan(args, d) {
   const p = parseArgs(args, ["--work"]);
   const id = workIdOf(p.opts ?? {});
-  if (p.error || p.pos.length || !id) return usage(d.io, "使い方: brw work plan --work <作業 ID>");
+  if (p.error || p.pos.length || !id) return usage(d.io, "使い方: brw pr --dry-run --work <作業 ID>");
   const w = publish.readWork(d.cwd, id);
   if (!w.ok) return fail(d.io, w.error.message);
   if (!w.work.ready) return fail(d.io, "準備済みの記録がありません。先に brw work ready を実行してください。");
@@ -292,19 +291,18 @@ async function cmdPlan(args, d, guide = true) {
   }
   if (r.reuse) d.io.out(`  実行する: 既存の PR を再利用する${r.reuse.url ? `（${r.reuse.url}）` : ""}`);
   for (const x of r.excluded) d.io.out(`  実行しない: ${x.operation === "push" ? "push" : "PR 作成"}（${EXCLUDED(x)}）`);
-  if (guide) d.io.out(`次に brw publish --work ${id} --plan ${plan.planId} を実行してください。PR を作る場合は --title を付けます（タイトルと本文は利用者に確認してから渡してください）。`);
   return 0;
 }
 
-// ---- work（まとめ）・publish ----
+// ---- 公開（push・PR）----
 
 /**
  * 本文ファイルを読む。次のどちらかの通常ファイルに限る（フックの信頼判定と同じ基準: 実体パスで配下を確認し、`..`・配下の外へのリンクは拒否）。
  *   - 作業ディレクトリ配下の相対パス
- *   - 本体の配置先の本文置き場（<本体>/.worktree/.brw/）の配下の絶対パス（brw pr-template が作る本文ファイル）。旧い置き場の絶対パスは案内つきで拒否する
+ *   - 本体の配置先の本文置き場（<本体>/.worktree/.brw/）の配下の絶対パス（brw pr --template が作る本文ファイル）。旧い置き場の絶対パスは案内つきで拒否する
  */
 export function readBody(cwd, file) {
-  const bad = { error: "本文ファイルは作業ディレクトリ配下の相対パスか、brw pr-template が作る本文置き場（.worktree/.brw/）の配下の絶対パスで指定してください。" };
+  const bad = { error: "本文ファイルは作業ディレクトリ配下の相対パスか、brw pr --template が作る本文置き場（.worktree/.brw/）の配下の絶対パスで指定してください。" };
   if (file === "" || file.includes("\0") || file.split(/[\\/]/).includes("..")) return bad;
   try {
     let root;
@@ -328,8 +326,8 @@ export function readBody(cwd, file) {
 }
 
 /** 途中で止まったときの次の操作。計画の再作成・再試行・中断の 3 つを示す。 */
-function stopped(io, id, planId, message, note = "") {
-  io.err(renderMessage(`${note}${message}\n状況を確かめてください。同じ計画で再試行するなら ${BRW_RUN} publish --work ${id} --plan ${planId}（必要なら --title を付ける）。`, `${BRW_RUN} publish --work ${id} --plan ${planId}`));
+function stopped(io, id, message, note = "") {
+  io.err(renderMessage(`${note}${message}\n状況を確かめてください。再試行するなら ${BRW_RUN} pr --work ${id}（必要なら --title を付ける）。`, `${BRW_RUN} pr --work ${id}`));
   return 1;
 }
 
@@ -339,7 +337,7 @@ async function cmdPublish(args, d) {
   const id = o["--work"];
   const planId = o["--plan"];
   if (p.error || p.pos.length || !id || !planId)
-    return usage(d.io, "使い方: brw publish --work <作業 ID> --plan <計画 ID> [--title <タイトル> --body-file <ファイル>]（--confirmed は利用者が自分の端末で実行するときだけ）");
+    return usage(d.io, "使い方: brw pr --work <作業 ID> [--title <タイトル> --body-file <ファイル>]（--confirmed は利用者が自分の端末で実行するときだけ）");
   const confirmed = o["--confirmed"] === true;
   // 通常の承認を経ない書き込みは、利用者が自分の端末で実行したときだけ。エージェントの実行（非対話）では何も行わず、利用者が実行する全文を示す
   if (confirmed && !d.stdinIsTTY) {
@@ -354,7 +352,7 @@ async function cmdPublish(args, d) {
   }
   const w = publish.readWork(d.cwd, id);
   if (!w.ok) return fail(d.io, w.error.message);
-  if (!w.work.ready) return fail(d.io, "準備済みの記録がありません。先に brw work ready と brw work plan を実行してください。");
+  if (!w.work.ready) return fail(d.io, "準備済みの記録がありません。先に brw work ready を実行し、brw pr --dry-run で計画を作ってください。");
   const pubRemote = publish.remoteNameOf(d.cwd, w.work.branch);
   const pubUrl = git(d.cwd, "remote", "get-url", "--push", pubRemote);
   const gh = publish.githubRepoOf(pubUrl);
@@ -364,13 +362,13 @@ async function cmdPublish(args, d) {
 
   // (1) push。禁止・承認待ち・失敗はここで結果を示す
   const pushed = publish.runPush(d.cwd, id, { planId, repository, confirmed });
-  if (!pushed.ok && pushed.outcome !== "failed") return stopped(d.io, id, planId, pushed.error.message);
+  if (!pushed.ok && pushed.outcome !== "failed") return stopped(d.io, id, pushed.error.message);
   if (pushed.outcome === "needsApproval") {
     d.io.err(renderApproval({ line: "push には通常の承認が必要です。承認はエージェントが代行できません。", reason: "利用者が自分の端末で実行します（エージェントは --confirmed を付けない）。", command: confirmLine(o) }));
     return 1;
   }
   const pushNote = pushed.outcome === "prohibited" ? "push は禁止されているため、この作業は公開できません。" : "";
-  if (!pushed.ok) return stopped(d.io, id, planId, pushed.error.message, pushNote ? `${pushNote} ` : "");
+  if (!pushed.ok) return stopped(d.io, id, pushed.error.message, pushNote ? `${pushNote} ` : "");
 
   // (2) 取り込み先への公開（開発ブランチは push で完了、保護対象は PR を作成または再利用）
   let session;
@@ -382,17 +380,17 @@ async function cmdPublish(args, d) {
   const x = await runPublishPr(d.cwd, id, { planId, repository, session, confirmed, title, body });
   if (!x.ok) {
     if (x.error?.code === "pr-title-required") {
-      d.io.err(render({ line: "新規の PR を作るにはタイトルが必要です。", command: null, reason: `利用者にタイトル（と必要なら本文）を尋ね、--title を付けて ${BRW_RUN} publish --work ${id} --plan ${planId} を再実行してください。` }));
+      d.io.err(render({ line: "新規の PR を作るにはタイトルが必要です。", command: null, reason: `利用者にタイトル（と必要なら本文）を尋ね、--title を付けて ${BRW_RUN} pr --work ${id} を再実行してください。` }));
       return 1;
     }
-    return stopped(d.io, id, planId, x.error?.message ?? "公開できませんでした。", pushNote ? `${pushNote} ` : "");
+    return stopped(d.io, id, x.error?.message ?? "公開できませんでした。", pushNote ? `${pushNote} ` : "");
   }
   if (x.outcome === "needsApproval") {
     d.io.err(renderApproval({ line: "PR 作成には通常の承認が必要です。承認はエージェントが代行できません。", reason: "利用者が自分の端末で実行します（エージェントは --confirmed を付けない）。", command: confirmLine(o) }));
     return 1;
   }
   if (x.outcome === "prohibited") {
-    d.io.err(renderMessage(`PR 作成が禁止されているため、PR は作成していません。push は完了しています（作業は公開済みになりません）。\n作業を終えるなら brw pause --work ${id} --reason "<理由>" で中断してください。`));
+    d.io.err(renderMessage(`PR 作成が禁止されているため、PR は作成していません。push は完了しています（作業は公開済みになりません）。\n作業を終えるなら、具体的な理由を書いて brw work pause --work ${id} --reason の形で中断してください（理由は作業の内容が分かる文にする）。`));
     return 1;
   }
 
@@ -420,27 +418,22 @@ export async function runWork(args, deps) {
     case "restrict": return cmdRestrict(rest, d);
     case "ready": return cmdReady(rest, d);
     case "pause": return cmdPause(rest, d);
-    // plan は 5.1 で削除する旧入口（pr --dry-run に統合済み）。5.1 まで残すため、usage の一覧には載せない
-    case "plan": return cmdPlan(rest, d);
+    // plan は 5.1 で削除した（pr --dry-run に統合済み）。呼ばれたら終了コード 2 で代わりを 1 行示す
+    case "plan": return usage(d.io, "brw work plan は削除しました。公開の計画は brw pr --dry-run --work <作業 ID> で作ってください。");
     case "list": return cmdList(rest, d);
     default: return usage(d.io, "使い方: brw work <start|resume|restrict|ready|pause|list> ...");
   }
 }
 
-/** `brw publish` を実行する。終了コードを返す。 */
+/** 公開（push・PR）を実行する。brw pr が呼ぶ。終了コードを返す。 */
 export async function runPublish(args, deps) {
   return cmdPublish(args, norm(deps));
 }
 
 /**
  * 公開の計画を作って保存する（`pr --dry-run` と `pr` の内部が共有する）。終了コードを返す。
- * guide が偽のときは、次の操作の案内を出さない（呼び出し元が案内を出す）。
+ * 次の操作の案内は出さない（brw pr が案内を決める）。
  */
-export async function runPlan(args, deps, { guide = true } = {}) {
-  return cmdPlan(args, norm(deps), guide);
-}
-
-/** `brw pause` を実行する。終了コードを返す。 */
-export async function runPause(args, deps) {
-  return cmdPause(args, norm(deps));
+export async function runPlan(args, deps) {
+  return cmdPlan(args, norm(deps));
 }

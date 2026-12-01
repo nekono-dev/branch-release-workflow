@@ -104,6 +104,8 @@ const call = async (fn, dir, args, gh, extra = {}) => {
   return { code, out: out.join("\n"), err: err.join("\n") };
 };
 const work = (dir, args, gh) => call(cli.runWork, dir, args, gh);
+// 公開の計画は brw pr --dry-run と同じ処理（runPlan）で作る
+const plan = (dir, args, gh) => call(cli.runPlan, dir, args, gh);
 const publishCmd = (dir, args, gh, extra) => call(cli.runPublish, dir, args, gh, extra);
 /** 利用者が自分の端末で実行した相当（TTY）。 */
 const TTY = { tty: true };
@@ -116,7 +118,7 @@ const startId = (dir) => brwRun(dir, ["work", "start"]).stdout.trim();
 const readyAndPlan = async (dir, id, gh) => {
   const rd = await work(dir, ["ready", "--work", id, "--completion", DONE, "--verification", VERIFY], gh);
   if (rd.code !== 0) return undefined; // 準備に失敗したら計画は無い（各検査が失敗として数える）
-  const pl = await work(dir, ["plan", "--work", id], gh);
+  const pl = await plan(dir, ["--work", id], gh);
   return pl.code === 0 ? pl.out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1] : undefined;
 };
 
@@ -154,9 +156,9 @@ export const runPublishCliChecks = async (eq) => {
       eq("enforcement/7.2 禁止の指定が無い restrict は終了コード 2", brwRun(r.dir, ["work", "restrict", "--work", id2]).status, 2);
 
       const beforeSession = workOf(r.dir, id2)?.sessionId;
-      const p = brwRun(r.dir, ["pause", "--work", id2, "--reason", "依頼の変更"]);
-      eq("enforcement/7.2 pause は関連付け済みの作業を中断し、セッションの関連付けを解除する", [beforeSession, p.status, workOf(r.dir, id2)?.pausedReason !== undefined, workOf(r.dir, id2)?.sessionId ?? null], ["claude-P", 0, true, null]);
-      eq("enforcement/7.2 pause は理由が無ければ拒否する", brwRun(r.dir, ["pause", "--work", id2]).status !== 0, true);
+      const p = brwRun(r.dir, ["work", "pause", "--work", id2, "--reason", "依頼の変更"]);
+      eq("enforcement/7.2 work pause は関連付け済みの作業を中断し、セッションの関連付けを解除する", [beforeSession, p.status, workOf(r.dir, id2)?.pausedReason !== undefined, workOf(r.dir, id2)?.sessionId ?? null], ["claude-P", 0, true, null]);
+      eq("enforcement/7.2 work pause は理由が無ければ拒否する", brwRun(r.dir, ["work", "pause", "--work", id2]).status !== 0, true);
       const rr = brwRun(r.dir, ["work", "resume", "--work", id2]);
       eq("enforcement/7.2 work resume は作業 ID を 1 つだけ出し、中断を解く", [rr.status, rr.stdout.trim(), workOf(r.dir, id2)?.pausedReason ?? null], [0, id2, null]);
       eq("enforcement/7.2 中断後も禁止は残る（再開で外れない）", workOf(r.dir, id2)?.restrictions, { noPush: true, noPr: true });
@@ -191,7 +193,7 @@ export const runPublishCliChecks = async (eq) => {
     await withRepo({ recorded: "dev/parent" }, async (r) => {
       const id = startId(r.dir);
       gitOut(r.dir, "push", "-q", "origin", "dev/foo");
-      const pl = await work(r.dir, ["plan", "--work", id]);
+      const pl = await plan(r.dir, ["--work", id]);
       const pub = await publishCmd(r.dir, ["--work", id, "--plan", "p-none"]);
       eq("enforcement/7.2 準備していない作業は計画も公開もせず、途中の push では公開済みにならない", [pl.code, pub.code, workOf(r.dir, id).status, workOf(r.dir, id).results ?? {}], [1, 1, "inProgress", {}]);
     });
@@ -201,7 +203,7 @@ export const runPublishCliChecks = async (eq) => {
       const id = startId(r.dir);
       const gh = github();
       const x = await work(r.dir, ["ready", "--work", id, "--completion", DONE, "--verification", VERIFY], gh);
-      eq("enforcement/7.2 開発ブランチへの取り込みは push の公開として準備し、次の手順を案内する", [x.code, x.out.includes("brw work plan"), workOf(r.dir, id).status, workOf(r.dir, id).ready?.publication], [0, true, "ready", "push"]);
+      eq("enforcement/7.2 開発ブランチへの取り込みは push の公開として準備し、次の手順を案内する", [x.code, x.out.includes("brw pr --dry-run"), workOf(r.dir, id).status, workOf(r.dir, id).ready?.publication], [0, true, "ready", "push"]);
       eq("enforcement/7.2 準備では GitHub の対象の照合だけを行い、書き込みはしない", gh.fake.writeCount, 0);
     });
     await withRepo({}, async (r) => {
@@ -257,7 +259,7 @@ export const runPublishCliChecks = async (eq) => {
       const gh = github();
       await readyAndPlan(r.dir, id, gh);
       publish.setRestrictions(r.dir, id, { noPr: true });
-      const pl = await work(r.dir, ["plan", "--work", id], gh);
+      const pl = await plan(r.dir, ["--work", id], gh);
       eq("enforcement/7.2 禁止を追加したあとの計画は禁止された PR を含まない（push だけ）", [pl.code, workOf(r.dir, id).plan?.writes?.map((x) => x.operation)], [0, ["push"]]);
     });
 
@@ -301,7 +303,7 @@ export const runPublishCliChecks = async (eq) => {
       await readyAndPlan(r.dir, id, gh);
       publish.setRestrictions(r.dir, id, { noPush: true });
       // 禁止を追加したら計画は失効するので、取り直してから公開する
-      const pid = (await work(r.dir, ["plan", "--work", id], gh)).out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1];
+      const pid = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1];
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid]);
       eq("enforcement/7.2 push が禁止されていれば公開せず、禁止を結果として報告する", [x.code, workOf(r.dir, id).results?.push?.outcome, workOf(r.dir, id).status], [1, "prohibited", "ready"]);
     });
@@ -311,7 +313,7 @@ export const runPublishCliChecks = async (eq) => {
       const pid = await readyAndPlan(r.dir, id, gh);
       publish.setRestrictions(r.dir, id, { noPr: true });
       // 禁止を追加したら計画は失効するので、取り直してから公開する
-      const pid2 = (await work(r.dir, ["plan", "--work", id], gh)).out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1];
+      const pid2 = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1];
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid2, "--title", "変更"], gh);
       eq("enforcement/7.2 PR 作成だけが禁止なら push は完了し、PR は作らず、公開済みにしない", [x.code, gh.fake.writeCount, workOf(r.dir, id).results?.push?.outcome, workOf(r.dir, id).results?.pr?.outcome, workOf(r.dir, id).status], [1, 0, "success", "prohibited", "pushed"]);
     });
@@ -349,9 +351,9 @@ export const runPublishCliChecks = async (eq) => {
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid, "--title", "変更", "--confirmed"], gh);
       const remoteHas = gitOut(r.dir, "ls-remote", "origin", "refs/heads/dev/foo").length > 0;
       eq("enforcement/7.2 非対話の --confirmed は承認にならず、push も PR も行わず、遠隔に ref を作らない", [x.code, remoteHas, gh.fake.writeCount, workOf(r.dir, id).status, workOf(r.dir, id).results?.push ?? null], [1, false, 0, "ready", null]);
-      eq("enforcement/7.2 非対話の --confirmed は、利用者が自分の端末で実行する全文を案内する", [x.err.includes("自分の端末"), x.err.includes(`publish --work ${id} --plan ${pid}`), x.err.includes("--confirmed")], [true, true, true]);
+      eq("enforcement/7.2 非対話の --confirmed は、利用者が自分の端末で実行する全文を案内する", [x.err.includes("自分の端末"), x.err.includes(`pr --confirmed --work ${id}`), x.err.includes("--confirmed")], [true, true, true]);
       // 承認の手順は実行できる形（BRW の実行形の publish）を次に実行の 1 行にする（brw-core-slim 2.2・決定 4）
-      eq("enforcement/7.2 非対話の --confirmed の次に実行は、実行できる publish の全文になる", /\n次に実行: node \S*brw\.mjs'? publish --work /.test(x.err), true);
+      eq("enforcement/7.2 非対話の --confirmed の次に実行は、実行できる pr --confirmed の全文になる", /\n次に実行: node \S*brw\.mjs'? pr --confirmed --work /.test(x.err), true);
     });
     await withRepo({ recorded: "dev/parent", config: { ...CONFIG, autoApprove: { push: false } } }, async (r) => {
       const id = startId(r.dir);
@@ -376,7 +378,7 @@ export const runPublishCliChecks = async (eq) => {
       const gh = github();
       const pid = await readyAndPlan(r.dir, id, gh);
       publish.setRestrictions(r.dir, id, { noPush: true });
-      const pid2 = (await work(r.dir, ["plan", "--work", id], gh)).out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1];
+      const pid2 = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1];
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid2, "--confirmed"], undefined, TTY);
       eq("enforcement/7.2 push の禁止は利用者の端末の --confirmed でも迂回できない", [x.code, gitOut(r.dir, "ls-remote", "origin", "refs/heads/dev/foo").length > 0, workOf(r.dir, id).results?.push?.outcome, workOf(r.dir, id).status], [1, false, "prohibited", "ready"]);
       void pid;
@@ -386,9 +388,11 @@ export const runPublishCliChecks = async (eq) => {
       const gh = github({ routes: { [POST]: { status: 201, body: PR(gitOut(r.dir, "rev-parse", "HEAD")) } } });
       const pid = await readyAndPlan(r.dir, id, gh);
       publish.setRestrictions(r.dir, id, { noPr: true });
-      const pid2 = (await work(r.dir, ["plan", "--work", id], gh)).out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1];
+      const pid2 = (await plan(r.dir, ["--work", id], gh)).out.match(/計画 ID: (p-[0-9a-f]+)/)?.[1];
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid2, "--title", "変更", "--confirmed"], gh, TTY);
       eq("enforcement/7.2 PR 作成の禁止は利用者の端末の --confirmed でも迂回できず、PR を作らない", [x.code, gh.fake.writeCount, workOf(r.dir, id).results?.pr?.outcome, workOf(r.dir, id).status], [1, 0, "prohibited", "pushed"]);
+      // 案内の補足に山括弧のプレースホルダを実行例として残さない（そのまま実行すると文字列「<理由>」が記録されるため）
+      eq("enforcement/7.2 PR 作成禁止の案内は、山括弧のプレースホルダを含まず、中断の手順を示す", [/<[^>]*>/.test(x.err), x.err.includes(`brw work pause --work ${id} --reason`)], [false, true]);
       void pid;
     });
 
@@ -418,16 +422,16 @@ export const runPublishCliChecks = async (eq) => {
       const id = startId(r.dir);
       const gh = github({ routes: { [POST]: { status: 201, body: PR(gitOut(r.dir, "rev-parse", "HEAD")) } } });
       const pid = await readyAndPlan(r.dir, id, gh);
-      brwRun(r.dir, ["pause", "--work", id, "--reason", "確認待ち"]);
+      brwRun(r.dir, ["work", "pause", "--work", id, "--reason", "確認待ち"]);
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid, "--title", "変更"], gh);
       eq("enforcement/7.2 中断中の作業は公開せず、書き込みもしない", [x.code, gh.fake.writeCount, workOf(r.dir, id).status], [1, 0, "ready"]);
     });
-    // ---- 非対話の brw publish --confirmed（本番の既定の TTY 判定を通す spawn）。実在の作業 ID と計画 ID を使う（7.2 申し送り a） ----
+    // ---- 非対話の brw pr --confirmed（本番の既定の TTY 判定を通す spawn）。実在の作業 ID と計画 ID を使う（7.2 申し送り a） ----
     await withRepo({ config: { ...CONFIG, autoApprove: { push: false } } }, async (r) => {
       const id = startId(r.dir);
       const gh = github({ routes: { [POST]: { status: 201, body: PR(gitOut(r.dir, "rev-parse", "HEAD")) } } });
       const pid = await readyAndPlan(r.dir, id, gh);
-      const s = spawnSync("node", [BRW, "publish", "--work", id, "--plan", pid, "--confirmed"], { cwd: r.dir, encoding: "utf8", env: process.env, stdio: ["pipe", "pipe", "pipe"] });
+      const s = spawnSync("node", [BRW, "pr", "--confirmed", "--work", id], { cwd: r.dir, encoding: "utf8", env: process.env, stdio: ["pipe", "pipe", "pipe"] });
       const remoteHas = gitOut(r.dir, "ls-remote", "origin", "refs/heads/dev/foo").length > 0;
       eq("enforcement/7.2 非 TTY の spawn による --confirmed は終了コード 1・遠隔に ref なし・作業は ready のまま（本番の既定の判定）", [typeof pid, s.status, remoteHas, workOf(r.dir, id).status, gh.fake.writeCount], ["string", 1, false, "ready", 0]);
     });

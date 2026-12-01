@@ -280,14 +280,14 @@ export const runBasePrChecks = async (eq) => {
     } finally { s.restore(); }
   }
 
-  // k. 本文ファイルが無い・未記入: 副作用（fetch・通信）の前に、brw pr-template を案内して止まる
+  // k. 本文ファイルが無い・未記入: 副作用（fetch・通信）の前に、brw pr --template を案内して止まる
   {
     const s = setup();
     try {
       const gh = github();
       rmSync(s.body);
       const missing = await run(s, { args: ["--title", TITLE], gh });
-      eq("brw-pr-handoff/7.3 k 本文ファイルが無ければ brw pr-template を案内して止まる（fetch・通信 0）", [missing.code, missing.err.includes("brw pr-template"), sshLines(s).length, gh.fake.requests.length], [1, true, 0, 0]);
+      eq("brw-pr-handoff/7.3 k 本文ファイルが無ければ brw pr --template を案内して止まる（fetch・通信 0）", [missing.code, missing.err.includes("brw pr --template"), sshLines(s).length, gh.fake.requests.length], [1, true, 0, 0]);
       writeFileSync(s.body, `${UNFILLED_MARK} -->\n${BODY}`);
       const unfilled = await run(s, { args: ARGS(s), gh });
       eq("brw-pr-handoff/7.3 k 本文が未記入なら止まる（fetch・通信 0）", [unfilled.code, unfilled.err.includes("未記入"), sshLines(s).length, gh.fake.requests.length], [1, true, 0, 0]);

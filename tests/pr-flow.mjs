@@ -125,7 +125,7 @@ export const runPrFlowChecks = async (eq) => {
     {
       const none = setup({ body: null });
       const x = await run(none, ARGS);
-      eq("brw-pr-handoff/3.8 本文ファイルが無いときは、brw pr-template を案内して止まり、push も PR もしない", [x.code, x.err.includes("brw pr-template"), remoteHas(none), none.fake.writeCount, existsSync(none.wt)], [1, true, false, 0, true]);
+      eq("brw-pr-handoff/3.8 本文ファイルが無いときは、brw pr --template を案内して止まり、push も PR もしない", [x.code, x.err.includes("brw pr --template"), remoteHas(none), none.fake.writeCount, existsSync(none.wt)], [1, true, false, 0, true]);
       none.cleanup();
       const unfilled = setup({ body: `${UNFILLED_MARK} -->\n## 概要\n` });
       const y = await run(unfilled, ARGS);

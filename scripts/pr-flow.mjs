@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // `brw pr`（brw-pr-handoff）: 完了公開（準備・計画・公開）を 1 つの入口にまとめ、PR 作成後に作業場所を片付ける調整役。
-// 既存の公開の段階（brw work ready / plan・brw publish）を、出力を捕捉する io で呼ぶ。済んだ段階は飛ばして再実行できる。
+// 既存の公開の段階（brw work ready・公開の計画・公開）を、出力を捕捉する io で呼ぶ。済んだ段階は飛ばして再実行できる。
 // 手順: 事前確認 → 作業の特定 → 本文の確認 → 別コミット（tidy）→ 準備 → 計画 → 公開 → 片付け（宣言の afterPublish.cleanup が有効なとき）。
 // 雛形（--template）・計画だけ（--dry-run）・利用者の端末での承認（--confirmed、保存した計画だけを使う）も、この入口で行う（brw-core-slim 5.4）。
 // 終了コード: 0 完了、1 途中で止まった（次の操作を表示。再実行で続きから進む）、2 使い方・入力の誤り。外部依存なし。
@@ -84,7 +84,7 @@ export async function runPr(args, deps = {}) {
   const p = parse(args);
   if (p.error) { d.io.err(`エラー: ${p.error}`); return 2; }
   const o = p.o;
-  // 雛形（--template）は単独で使う。pr-template と同じ出力（brw-core-slim 5.4）
+  // 雛形（--template）は単独で使う（brw-core-slim 5.4）
   if (o["--template"] === true) {
     if (Object.keys(o).length > 1) { d.io.err("エラー: 使い方: brw pr --template（ほかの引数は付けられません）"); return 2; }
     return runPrTemplate([], d);
@@ -138,7 +138,7 @@ export async function runPr(args, deps = {}) {
   const mayCreatePr = classifyBranch(config, target) !== "development";
   const bodyFile = o["--body-file"] ?? bodyPathOf(main.path, branch);
   if (mayCreatePr) {
-    if (!existsSync(bodyFile)) return stop("body", `PR の本文ファイルがありません（${bodyFile}）。`, "先に brw pr-template を実行して本文の雛形と記入指示を得て、本文を書いてから、もう一度 brw pr を実行してください。");
+    if (!existsSync(bodyFile)) return stop("body", `PR の本文ファイルがありません（${bodyFile}）。`, "先に brw pr --template を実行して本文の雛形と記入指示を得て、本文を書いてから、もう一度 brw pr を実行してください。");
     if (readFileSync(bodyFile, "utf8").includes(UNFILLED_MARK)) return stop("body", `PR の本文ファイルが未記入です（先頭の「未記入」の印が残っています: ${bodyFile}）。`, "本文を書き終えて、先頭の印の行を削除してから、もう一度 brw pr を実行してください。");
   }
   // 公開（7）: 計画 ID で実行する。承認が要るのに --confirmed が無いときは、利用者の端末で実行する 1 件を案内して止まる
@@ -220,7 +220,7 @@ export async function runPr(args, deps = {}) {
 
   // 6. 計画
   // 計画は --dry-run と同じ内部関数で作る（外部のコマンドに依存しない）。案内は出さない（pr が次の操作を決める）
-  const plan = await capture((a, dd) => runPlan(a, dd, { guide: false }), ["--work", workId], d);
+  const plan = await capture(runPlan, ["--work", workId], d);
   if (plan.code !== 0) return stop("plan", plan.text.trim());
   const planId = /計画 ID: (\S+)/.exec(plan.text)?.[1];
   if (!planId) return stop("plan", "公開の計画の ID を読み取れませんでした。");
@@ -242,7 +242,7 @@ async function dryRun({ d, work, workId }) {
     d.io.err(renderMessage("この作業は公開済みのため、計画は作りません。", `${BRW_RUN} pr`));
     return 1;
   }
-  const plan = await capture((a, dd) => runPlan(a, dd, { guide: false }), ["--work", workId], d);
+  const plan = await capture(runPlan, ["--work", workId], d);
   if (plan.code !== 0) return stopPlan(d, plan.text.trim());
   for (const line of plan.out) d.io.out(line);
   const writes = publish.readWork(d.cwd, workId).work?.plan?.writes?.length ?? 0;
@@ -259,13 +259,13 @@ function stopPlan(d, message) {
 }
 
 /**
- * 雛形（brw-core-slim 5.4）: `pr --template` と `pr-template` が共有する。本文置き場に雛形を書き出し、記入指示を出す。
+ * 雛形（brw-core-slim 5.4）: `pr --template` が使う。本文置き場に雛形を書き出し、記入指示を出す。
  * 書き終えた本文・記入途中の本文は上書きしない。出力は io に出す。終了コードを返す。
  */
 export function runPrTemplate(args, deps = {}) {
   const io = deps.io ?? consoleIo;
   const cwd = deps.cwd ?? process.cwd();
-  if (args.length > 0) return templateFail(io, "使い方: brw pr-template（引数はありません）", 2);
+  if (args.length > 0) return templateFail(io, "使い方: brw pr --template（引数はありません）", 2);
   const root = repoRoot(cwd);
   if (!root) return templateFail(io, "git リポジトリ内で実行してください。", 2);
   const loaded = loadConfig(root);

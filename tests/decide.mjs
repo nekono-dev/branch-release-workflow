@@ -93,7 +93,7 @@ const GOLDEN = {
   "pull-rebase-main": {
     "verdict": "deny",
     "code": "sync-rebase",
-    "reason": "[branch-release-workflow] 開発ブランチ 'dev/foo' への 取り込み元 'origin/main'（保護ブランチ） の取り込みはリベースになるため拒否します。マージで取り込んでください。\n次に実行: node '<BRW_DIR>/scripts/brw.mjs' check\n理由: fast-forward で更新してください: `git pull --ff-only origin main`（main を別の作業ツリーで確認中なら `git -C <その作業ツリー> pull --ff-only origin main`）。分岐する反映は PR で、開発ブランチへの取り込みは `git merge origin/main` で行ってください。",
+    "reason": "[branch-release-workflow] 開発ブランチ 'dev/foo' への 取り込み元 'origin/main'（保護ブランチ） の取り込みはリベースになるため拒否します。マージで取り込んでください。\n次に実行: node '<BRW_DIR>/scripts/brw.mjs' check\n理由: fast-forward で更新してください: `git pull --ff-only origin main`（main を別の作業ツリーで確認中なら、その作業ツリーのパスを `git -C` で指定して同じ pull を行う）。分岐する反映は PR で、開発ブランチへの取り込みは `git merge origin/main` で行ってください。",
     "guided": true
   },
   "push-HEAD-main": {

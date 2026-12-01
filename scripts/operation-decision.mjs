@@ -34,10 +34,10 @@ const ALT_MERGE = "開発ブランチ間の取り込みは PR を作らず、取
 const ALT_RESUME =`既存の開発ブランチは \`${BRW_RUN} resume <名前>\` で再開してください。`;
 // フック経路は reason と alternative の連結を 500 文字で切るため、短く保つ（案内の 3 点が欠けないように）
 const ALT_SYNC = (b) => b === "<基底>"
-  ? `基底の更新は fast-forward に限ります。\`git pull --ff-only origin <基底>\`（基底を別の作業ツリーで確認中なら \`git -C <その作業ツリー> pull --ff-only origin <基底>\`）で更新し、分岐する反映は PR で、開発ブランチへの取り込みは、基底の名前を確かめてから素の git merge で行ってください。`
-  : `fast-forward で更新してください: \`git pull --ff-only origin ${b}\`（${b} を別の作業ツリーで確認中なら \`git -C <その作業ツリー> pull --ff-only origin ${b}\`）。分岐する反映は PR で、開発ブランチへの取り込みは \`git merge origin/${b}\` で行ってください。`;
+  ? `基底の更新は fast-forward に限ります。\`git pull --ff-only origin\` に基底の名前を続けて更新し（別の作業ツリーで確認中なら \`git -C\` でその作業ツリーを指定する）、分岐する反映は PR で、開発ブランチへの取り込みは、基底の名前を確かめてから素の git merge で行ってください。`
+  : `fast-forward で更新してください: \`git pull --ff-only origin ${b}\`（${b} を別の作業ツリーで確認中なら、その作業ツリーのパスを \`git -C\` で指定して同じ pull を行う）。分岐する反映は PR で、開発ブランチへの取り込みは \`git merge origin/${b}\` で行ってください。`;
 // <元>:<先> の pull の拒否の案内（フック経路の 500 文字に収めるため短く保つ）
-const ALT_PULL_PLAIN = "取り込みは `git pull origin <ブランチ>` の形で行い、基底の更新は `git pull --ff-only origin <基底>`（別の作業ツリーで確認中なら `git -C <その作業ツリー> pull --ff-only origin <基底>`）で行ってください。";
+const ALT_PULL_PLAIN = "取り込みは `git pull origin` に取り込み元のブランチ名を続けた形で行い、基底の更新は `git pull --ff-only origin` に基底の名前を続けて行ってください（別の作業ツリーで確認中なら `git -C` でその作業ツリーを指定します）。";
 // 実効値（ff・rebase）を設定から読んだときの根拠。設定のキーと値を示す（無ければ空文字列）
 const basisNote = (op) => {
   const b = op.basis;
@@ -56,7 +56,7 @@ const ALT_MERGE_PR = mergeAlternative();
 // brw pr で作れる PR の案内（brw-pr-handoff 6.2）。brw pr で作れる組（開発ブランチ→保護ブランチ・分岐元、分岐元→保護ブランチ）だけに使う。
 // 実行する形（インストール先のパスで長くなりうる）は末尾に置く（フック経路の 500 字の切り詰め対策）
 export function prFlowAlternative(run = BRW_RUN) {
-  return `PR の作成は \`brw pr-template\` で本文の下書きを用意し、本文を書いてから \`brw pr\` で行ってください（\`gh pr create\`・GitHub の API・MCP による直接の作成は使えません）。（実行する形: ${run} pr-template、本文を書いたあとに ${run} pr を実行）`;
+  return `PR の作成は \`brw pr --template\` で本文の下書きを用意し、本文を書いてから \`brw pr\` で行ってください（\`gh pr create\`・GitHub の API・MCP による直接の作成は使えません）。（実行する形: ${run} pr --template、本文を書いたあとに ${run} pr を実行）`;
 }
 
 // 理由の文に出す名前の表示長は、エスケープ後の文字数で 60 字まで。超える分は … で省く。

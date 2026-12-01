@@ -145,7 +145,7 @@ export const runIntegrationPublishChecks = async (eq) => {
   const readyAndPlan = (repo, id, { gh, extra = [] } = {}) => {
     const rd = brw(repo, ["work", "ready", "--work", id, "--completion", DONE, "--verification", VERIFY, ...extra], { gh });
     if (rd.status !== 0) return { ready: rd, plan: null, planId: undefined };
-    const pl = brw(repo, ["work", "plan", "--work", id], { gh });
+    const pl = brw(repo, ["pr", "--dry-run", "--work", id], { gh });
     return { ready: rd, plan: pl, planId: pl.stdout.match(/計画 ID: (p-[0-9a-f]+)/)?.[1] };
   };
   const workOf = (repo, id) => publish.readWork(repo.dir, id).work ?? {};
@@ -156,7 +156,9 @@ export const runIntegrationPublishChecks = async (eq) => {
     return git(repo, repo.dir, "rev-parse", "HEAD");
   };
   const headOf = (repo) => git(repo, repo.dir, "rev-parse", "HEAD");
-  const publishWith = (repo, args, { gh, stdin } = {}) => brw(repo, ["publish", ...args], { gh, stdin });
+  // 公開の段階（push・PR）は試験用の実行口で行う（brw pr が呼ぶ runPublish と同じ処理。tests/support/publish-stage-runner.mjs）
+  const PUBLISH_STAGE = new URL("./support/publish-stage-runner.mjs", import.meta.url).pathname;
+  const publishWith = (repo, args, { gh, stdin } = {}) => spawnSync("node", [PUBLISH_STAGE, ...args], { cwd: repo.dir, encoding: "utf8", env: envOf(repo, gh), input: stdin });
 
   try {
     // ================================================================
@@ -183,7 +185,7 @@ export const runIntegrationPublishChecks = async (eq) => {
     git(dev, wt2, "add", "two.txt");
     git(dev, wt2, "commit", "-q", "-m", "two");
     // 取り込み先は現在の worktree のブランチ（dev/int-two）。開発ブランチ同士の取り込みは GitHub に触れない
-    // 開発ブランチ同士の取り込みは、判定（decide）で allow になり、素の git merge で行う（brw merge は廃止した）。GitHub には触れない
+    // 開発ブランチ同士の取り込みは、判定（decide）で allow になり、素の git merge で行う（旧コマンドは持たない）。GitHub には触れない
     const mergeVerdict = decide("claude", "PreToolUse", { tool_name: "Bash", tool_input: { command: "git merge dev/int-one" }, cwd: wt2 }).verdict;
     const merged = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "merge", "--no-ff", "--no-edit", "dev/int-one"], { cwd: wt2, encoding: "utf8", env: envOf(dev) });
     eq("integration/8.1 merge は開発ブランチ同士をローカルで取り込み、PR を作らない", [created2.status, mergeVerdict, merged.status, existsSync(join(wt2, "one.txt")), writesOf(dev)], [0, "allow", 0, true, 0]);
@@ -205,7 +207,7 @@ export const runIntegrationPublishChecks = async (eq) => {
     const id1 = startWork(inv, defaultGh);
     eq("integration/8.1 work start は作業 ID を 1 つだけ出力する", /^w-[a-z0-9]+-[0-9a-f]{8}$/.test(id1), true);
     // 準備前の plan と publish は拒否される（PR も push も行わない）
-    const planEarly = brw(inv, ["work", "plan", "--work", id1]);
+    const planEarly = brw(inv, ["pr", "--dry-run", "--work", id1]);
     const pubEarly = publishWith(inv, ["--work", id1, "--plan", "p-0000000000", "--title", TITLE]);
     eq("integration/8.1 準備前の plan は拒否される", [planEarly.status, planEarly.stderr.includes("準備済みの記録がありません")], [1, true]);
     eq("integration/8.1 準備前の publish は拒否される", [pubEarly.status, pubEarly.stderr.includes("準備済みの記録がありません")], [1, true]);
@@ -215,10 +217,10 @@ export const runIntegrationPublishChecks = async (eq) => {
     eq("integration/8.1 未コミットの作業は残る", readFileSync(join(inv.dir, "wip.txt"), "utf8"), "途中");
     const headBefore = commitFile(inv, "keep.txt", "保持");
     eq("integration/8.1 commit した作業はローカルに残り、遠隔には ref が無い", [git(inv, inv.dir, "log", "-1", "--format=%s"), remoteRef(inv, "dev/foo")], ["変更 keep.txt", null]);
-    // 中断: 理由を残して止める。以後の plan は拒否され、書き込みは発生しない
-    const paused = brw(inv, ["pause", "--work", id1, "--reason", "途中で止める"]);
+    // 中断: 理由を残して止める。以後の計画（pr --dry-run）は拒否され、書き込みは発生しない
+    const paused = brw(inv, ["work", "pause", "--work", id1, "--reason", "途中で止める"]);
     eq("integration/8.1 pause は作業を中断し、理由を記録する", [paused.status, workOf(inv, id1).pausedReason], [0, "途中で止める"]);
-    const planPaused = brw(inv, ["work", "plan", "--work", id1]);
+    const planPaused = brw(inv, ["pr", "--dry-run", "--work", id1]);
     eq("integration/8.1 中断中の作業は計画できない", planPaused.status, 1);
     // 同じセッション・同じ HEAD で別の作業を始めても、前の作業の状態を引き継がない
     const id2 = startWork(inv, defaultGh);

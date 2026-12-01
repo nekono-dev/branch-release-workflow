@@ -127,10 +127,10 @@ export async function runBasePr(args, deps = {}, ctx = {}) {
   if (!r.ok) return stop("target", r.message, "--target <保護ブランチ> を指定して、もう一度 brw pr を実行してください。");
   const target = r.target;
 
-  // 4. 本文の確認（副作用の前に行う。無い・未記入なら brw pr-template を案内する）
+  // 4. 本文の確認（副作用の前に行う。無い・未記入なら brw pr --template を案内する）
   const [main] = worktrees(d.cwd);
   const bodyFile = o["--body-file"] ?? bodyPathOf(main?.path ?? d.cwd, branch);
-  const noBody = "先に brw pr-template を実行して本文の雛形と記入指示を得て、本文を書いてから、もう一度 brw pr を実行してください。";
+  const noBody = "先に brw pr --template を実行して本文の雛形と記入指示を得て、本文を書いてから、もう一度 brw pr を実行してください。";
   if (!existsSync(resolve(d.cwd, bodyFile))) return stop("body", `PR の本文ファイルがありません（${bodyFile}）。`, noBody);
   // 読み取りの場所の検査は publish-cli の readBody と同じ（許可外は読まずに止める）
   const read = readBody(d.cwd, bodyFile);
