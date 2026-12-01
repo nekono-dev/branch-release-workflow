@@ -334,7 +334,8 @@ export const runPublishCliChecks = async (eq) => {
       const gh = github({ routes: { [POST]: { status: 201, body: PR(gitOut(r.dir, "rev-parse", "HEAD")) } } });
       const pid = await readyAndPlan(r.dir, id, gh);
       const x = await publishCmd(r.dir, ["--work", id, "--plan", pid, "--title", "変更"], gh);
-      eq("enforcement/7.2 PR の確認省略が無効なら作成せず、個別の確認（--confirmed）を案内する", [x.code, x.out.includes("--confirmed") || x.err.includes("--confirmed"), gh.fake.writeCount, workOf(r.dir, id).status], [1, true, 0, "pushed"]);
+      // 8.6: push の確認省略が有効でも、PR が承認要なら push せず（結果も記録せず）、状態は ready のまま止まる
+      eq("enforcement/7.2 PR の確認省略が無効なら push も作成もせず、個別の確認（--confirmed）を案内する", [x.code, x.out.includes("--confirmed") || x.err.includes("--confirmed"), gh.fake.writeCount, workOf(r.dir, id).status, workOf(r.dir, id).results?.push ?? null], [1, true, 0, "ready", null]);
       const y = await publishCmd(r.dir, ["--work", id, "--plan", pid, "--title", "変更", "--confirmed"], gh, TTY);
       eq("enforcement/7.2 利用者の確認を経た実行（--confirmed）で作成して公開する", [y.code, gh.fake.writeCount, workOf(r.dir, id).status], [0, 1, "published"]);
     });

@@ -624,6 +624,20 @@ export function validPlanOf(state, workId, planId) {
   return (state.plans ?? []).find((p) => p.status === PLAN_VALID && p.workId === workId && p.planId === planId) ?? null;
 }
 
+/**
+ * 有効な計画のうち、通常の承認が要る操作（"push"・"pr" の一部または全部）を返す（読み取りのみ）。
+ * push と PR のどちらかが承認待ちなら、push も PR も行う前に止めるための判定に使う（brw-core-slim 8.6）。
+ * 計画が無い・読めないときは空配列（後段の runPush が計画の不一致として止める）。
+ */
+export function approvalHeldOf(cwd, workId, planId) {
+  const file = stateFileOf(cwd);
+  if (!file || typeof planId !== "string") return [];
+  const { state, error } = load(file);
+  if (error) return [];
+  const p = validPlanOf(state, workId, planId);
+  return Array.isArray(p?.approvalHeld) ? p.approvalHeld : [];
+}
+
 /** 作業の有効な計画（最新の 1 件）を引く。無ければ null。 */
 const currentPlanIn = (state, workId) => (state.plans ?? []).find((p) => p.status === PLAN_VALID && p.workId === workId) ?? null;
 
@@ -779,6 +793,8 @@ export function issuePlan(cwd, workId, { repository, existing, lockWaitMs, title
       body,
     });
     const at = now();
+    // 通常の承認が要る操作。push と PR の一方でも承認が要るなら、どちらも行う前に止める（8.6）。計画 ID の項目には入れない
+    const approvalHeld = excluded.filter((x) => x.approval === "normal").map((x) => x.operation);
     const plan = {
       planId: planIdOf(items),
       workId,
@@ -788,6 +804,7 @@ export function issuePlan(cwd, workId, { repository, existing, lockWaitMs, title
       repositoryId: repository.id,
       versions: versionsOf(cwd, g.root, w),
       writes,
+      approvalHeld,
     };
     const stored = storePlan(state, plan, at);
     w.updatedAt = at;

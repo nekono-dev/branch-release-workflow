@@ -372,6 +372,16 @@ async function cmdPublish(args, d) {
   const repository = { id: w.work.ready.repositoryId, owner: gh.owner, name: gh.name };
   const publication = w.work.ready.publication;
 
+  // (0) 承認が要る操作（push または PR）が計画にあれば、push も PR も行わず止める（brw-core-slim 8.6）。
+  // push が済んでいる続き（承認待ちで止まった後の PR）は、push を行わないので対象外
+  const pushDone = w.work.results?.push?.outcome === "success";
+  const held = confirmed || pushDone ? [] : publish.approvalHeldOf(d.cwd, id, planId);
+  if (held.length > 0) {
+    const names = held.map((op) => (op === "push" ? "push" : "PR 作成")).join("・");
+    d.io.err(renderApproval({ line: `${names}には通常の承認が必要です。承認はエージェントが代行できません。この時点では push も PR も行っていません。`, reason: "利用者が自分の端末で実行します（エージェントは --confirmed を付けない）。", command: confirmLine(o) }));
+    return 1;
+  }
+
   // (1) push。禁止・承認待ち・失敗はここで結果を示す
   const pushed = publish.runPush(d.cwd, id, { planId, repository, confirmed });
   if (!pushed.ok && pushed.outcome !== "failed") return stopped(d.io, id, pushed.error.message);

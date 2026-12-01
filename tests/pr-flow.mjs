@@ -155,15 +155,33 @@ export const runPrFlowChecks = async (eq) => {
       t.cleanup();
     }
 
-    // ---- 承認待ちで止まり、利用者の端末での再実行で続きから進む ----
+    // ---- push が対象で PR が対象外（承認が要る pr）: push も行わず、計画を 1 件保存して止まる。計画を作り直すと古い計画 ID は使えない（brw-core-slim 8.6） ----
+    {
+      const t = setup({ config: { ...CONFIG, autoApprove: { push: true, pullRequest: false }, afterPublish: { cleanup: false } } });
+      const x = await run(t, ARGS);
+      const plansOf = () => publish.load(publish.stateFileOf(t.wt)).state.plans;
+      const first = plansOf();
+      eq("brw-core-slim/8.6 push が対象で PR が対象外の pr は、--confirmed なしで push せず、PR も作らず、計画を 1 件保存して止まる", [x.code, t.fake.writeCount, remoteHas(t), first.filter((p) => p.status === "valid").length, first[0]?.approvalHeld, x.err.includes("--confirmed")], [1, 0, false, 1, ["pr"], true]);
+      const oldId = first[0]?.planId;
+      const workId = first[0]?.workId;
+      // 計画をもう一度作る（題名を変えて内容を変える。同じ内容なら同じ計画 ID になるため）
+      await run(t, ["--title", "別の題名", "--completion", DONE, "--verification", VERIFY]);
+      const second = plansOf().filter((p) => p.status === "valid");
+      eq("brw-core-slim/8.6 計画を作り直しても、有効な計画は最新の 1 件だけで、古い計画は残らない", [second.length, second[0]?.planId !== oldId], [1, true]);
+      const old = publish.runPush(t.wt, workId, { planId: oldId, repository: { id: 4242, owner: "acme", name: "app" }, confirmed: true });
+      eq("brw-core-slim/8.6 古い計画 ID の --confirmed は plan-not-found で止まり、遠隔の ref は変わらない", [old.error?.code, remoteHas(t)], ["plan-not-found", false]);
+      t.cleanup();
+    }
+
+    // ---- 承認待ちで止まり、利用者の端末での再実行で push と PR を承認の後に行う（brw-core-slim 8.6） ----
     {
       const t = setup({ config: { ...CONFIG, autoApprove: { push: true, pullRequest: false } } });
       const x = await run(t, ARGS);
-      eq("brw-pr-handoff/1.4 PR の通常の承認が必要なときは、利用者の端末で実行する brw pr の全文を案内して止まり、削除しない", [x.code, x.err.includes("--confirmed"), /brw\.mjs'? pr /.test(x.err), t.fake.writeCount, existsSync(t.wt), branchExists(t)], [1, true, true, 0, true, true]);
+      eq("brw-pr-handoff/1.4 PR の通常の承認が必要なときは、利用者の端末で実行する brw pr の全文を案内して止まり、push も PR も行わず、削除しない", [x.code, x.err.includes("--confirmed"), /brw\.mjs'? pr /.test(x.err), t.fake.writeCount, existsSync(t.wt), branchExists(t), remoteHas(t)], [1, true, true, 0, true, true, false]);
       const y = await run(t, ARGS, { tty: true });
-      eq("brw-pr-handoff/1.4 --confirmed を付けず TTY でも承認は得られない（承認待ちのまま）", [y.code, t.fake.writeCount], [1, 0]);
+      eq("brw-pr-handoff/1.4 --confirmed を付けず TTY でも承認は得られない（承認待ちのまま）", [y.code, t.fake.writeCount, remoteHas(t)], [1, 0, false]);
       const z = await run(t, [...ARGS, "--confirmed"], { tty: true });
-      eq("brw-pr-handoff/1.4 利用者の端末での再実行（--confirmed）は、済んだ push を飛ばして PR を作り、片付けまで進む", [z.code, t.fake.writeCount, existsSync(t.wt), branchExists(t)], [0, 1, false, false]);
+      eq("brw-pr-handoff/1.4 利用者の端末での再実行（--confirmed）は、push と PR を承認の後に行い、片付けまで進む", [z.code, t.fake.writeCount, remoteHas(t), existsSync(t.wt), branchExists(t)], [0, 1, true, false, false]);
       t.cleanup();
     }
 
