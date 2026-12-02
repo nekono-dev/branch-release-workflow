@@ -172,7 +172,7 @@ scripts/
 | 5.4 | 値が不正な項目は判定を行わず 1 行で示す | C9 | check | — |
 | 5.5 | 更新手順は `brw-entry-unify` が書く | — | Migration（後述） | — |
 | 5.6 | 旧パスの宣言だけがあるとき、Git・GitHub の書き込みを拒否し、`brw check` を示す（U2） | C1, C9 | Decision.deny | 判定の流れ |
-| 6.1 | 再開の記録（`resume-record`）を残す | C8 | resume-record | 再開 |
+| 6.1 | 明示再開の取り込み先の記録を維持する | C8 | resume-record | 明示再開 |
 | 6.2 | 作業外の変更の分離（`tidy`）を残す | C7, C8 | tidy | 公開 |
 | 6.3 | 応答終了時の残りの確認（`work-remainder`）を残す | C8 | guard --finish, Stop | 終了時 |
 | 6.4 | 片付けの内部モジュール `cleanup.mjs` を、宣言の `afterPublish.cleanup` とともに残す（公開コマンド `brw cleanup` は持たない） | C7 | cleanup | 片付け |
@@ -272,14 +272,9 @@ Decision {
 | `pass` | 返さない | 返さない | 終了コード 0 |
 
 - 両入口の確認省略（`allow`）は、同じ判定の結果から、上の表の形で返すこと。検証は実装時に行う（「未確認の修正」を参照）。
-- セッションの記録と再開の案内（現行の振る舞いを維持する。要件 6.1）:
-  - 所有先: イベントの受け口と判定の結果の応答は `agent-hooks.mjs`。記録の読み書きは `resume-record.mjs`（`writeSessionHint`・`attachSession`・`resumableFor`）。`agent-hooks.mjs` は `resume-record.mjs` の関数を呼ぶだけで、記録の形を持たない。
-  - 呼び出し順と条件:
-    1. `UserPromptSubmit`（読み取りのみ）: `resumableFor` で、直前の公開の後に片付けられた作業の再開案内を出すかを判定する。書き込みは行わない。
-    2. `PostToolUse`（Bash）で `work start`・`work resume` が成功したとき: `writeSessionHint` で、作業 ID とセッションの対応を記録する。
-    3. `PostToolUse`（Bash）で `pr` が成功したとき: `attachSession` で、公開した作業ブランチ・PR の URL・セッションを再開の記録に残す（公開前ではなく公開成功後）。
-    4. `Stop`: 未 push の残りを `work-remainder` で判定し、案内する（書き込みは行わない）。
-  - 公開前のセッション記録は、`work start`・`work resume` の成功時（手順 2）に行う。`pr` の前には新しい記録を作らない。
+- 通常の `work start`・`work resume` 成功時の作業 ID とセッションの関連付け、および Stop の残り確認を維持する。Stop は読み取りだけを行う。
+- 公開後通知の専用経路と記録の撤去、明示再開の挙動の更新は `brw-pr-handoff` 群 11 の担当とする。9.2 は通知の経路に変更を加えず、Stop と `guard --finish` の残り案内を整える。
+
 - `guard`（`brw.mjs`）は `decide` を呼び、結果を C2 で表示する。`deny`・`ask` のときは案内を表示して終了コード 1、`allow`・`pass` のときは終了コード 0 とする。`guard` も取り込みの判定を `decide` に従って行い、フックと同じ結果を返す（U3）。`guard --finish` は `work-remainder` を Stop と同じ判定で使う（要件 4.2）。
 
 ### CLI の表面（C5 `scripts/brw.mjs`）
@@ -410,7 +405,7 @@ Decision {
 - 作業ブランチと worktree の作成（`<本体>/.worktree/`）と再開（要件 1.3, 1.4）。
 - 宣言が無いリポジトリで通常の操作が通ること（要件 1.7）。
 - 既存の試験のうち、削除したコマンドを呼ぶものは置き換えるか記録する（要件 7.2）。残りの試験が通ること。
-- 公開後の再開案内（要件 6.1）: `pr` が成功して作業場所を片付けた後、同じセッションで続きの入力をすると、`UserPromptSubmit` が `brw resume <ブランチ>` の案内を 1 件出すこと。記録が 24 時間を過ぎたときや、作業場所が既にあるときは案内しないこと。
+- 明示再開（要件 6.1）は既存経路の回帰を確認する。公開後通知の撤去と再開の追加検証は `brw-pr-handoff` 群 11 に従う。
 
 ## Migration
 

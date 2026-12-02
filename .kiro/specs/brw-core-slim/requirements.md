@@ -57,7 +57,7 @@ BRW（branch-release-workflow。作業ブランチ運用を強制するフック
 | brw-pr-handoff | 4 PR 作成と同時の片付け | 残す | 守る振る舞い（片付け）。要件 1.6 |
 | brw-pr-handoff | 5 片付けの設定と既定値 | 残す | 宣言の `cleanup`。要件 5.1 |
 | brw-pr-handoff | 6 他の仕組みを知らずに連携（`brw pr` と `brw pr-template`） | 統合 | 呼び出し入口は `brw pr` だけにする。要件 4.3 |
-| brw-pr-handoff | 7 公開後の続きの作業の再開 | 残す | 補助手順 `resume-record`。要件 6.1 |
+| brw-pr-handoff | 7 PR 作成前に中断した作業を再開する | 残す | 明示的な `brw resume`。要件 6.1 |
 | brw-fresh-start | 1〜4 作成・再開の前の最新化の確認と中止 | 残す | 作成・再開の前段。要件 1.3・1.4（最新化の仕組みの形は設計で定める） |
 | sync-base-branch | 1〜4 基底の fast-forward、開発ブランチへの取り込み、拒否と案内、確認の省略 | 残す | 判定器の規則。要件 2.1・3.4 |
 | sync-base-branch | 5 Claude Code と Codex で同じ判定 | 残す | 要件 2.2 |
@@ -147,7 +147,7 @@ BRW（branch-release-workflow。作業ブランチ運用を強制するフック
 
 #### Acceptance Criteria
 
-1. The BRW shall 再開の記録（`resume-record`）を残す。理由は、片付けの後に続きの作業を `brw resume` で再開するための案内を出す振る舞い（完了済み `brw-pr-handoff` の要件 7）を守るため。
+1. The BRW shall 明示的な `brw resume <ブランチ>` と、公開後の修正で取り込み先を復元する記録（`resume-record`）を維持する。公開後の自動再開通知の撤去と再開経路の更新は `brw-pr-handoff` の要件 7 と群 11 で扱う。
 2. The BRW shall 作業外の変更の分離（`tidy`）を残す。理由は、公開の前に作業外の変更を別のコミットにして作業の履歴と区別し、PR の本文の「作業外の変更」の節で見分けられるようにする振る舞い（`brw-pr-handoff` の要件 2）を守るため。
 3. The BRW shall 応答終了時の残りの確認（`work-remainder`）を残す。理由は、未 push の作業ブランチを残さない振る舞い（`brw-enforcement` の要件 2）を守るため。
 4. The BRW shall 片付けの内部モジュール `cleanup.mjs` を、宣言の `afterPublish.cleanup` の項目とともに残す（公開コマンド `brw cleanup` は持たない）。理由は、守る振る舞いの片付け（要件 1.6）を行うため。
