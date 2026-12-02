@@ -1,7 +1,11 @@
 // 導入先へ単独でコピーされる入口。取得物の配置先は、このファイルが属する Git worktree から導く。
-import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+
+const wait = (ms) => new Promise((resolveWait) => setTimeout(resolveWait, ms));
 
 const gitEnvironment = () => {
   const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", LANG: "C" };
@@ -46,4 +50,195 @@ export function mainRepoOf(launchFile = fileURLToPath(import.meta.url)) {
 /** `<本体>/.worktree/.brw/runtime/` を返す。解決不能時は曖昧な fallback をせず失敗する。 */
 export function resolveRuntimeDir(launchFile = fileURLToPath(import.meta.url)) {
   return join(mainRepoOf(launchFile), ".worktree", ".brw", "runtime");
+}
+
+const statKind = (path) => {
+  try {
+    const stat = lstatSync(path);
+    return stat.isSymbolicLink() ? "symlink" : stat.isDirectory() ? "directory" : "other";
+  } catch (error) {
+    if (error.code === "ENOENT") return "missing";
+    throw error;
+  }
+};
+
+// mkdir は各要素を lstat で確認してから行い、導入先外への symlink を通らない。
+function ensurePrivateParent(repoDir) {
+  const root = realpathSync(repoDir);
+  if (statKind(root) !== "directory") throw new Error("導入先がディレクトリではありません");
+  let parent = root;
+  for (const name of [".worktree", ".brw"]) {
+    parent = join(parent, name);
+    const kind = statKind(parent);
+    if (kind === "symlink" || kind === "other") throw new Error(`配置先にディレクトリではない要素があります: ${name}`);
+    if (kind === "missing") {
+      try { mkdirSync(parent); } catch (error) { if (error.code !== "EEXIST") throw error; }
+      if (statKind(parent) !== "directory") throw new Error(`配置先が安全なディレクトリではありません: ${name}`);
+    }
+  }
+  return { root, parent };
+}
+
+function lockOwner(lockDir) {
+  try {
+    const owner = JSON.parse(readFileSync(join(lockDir, "owner.json"), "utf8"));
+    if (typeof owner.token !== "string" || owner.token.length === 0) return null;
+    return owner;
+  } catch {
+    return null;
+  }
+}
+
+async function acquireRuntimeLock(lockDir, deadline) {
+  for (;;) {
+    try {
+      mkdirSync(lockDir);
+      const owner = { token: randomBytes(16).toString("hex") };
+      try { writeFileSync(join(lockDir, "owner.json"), JSON.stringify(owner), { flag: "wx" }); }
+      catch (error) { rmSync(lockDir, { recursive: true, force: true }); throw error; }
+      return {
+        owns: () => lockOwner(lockDir)?.token === owner.token,
+        release: () => { if (lockOwner(lockDir)?.token === owner.token) rmSync(lockDir, { recursive: true, force: true }); },
+      };
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+    if (statKind(lockDir) === "symlink" || statKind(lockDir) === "other") throw new Error("取得の排他先が安全なディレクトリではありません");
+    if (Date.now() >= deadline) return null;
+    await wait(Math.min(25, Math.max(1, deadline - Date.now())));
+  }
+}
+
+function cloneBounded({ sourceUrl, stageDir, cwd, deadline }) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return Promise.resolve({ ok: false, timedOut: true, reason: "取得の時間上限を超えました" });
+  return new Promise((resolveClone) => {
+    let child;
+    let settled = false;
+    let timedOut = false;
+    let groupKillAvailable = true;
+    let childClosed = false;
+    let timer;
+    let killGrace;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(killGrace);
+      resolveClone(result);
+    };
+    try {
+      child = spawn("git", ["clone", "--depth", "1", "--no-local", "--", sourceUrl, stageDir], {
+        cwd,
+        env: gitEnvironment(),
+        detached: true,
+        stdio: "ignore",
+      });
+    } catch (error) {
+      finish({ ok: false, reason: error.message });
+      return;
+    }
+    child.once("error", (error) => { if (!timedOut) finish({ ok: false, reason: error.message }); });
+    child.once("close", (code) => {
+      childClosed = true;
+      if (timedOut) {
+        if (!groupKillAvailable) finish({ ok: false, timedOut: true, reason: "取得の時間上限を超えました" });
+        return;
+      }
+      finish(code === 0 ? { ok: true } : { ok: false, reason: `git clone が終了コード ${code ?? "不明"} で失敗しました` });
+    });
+    const stopTimedOutGroup = async () => {
+      timedOut = true;
+      const finishTimeout = () => finish({ ok: false, timedOut, reason: "取得の時間上限を超えました" });
+      try { process.kill(-child.pid, "SIGKILL"); }
+      catch {
+        // Windows など負の PID のプロセスグループを扱わない環境では、子だけを止めて終了を待つ。
+        groupKillAvailable = false;
+        try { child.kill("SIGKILL"); } catch { /* 子が既に終了 */ }
+        if (childClosed) { finishTimeout(); return; }
+        killGrace = setTimeout(finishTimeout, 1000);
+        return;
+      }
+      killGrace = setTimeout(finishTimeout, 1000);
+      for (;;) {
+        try { process.kill(-child.pid, 0); } catch (error) {
+          if (error.code === "ESRCH") { finishTimeout(); return; }
+          if (error.code === "EINVAL") {
+            groupKillAvailable = false;
+            try { child.kill("SIGKILL"); } catch { /* 子が既に終了 */ }
+            if (childClosed) { finishTimeout(); return; }
+            return;
+          }
+        }
+        if (settled) return;
+        await wait(20);
+      }
+    };
+    timer = setTimeout(stopTimedOutGroup, Math.max(1, remaining));
+  });
+}
+
+function isCompleteRuntime(runtimeDir) {
+  try {
+    if (statKind(runtimeDir) !== "directory" || realpathSync(runtimeDir) !== runtimeDir) return false;
+    const scriptsDir = join(runtimeDir, "scripts");
+    const brwEntry = join(scriptsDir, "brw.mjs");
+    const hooksEntry = join(scriptsDir, "agent-hooks.mjs");
+    return statKind(join(runtimeDir, ".git")) === "directory"
+      && statKind(scriptsDir) === "directory"
+      && lstatSync(brwEntry).isFile()
+      && lstatSync(hooksEntry).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** 取得物が無い場合だけ、既定ブランチを浅く取得して同じ親の runtime へ原子的に配置する。 */
+export async function ensureRuntime({ repoDir, sourceUrl, timeoutMs }) {
+  let runtimeDir = typeof repoDir === "string" ? join(resolve(repoDir), ".worktree", ".brw", "runtime") : "";
+  let stageDir = "";
+  let lock;
+  try {
+    if (typeof repoDir !== "string" || !repoDir || typeof sourceUrl !== "string" || !sourceUrl || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new Error("取得元・導入先・正の時間上限が必要です");
+    }
+    const deadline = Date.now() + timeoutMs;
+    const paths = ensurePrivateParent(repoDir);
+    runtimeDir = join(paths.parent, "runtime");
+    const currentKind = statKind(runtimeDir);
+    if (currentKind === "symlink" || currentKind === "other") throw new Error("既存 runtime が安全なディレクトリではありません");
+    if (currentKind === "directory") {
+      if (!isCompleteRuntime(runtimeDir)) throw new Error("既存 runtime が不完全です。安全のため削除・置き換えを行いません");
+      return { status: "ready", runtimeDir };
+    }
+
+    const lockDir = join(paths.parent, "runtime.lock");
+    lock = await acquireRuntimeLock(lockDir, deadline);
+    if (!lock) {
+      if (isCompleteRuntime(runtimeDir)) return { status: "ready", runtimeDir };
+      throw new Error("取得の排他待ちが時間上限を超えました");
+    }
+    if (statKind(runtimeDir) === "symlink" || statKind(runtimeDir) === "other") throw new Error("既存 runtime が安全なディレクトリではありません");
+    if (statKind(runtimeDir) === "directory") {
+      if (!isCompleteRuntime(runtimeDir)) throw new Error("既存 runtime が不完全です。安全のため削除・置き換えを行いません");
+      return { status: "ready", runtimeDir };
+    }
+
+    stageDir = join(paths.parent, `.runtime-${process.pid}-${randomBytes(12).toString("hex")}`);
+    const result = await cloneBounded({ sourceUrl, stageDir, cwd: paths.root, deadline });
+    if (!result.ok) throw new Error(result.reason);
+    if (Date.now() > deadline) throw new Error("取得の時間上限を超えました");
+    if (!isCompleteRuntime(stageDir)) throw new Error("取得した clone に必要な BRW 実行物がありません");
+    if (!lock.owns()) throw new Error("取得の排他所有者が変わったため、runtime を配置しません");
+    if (statKind(paths.parent) !== "directory" || statKind(runtimeDir) !== "missing") throw new Error("runtime の配置先が安全な状態ではありません");
+    if (statKind(stageDir) !== "directory" || realpathSync(stageDir) !== stageDir) throw new Error("取得した clone の配置先が安全ではありません");
+    renameSync(stageDir, runtimeDir);
+    stageDir = "";
+    return { status: "fetched", runtimeDir };
+  } catch (error) {
+    return { status: "unavailable", runtimeDir, reason: error?.message ?? String(error) };
+  } finally {
+    if (stageDir) { try { rmSync(stageDir, { recursive: true, force: true }); } catch { /* 失敗時も unavailable と排他の期限切れで安全側に倒す */ } }
+    try { lock?.release(); } catch { /* lock が残った場合、後続は期限切れで止まる */ }
+  }
 }

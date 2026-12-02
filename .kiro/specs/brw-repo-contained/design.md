@@ -223,7 +223,7 @@ interface RuntimeResult {
   runtimeDir: string;          // <本体>/.worktree/.brw/runtime
   reason?: string;             // unavailable のときの理由（取得失敗・時間切れ）
 }
-export function ensureRuntime(opts: { repoDir: string; sourceUrl: string; timeoutMs: number }): RuntimeResult;
+export function ensureRuntime(opts: { repoDir: string; sourceUrl: string; timeoutMs: number }): Promise<RuntimeResult>;
 ```
 - Preconditions: `repoDir` は git のリポジトリ（または linked worktree）。
 - Postconditions: `ready` / `fetched` のとき `runtimeDir` に取得物があり、途中の状態は残らない。`unavailable` のとき `runtimeDir` は作られていない。

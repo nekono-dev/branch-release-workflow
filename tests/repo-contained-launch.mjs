@@ -1,10 +1,11 @@
 // 導入先の入口が、本体と linked worktree から同じ runtime 置き場を解決することを確認する。
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { createBrwDistClone } from "./support/dist-fixture.mjs";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "brw-repo-contained-launch-")));
 const source = fileURLToPath(new URL("../scripts/launcher/launch.mjs", import.meta.url));
@@ -53,6 +54,115 @@ try {
   const adminEntry = installEntry(join(main, ".git"));
   const adminLaunch = await import(pathToFileURL(adminEntry));
   assert.throws(() => adminLaunch.resolveRuntimeDir(), /Git リポジトリ|git repository/i, "Git 管理領域を導入先として扱わない");
+
+  const dist = createBrwDistClone({ delayMs: 250 });
+  try {
+    const runtimeRepo = join(root, "runtime-repo");
+    mkdirSync(runtimeRepo);
+    git(runtimeRepo, "init", "-q", "-b", "main");
+    const runtimeEntry = installEntry(runtimeRepo);
+    const runtimeLaunch = await import(pathToFileURL(runtimeEntry));
+    const runtimeDir = join(runtimeRepo, ".worktree", ".brw", "runtime");
+    const result = await runtimeLaunch.ensureRuntime({ repoDir: runtimeRepo, sourceUrl: dist.origin, timeoutMs: 5000 });
+    assert.equal(result.status, "fetched", "取得物が無い場合は取得して配置する");
+    assert.equal(result.runtimeDir, runtimeDir);
+    assert.equal(git(runtimeDir, "rev-parse", "--is-shallow-repository"), "true", "浅い clone にする");
+    assert.equal(git(runtimeDir, "rev-parse", "HEAD"), dist.firstCommit, "配布元の最新 commit を取得する");
+
+    dist.stopOrigin();
+    const cached = await runtimeLaunch.ensureRuntime({ repoDir: runtimeRepo, sourceUrl: dist.origin, timeoutMs: 5000 });
+    assert.equal(cached.status, "ready", "取得物があれば取得元に接続しない");
+
+    const failedRepo = join(root, "failed-repo");
+    mkdirSync(failedRepo);
+    git(failedRepo, "init", "-q", "-b", "main");
+    const failedLaunch = await import(pathToFileURL(installEntry(failedRepo)));
+    const failed = await failedLaunch.ensureRuntime({ repoDir: failedRepo, sourceUrl: join(root, "missing-origin.git"), timeoutMs: 5000 });
+    assert.equal(failed.status, "unavailable", "取得に失敗したときは unavailable を返す");
+    assert.equal(existsSync(failed.runtimeDir), false, "失敗時に runtime を作らない");
+
+    const incompleteRepo = join(root, "incomplete-repo");
+    mkdirSync(incompleteRepo);
+    git(incompleteRepo, "init", "-q", "-b", "main");
+    const incompleteLaunch = await import(pathToFileURL(installEntry(incompleteRepo)));
+    mkdirSync(join(incompleteRepo, ".worktree", ".brw", "runtime"), { recursive: true });
+    const incompleteRuntime = await incompleteLaunch.ensureRuntime({ repoDir: incompleteRepo, sourceUrl: dist.origin, timeoutMs: 5000 });
+    assert.equal(incompleteRuntime.status, "unavailable", "実行物のない既存 runtime を完了扱いにしない");
+    assert.equal(existsSync(incompleteRuntime.runtimeDir), true, "既存の不完全 runtime は勝手に削除しない");
+
+    const symlinkRepo = join(root, "symlink-repo");
+    const outside = join(root, "outside-runtime");
+    mkdirSync(symlinkRepo);
+    mkdirSync(outside);
+    git(symlinkRepo, "init", "-q", "-b", "main");
+    const symlinkLaunch = await import(pathToFileURL(installEntry(symlinkRepo)));
+    symlinkSync(outside, join(symlinkRepo, ".worktree"));
+    const parentSymlink = await symlinkLaunch.ensureRuntime({ repoDir: symlinkRepo, sourceUrl: dist.origin, timeoutMs: 5000 });
+    assert.equal(parentSymlink.status, "unavailable", "配置親の symlink をたどらない");
+    assert.deepEqual(await (await import("node:fs/promises")).readdir(outside), [], "symlink の外へ何も書かない");
+    rmSync(join(symlinkRepo, ".worktree"));
+    mkdirSync(join(symlinkRepo, ".worktree", ".brw"), { recursive: true });
+    symlinkSync(outside, join(symlinkRepo, ".worktree", ".brw", "runtime"));
+    const runtimeSymlink = await symlinkLaunch.ensureRuntime({ repoDir: symlinkRepo, sourceUrl: dist.origin, timeoutMs: 5000 });
+    assert.equal(runtimeSymlink.status, "unavailable", "既存 runtime の symlink をたどらない");
+    assert.deepEqual(await (await import("node:fs/promises")).readdir(outside), [], "runtime symlink の外へ何も書かない");
+
+    const timeoutDist = createBrwDistClone({ delayMs: 2000 });
+    try {
+      const timeoutRepo = join(root, "timeout-repo");
+      mkdirSync(timeoutRepo);
+      git(timeoutRepo, "init", "-q", "-b", "main");
+      const timeoutLaunch = await import(pathToFileURL(installEntry(timeoutRepo)));
+      const savedPath = process.env.PATH;
+      process.env.PATH = `${dirname(timeoutDist.gitPath)}:${savedPath}`;
+      let timedOut;
+      try { timedOut = await timeoutLaunch.ensureRuntime({ repoDir: timeoutRepo, sourceUrl: timeoutDist.origin, timeoutMs: 150 }); }
+      finally { process.env.PATH = savedPath; }
+      assert.equal(timedOut.status, "unavailable", "期限超過を unavailable として返す");
+      assert.equal(existsSync(timedOut.runtimeDir), false, "期限超過時に runtime を作らない");
+      assert.deepEqual(await (await import("node:fs/promises")).readdir(join(timeoutRepo, ".worktree", ".brw")), [], "期限超過後に lock や clone の途中状態を残さない");
+    } finally {
+      timeoutDist.cleanup();
+    }
+
+    const concurrentRepo = join(root, "concurrent-repo");
+    mkdirSync(concurrentRepo);
+    git(concurrentRepo, "init", "-q", "-b", "main");
+    const concurrentRuntime = join(concurrentRepo, ".worktree", ".brw", "runtime");
+    const countDir = join(root, "count-bin");
+    mkdirSync(countDir);
+    const countLog = join(root, "clone-count.log");
+    const countedGit = join(countDir, "git");
+    writeFileSync(countedGit, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${countLog}'\nexec '${dist.gitPath}' "$@"\n`);
+    (await import("node:fs/promises")).chmod(countedGit, 0o755);
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${countDir}:${savedPath}`;
+    try {
+      dist.resumeOrigin();
+      const request = JSON.stringify({ repoDir: concurrentRepo, sourceUrl: dist.origin, timeoutMs: 5000 });
+      const moduleUrl = pathToFileURL(source).href;
+      const childScript = join(root, "runtime-competitor.mjs");
+      writeFileSync(childScript, `import { writeFileSync } from "node:fs"; const m = await import(${JSON.stringify(moduleUrl)}); const r = await m.ensureRuntime(${request}); writeFileSync(process.argv[2], JSON.stringify(r));`);
+      const runCompetitor = (index) => new Promise((resolveRun) => {
+        const resultFile = join(root, `runtime-result-${index}.json`);
+        const child = spawn(process.execPath, [childScript, resultFile], { cwd: root, env: process.env, stdio: "ignore" });
+        child.once("close", (code) => resolveRun({ code, resultFile }));
+      });
+      const processes = await Promise.all([runCompetitor(1), runCompetitor(2)]);
+      assert.deepEqual(processes.map(({ code }) => code), [0, 0], `競合する子プロセスが成功する: ${JSON.stringify(processes)}`);
+      const results = processes.map(({ resultFile }) => JSON.parse(readFileSync(resultFile, "utf8")));
+      assert.deepEqual(results.map(({ status }) => status).sort(), ["fetched", "ready"], `並行呼び出しの片方だけが取得する: ${JSON.stringify(results)}`);
+      const cloneCalls = readFileSync(countLog, "utf8").trim().split("\n");
+      assert.equal(cloneCalls.length, 1, "実際の git clone は 1 回だけ行う");
+      assert.match(cloneCalls[0], /--depth 1/);
+      assert.match(cloneCalls[0], /--no-local/);
+      assert.equal(git(concurrentRuntime, "rev-parse", "HEAD"), dist.firstCommit);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+  } finally {
+    dist.cleanup();
+  }
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
