@@ -265,7 +265,7 @@
   - _Depends: 5.2, 8.2_
   - _Requirements: 3.3, 4.4_
 
-- [ ] 12.3 確認省略の入口別変換を確かめる
+- [x] 12.3 確認省略の入口別変換を確かめる
   - Claude の PreToolUse と Codex の PermissionRequest で、同じ `allow` の判定が表どおりの形で返ることを確認する。同じ `ask` の判定について、Claude は `ask` を返し、Codex は `ask` を返さないことも試験する（完了の判定: 両入口の試験が通る）
   - _Depends: 4.2_
   - _Requirements: 2.6, 2.7_
@@ -332,3 +332,5 @@
 - 12.1 の記録: EnterWorktree の 4 条件を既存の判定関数と自己テストで照合した。新規作成は deny、配置先内で検証できる開発 worktree は pass（既存どおり拒否応答なし）、配置先外と判定不能は deny で brw check を案内する。3.3 の既存試験で要件を確認できたため追加試験は不要と判断。インラインレビュー APPROVED。
 
 - 12.2 の記録: 複数の未公開作業 ID がある計画・承認経路で work list を案内し、指定前には計画を作らず、指定後に選択した計画を作ることを既存試験で確認。最上位 9 コマンドも既存試験で確認。複数行それぞれの ID・ブランチ・作成時刻・準備の有無を試験に追加し、CLI スイート 34 件成功。製品コードは変更せず、インラインレビュー APPROVED。
+
+- 12.3 の記録: C3 の変換表を 4.2 の試験で確認。同じ allow は Claude の PreToolUse と Codex の PermissionRequest だけが返す。同じ ask は Claude だけが返し、Codex は応答しない。4.6 で guard を含む判定の対応も確認。インラインレビュー APPROVED。
