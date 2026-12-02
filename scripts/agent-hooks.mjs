@@ -21,7 +21,7 @@ import { git, redactSecrets, sanitize } from "./lib.mjs";
 import { attachSession, load, restrictionsOf, stateFileOf } from "./publish.mjs";
 import { RESUME_LINE_HEAD, RESUME_MANUAL_NOTE, attachSession as attachResumeRecord, resumableFor, writeSessionHint } from "./resume-record.mjs";
 import { declaredNoPushOf, mainWorktreeOf, remainderGuidance, remaindersOf } from "./work-remainder.mjs";
-import { HOST_EVENTS, decideHook, isTrustedCli, restrictionsFor, scanWords, stripCd } from "./decide.mjs";
+import { HOST_EVENTS, decideHook, isTrustedBrwCall, restrictionsFor } from "./decide.mjs";
 // 判定器の公開名は、従来どおり agent-hooks.mjs から参照できる（brw.mjs guard などの呼び出し元のため）
 export { HOST_EVENTS, decideHook, denyOfCommand, internalErrorDecision, prMergeReason, scanWords } from "./decide.mjs";
 
@@ -69,14 +69,11 @@ const sessionOf = (ev) => (typeof ev.session_id === "string" && SESSION_RE.test(
  * 戻り値: null（作業コマンドではない・信頼できない）| { dir, kind: "start"|"resume", workId? }
  */
 function workCallOf(command, cwd) {
-  const cd = stripCd(command);
-  if (!cd.ok) return null;
-  const w = scanWords(cd.rest);
-  if (!w || w[0] !== "node" || w[2] !== "work") return null;
-  const dir = cd.dir === null ? cwd : resolve(cwd, cd.dir);
-  if (w[1] === undefined || !isTrustedCli(resolve(dir, w[1]))) return null;
-  if (w.length === 4 && w[3] === "start") return { dir, kind: "start" };
-  if (w.length === 6 && w[3] === "resume" && w[4] === "--work" && WORK_ID_ONE.test(w[5])) return { dir, kind: "resume", workId: w[5] };
+  const call = isTrustedBrwCall(command, cwd);
+  if (!call || call.rest[0] !== "work") return null;
+  const { dir, rest } = call;
+  if (rest.length === 2 && rest[1] === "start") return { dir, kind: "start" };
+  if (rest.length === 4 && rest[1] === "resume" && rest[2] === "--work" && WORK_ID_ONE.test(rest[3])) return { dir, kind: "resume", workId: rest[3] };
   return null;
 }
 
@@ -311,13 +308,8 @@ function resumeGuidanceOf(input) {
  * 戻り値: null（pr ではない・信頼できない）| { dir }
  */
 function brwPrCallOf(command, cwd) {
-  const cd = stripCd(command);
-  if (!cd.ok) return null;
-  const w = scanWords(cd.rest);
-  if (!w || w[0] !== "node" || w[2] !== "pr") return null;
-  const dir = cd.dir === null ? cwd : resolve(cwd, cd.dir);
-  if (w[1] === undefined || !isTrustedCli(resolve(dir, w[1]))) return null;
-  return { dir };
+  const call = isTrustedBrwCall(command, cwd);
+  return call?.rest[0] === "pr" ? { dir: call.dir } : null;
 }
 
 /**

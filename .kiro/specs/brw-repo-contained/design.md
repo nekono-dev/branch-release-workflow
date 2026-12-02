@@ -242,7 +242,7 @@ export function ensureRuntime(opts: { repoDir: string; sourceUrl: string; timeou
 
 ### フックの判定
 
-#### TrustRecognition（`scripts/agent-hooks.mjs` の変更）
+#### TrustRecognition（`scripts/decide.mjs` と `scripts/agent-hooks.mjs` の変更）
 
 | Field | Detail |
 |-------|--------|
@@ -255,7 +255,7 @@ export function ensureRuntime(opts: { repoDir: string; sourceUrl: string; timeou
 - 認識するのは、文字列として次の形に完全一致する呼び出しだけ: `node "$(git rev-parse --show-toplevel)/.agent-hooks/branch-release-workflow/launch.mjs" brw <サブコマンドと引数>`。`$(git rev-parse --show-toplevel)` の部分だけを特例とし、ほかの `$`・展開・区切りは、従来どおり解釈不能として扱う（任意のシェルの展開を許さない）。
 - 認識したら、`$(git rev-parse --show-toplevel)` を呼び出し側の作業ディレクトリの頂点（フックが知る cwd からの解決）に置き換え、入口のファイルの実体を得る。
 - **信頼の条件**: 入口のファイルの内容が、フックを実行している BRW 自身の `scripts/launcher/launch.mjs`（原本）と一致するときだけ信頼する。一致しなければ信頼しない（入口が書き換えられていても、確認省略には使えない）。
-- 認識した後の扱い（`publish`・`pr`・`work` の引数の検査、本文ファイルの許可など）は、直接 `brw.mjs` を呼ぶ場合と同じ処理に渡す。入口の形の認識は、「呼び出しの先頭の 3 語」の読み替えだけで、後続の規則は変えない。
+- 認識した後の扱い（`pr`・`work` の引数の検査、本文ファイルの許可など）は、直接 `brw.mjs` を呼ぶ場合と同じ処理に渡す。入口の形の認識は、「呼び出しの先頭の 3 語」の読み替えだけで、後続の規則は変えない。
 
 **Contracts**: Service [x]
 
@@ -268,7 +268,7 @@ export function isTrustedBrwCall(command: string, cwd: string | null): { dir: st
 - Invariants: 入口の形以外の `$` を含む文は、従来どおり解釈不能のまま。
 
 **Implementation Notes**
-- 影響範囲: `publishCall`・`prCall`・`workCallOf` が使う信頼の確認。`brw-core-slim` の完了後の形に合わせて実装する（実装順序は `brw-core-slim` の後）。
+- 影響範囲: `prCall`・`brwPrCallOf`・`workCallOf` が使う信頼の確認。`brw-core-slim` の完了後の形に合わせて実装する（実装順序は `brw-core-slim` の後）。
 - 試験: 入口の形が認識される、原本と内容が異なる入口は認識されない、`$(…)` を含む別の文は従来どおり解釈不能、従来の形が変わらない。
 
 ### 導入

@@ -3,7 +3,7 @@
 // 判定は {verdict, code, reason, guidance} の形で返す。取り出し（operation-policy）→ 規則（operation-decision）→ 作成の計画（branch-gate）の順に呼ぶ。
 // フック（agent-hooks.mjs）と guard（brw.mjs）は、この関数だけを使う。ホストの応答の形は agent-hooks.mjs（responseOf）が作る。
 // 外部依存なし（Node 標準ライブラリと内部モジュールのみ）。依存の向き: decide → operation-policy・operation-decision・branch-gate・lib・publish。agent-hooks を読み込まない。
-import { realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BRW_RUN } from "./brw-cmd.mjs";
@@ -16,6 +16,10 @@ import { githubRepoOf, load, restrictionsOf, stateFileOf } from "./publish.mjs";
 import { render } from "./guidance.mjs";
 
 const BRW_CLI = join(dirname(fileURLToPath(import.meta.url)), "brw.mjs");
+const BRW_LAUNCH_SOURCE = join(dirname(fileURLToPath(import.meta.url)), "launcher", "launch.mjs");
+const BRW_LAUNCH_SOURCE_BYTES = (() => { try { return readFileSync(BRW_LAUNCH_SOURCE); } catch { return null; } })();
+const BRW_LAUNCH_RAW = '"$(git rev-parse --show-toplevel)/.agent-hooks/branch-release-workflow/launch.mjs"';
+const BRW_LAUNCH_PREFIX = `node ${BRW_LAUNCH_RAW} brw`;
 // 信頼済み BRW の CLI の実体（シンボリックリンクを解決した絶対パス）。読めなければ信頼できる呼び出しは無い
 const BRW_CLI_REAL = (() => { try { return realpathSync(BRW_CLI); } catch { return null; } })();
 const TOOLS_RE = /\b(git|gh)\b/;
@@ -128,6 +132,37 @@ export const isTrustedCli = (path) => {
   try { return realpathSync(path) === BRW_CLI_REAL; } catch { return false; }
 };
 
+/** 導入先内の入口は、所定の位置にある原本とバイト単位で一致するときだけ信頼する。 */
+const isTrustedBrwEntry = (dir) => {
+  if (!dir || !BRW_LAUNCH_SOURCE_BYTES) return false;
+  const top = git(dir, "rev-parse", "--show-toplevel");
+  if (!top) return false;
+  try {
+    const root = realpathSync(top);
+    const entry = join(root, ".agent-hooks", "branch-release-workflow", "launch.mjs");
+    const st = lstatSync(entry);
+    return st.isFile() && !st.isSymbolicLink() && realpathSync(entry) === entry && readFileSync(entry).equals(BRW_LAUNCH_SOURCE_BYTES);
+  } catch {
+    return false;
+  }
+};
+
+/** 従来の直接呼び出しと、導入先にある固定形の入口を読み分ける。 */
+export function isTrustedBrwCall(command, cwd) {
+  const cd = stripCd(command);
+  if (!cd.ok || cwd === null) return null;
+  const dir = cd.dir === null ? cwd : resolve(cwd, cd.dir);
+  if (cd.rest.startsWith(BRW_LAUNCH_PREFIX) && (cd.rest.length === BRW_LAUNCH_PREFIX.length || /[ \t]/.test(cd.rest[BRW_LAUNCH_PREFIX.length]))) {
+    if (cd.dir !== null && !isAbsolute(cd.dir)) return null;
+    if (!isTrustedBrwEntry(dir)) return null;
+    const rest = scanWords(cd.rest.slice(BRW_LAUNCH_PREFIX.length));
+    return rest ? { dir, rest } : null;
+  }
+  const words = scanWords(cd.rest);
+  if (!words || words[0] !== "node" || words[1] === undefined || !isTrustedCli(resolve(dir, words[1]))) return null;
+  return { dir, rest: words.slice(2) };
+}
+
 /**
  * 本文ファイルを、作業ディレクトリ配下の通常ファイルに限って認める。
  * 絶対パス・`..`・配下の外を指すシンボリックリンク（realpath で確認）・デバイスやディレクトリは認めない。
@@ -135,16 +170,24 @@ export const isTrustedCli = (path) => {
 const bodyFileOk = (dir, f) => {
   if (f === "" || f.includes("\0") || f.split(/[\\/]/).includes("..")) return false;
   try {
+    const main = (git(dir, "worktree", "list", "--porcelain") ?? "").match(/^worktree (.+)$/m)?.[1];
     // 絶対パスは、本体の配置先の本文置き場（.worktree/.brw/）の配下だけ。相対パスは作業ディレクトリの配下
     let root;
     if (isAbsolute(f)) {
-      const main = (git(dir, "worktree", "list", "--porcelain") ?? "").match(/^worktree (.+)$/m)?.[1];
       if (!main) return false;
       // 本文置き場が想定の場所（実体）でないときは許可しない（リンクで旧置き場などを指す場合を含む）
       root = bodyRootOf(main);
       if (root === null) return false;
     } else root = realpathSync(dir);
     const real = realpathSync(resolve(dir, f));
+    if (main) {
+      try {
+        const runtime = realpathSync(join(main, ".worktree", ".brw", "runtime"));
+        if (real === runtime || real.startsWith(runtime + sep)) return false;
+      } catch {
+        // runtime が無ければ除外するファイルもない。
+      }
+    }
     return real.startsWith(root + sep) && statSync(real).isFile();
   } catch {
     return false;
@@ -177,15 +220,12 @@ const PR_VALUED = ["--title", "--body-file", "--completion", "--verification", "
  * 戻り値: null（pr ではない・信頼できない）| { bad: true } | { bad: false, dir, bodyFile }
  */
 function prCall(command, cwd) {
-  const cd = stripCd(command);
-  if (!cd.ok) return null;
-  const w = scanWords(cd.rest);
-  if (!w || w[0] !== "node" || w[2] !== "pr") return null;
-  const dir = cd.dir === null ? cwd : cwd === null ? null : resolve(cwd, cd.dir);
-  if (dir === null || w[1] === undefined) return null;
-  if (!isTrustedCli(resolve(dir, w[1]))) return null;
+  const call = isTrustedBrwCall(command, cwd);
+  if (!call || call.rest[0] !== "pr") return null;
+  const { dir } = call;
+  const w = call.rest;
   const opts = {};
-  for (let i = 3; i < w.length; i++) {
+  for (let i = 1; i < w.length; i++) {
     const k = w[i];
     if (k === "--failed") { if (opts[k] !== undefined) return { bad: true }; opts[k] = true; continue; }
     const v = w[i + 1];
@@ -357,13 +397,18 @@ function pmNode(ws, i, dir) {
   let k = i + 1;
   while (k < ws.length) {
     const x = ws[k];
-    if (x.dyn) return false;
+    if (x.dyn) {
+      if (k === i + 1 && x.raw === BRW_LAUNCH_RAW) break;
+      return false;
+    }
     if (NODE_CODE_OPTS.includes(x.v) || /^--(eval|print)=/.test(x.v)) return false;
     if (NODE_VALUE_OPTS.includes(x.v)) { k += 2; continue; }
     if (x.v.startsWith("-") && x.v !== "-") { k++; continue; }
     break;
   }
   const s = ws[k];
+  // 信頼判定で許す動的な語は、固定形の入口だけ。
+  if (s?.raw === BRW_LAUNCH_RAW && s.dyn && ws[k + 1]?.v === "brw" && ws[k + 2]?.v === "pr-merge") return isTrustedBrwEntry(dir);
   if (!s || s.dyn || ws[k + 1] === undefined || ws[k + 1].dyn || ws[k + 1].v !== "pr-merge") return false;
   const abs = pmJoinDir(dir, s.v);
   return abs !== null && isTrustedCli(abs);

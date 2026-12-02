@@ -659,6 +659,86 @@ export const runAgentHookChecks = async (eq) => {
     }
   }
 
+  // ---- brw-repo-contained/3.4: 導入先内の入口は原本の内容と実体位置が一致するときだけ信頼する ----
+  planned(({ dir, id }) => {
+    const entry = join(dir, ".agent-hooks", "branch-release-workflow", "launch.mjs");
+    mkdirSync(dirname(entry), { recursive: true });
+    writeFileSync(entry, readFileSync(join(root, "scripts/launcher/launch.mjs")));
+    const launcher = (subcommand) => `node "$(git rev-parse --show-toplevel)/.agent-hooks/branch-release-workflow/launch.mjs" brw ${subcommand}`;
+    const directPr = `node ${BRW} pr --title "${TITLE}" --completion c --verification v`;
+    const entryPr = launcher(`pr --title "${TITLE}" --completion c --verification v`);
+    eq("brw-repo-contained/3.4 正規入口と従来形の pr は同じ確認省略を行い、両ホストで利用者限定 pr-merge 拒否も維持する", [
+      preOf("claude", directPr, dir), preOf("claude", entryPr, dir), permOf("codex", entryPr, dir),
+      preOf("claude", launcher("pr-merge 5"), dir), preOf("claude", `node ${BRW} pr-merge 5`, dir),
+    ], ["allow", "allow", "allow", "deny", "deny"]);
+
+    const bad = readFileSync(entry, "utf8").replace("launch.mjs", "changed.mjs");
+    writeFileSync(entry, bad);
+    eq("brw-repo-contained/3.4 内容の異なる入口は信頼せず、公開の確認を省略しない", preOf("claude", entryPr, dir), null);
+    writeFileSync(entry, readFileSync(join(root, "scripts/launcher/launch.mjs")));
+    eq("brw-repo-contained/3.4 入口以外の展開・区切り・後続の任意展開は認識しない", [
+      preOf("claude", `node "$(echo x)/.agent-hooks/branch-release-workflow/launch.mjs" brw pr --title "${TITLE}" --completion c --verification v`, dir),
+      preOf("claude", `${entryPr} && echo x`, dir),
+      preOf("claude", launcher(`pr --title "${TITLE}" --completion $(echo c) --verification v`), dir),
+    ], [null, null, null]);
+
+    // 別 checkout の原本を指す symlink は、入口のバイトが同じでも信頼しない。
+    rmSync(entry);
+    symlinkSync(join(root, "scripts/launcher/launch.mjs"), entry);
+    eq("brw-repo-contained/3.4 symlink 経由の入口を信頼しない", preOf("claude", entryPr, dir), null);
+    rmSync(entry);
+    writeFileSync(entry, readFileSync(join(root, "scripts/launcher/launch.mjs")));
+
+    // runtime 内の本文は、相対パス・実体パスのどちらでも確認省略に使えない。
+    const runtime = join(dir, ".worktree", ".brw", "runtime");
+    mkdirSync(runtime, { recursive: true });
+    writeFileSync(join(runtime, "body.md"), "runtime is executable material");
+    const bodyDir = join(dir, ".worktree", ".brw");
+    symlinkSync(join(runtime, "body.md"), join(bodyDir, "runtime-link.md"));
+    const directBody = `node ${BRW} pr --title "${TITLE}" --completion c --verification v --body-file .worktree/.brw/runtime/body.md`;
+    const entryBody = launcher(`pr --title "${TITLE}" --completion c --verification v --body-file .worktree/.brw/runtime/body.md`);
+    const directRuntimeLink = `node ${BRW} pr --title "${TITLE}" --completion c --verification v --body-file .worktree/.brw/runtime-link.md`;
+    const entryRuntimeLink = launcher(`pr --title "${TITLE}" --completion c --verification v --body-file .worktree/.brw/runtime-link.md`);
+    eq("brw-repo-contained/3.4 runtime 内の本文は従来形・入口形とも実体で拒否する", [
+      preOf("claude", directBody, dir), preOf("claude", entryBody, dir), preOf("claude", directRuntimeLink, dir), preOf("claude", entryRuntimeLink, dir),
+    ], [null, null, null, null]);
+    rmSync(join(dir, ".worktree"), { recursive: true, force: true });
+
+    // PostToolUse の作業記録の関連付けも、入口形で両ホストとも従来形と同じ。
+    const workCommand = (form) => form === "entry" ? launcher("work start") : `node ${BRW} work start`;
+    const post = (host, form, workId) => {
+      const input = hookInput(host, "PostToolUse", { cwd: dir, command: workCommand(form), sessionId: `s-${host}-${form}` });
+      input.tool_response = host === "claude" ? { stdout: workId, interrupted: false } : workId;
+      return handleHook(host, "PostToolUse", input);
+    };
+    const directId = publish.startWork(dir).work.workId;
+    post("claude", "direct", directId);
+    const claudeDirect = publish.load(publish.stateFileOf(dir)).state.works[directId].sessionId;
+    const nextId = publish.startWork(dir).work.workId;
+    post("claude", "entry", nextId);
+    const claudeEntry = publish.load(publish.stateFileOf(dir)).state.works[nextId].sessionId;
+    const codexId = publish.startWork(dir).work.workId;
+    post("codex", "entry", codexId);
+    const codexEntry = publish.load(publish.stateFileOf(dir)).state.works[codexId].sessionId;
+    const prepareResume = () => {
+      const id = publish.startWork(dir).work.workId;
+      publish.pauseWork(dir, id, "3.4 resume test");
+      publish.resumeWork(dir, id);
+      return id;
+    };
+    const resumeDirectId = prepareResume();
+    const resumeDirectInput = hookInput("claude", "PostToolUse", { cwd: dir, command: `node ${BRW} work resume --work ${resumeDirectId}`, sessionId: "s-claude-resume-direct" });
+    resumeDirectInput.tool_response = { stdout: resumeDirectId, interrupted: false };
+    handleHook("claude", "PostToolUse", resumeDirectInput);
+    const resumeDirect = publish.load(publish.stateFileOf(dir)).state.works[resumeDirectId].sessionId;
+    const resumeEntryId = prepareResume();
+    const resumeEntryInput = hookInput("codex", "PostToolUse", { cwd: dir, command: launcher(`work resume --work ${resumeEntryId}`), sessionId: "s-codex-resume-entry" });
+    resumeEntryInput.tool_response = resumeEntryId;
+    handleHook("codex", "PostToolUse", resumeEntryInput);
+    const resumeEntry = publish.load(publish.stateFileOf(dir)).state.works[resumeEntryId].sessionId;
+    eq("brw-repo-contained/3.4 作業開始・再開の記録は直接形・入口形を Claude・Codex の両方で関連付ける", [claudeDirect, claudeEntry, codexEntry, resumeDirect, resumeEntry], ["s-claude-direct", "s-claude-entry", "s-codex-entry", "s-claude-resume-direct", "s-codex-resume-entry"]);
+  });
+
   // ---- 実行ファイルとしての入口（既存フックから呼ぶ） ----
   {
     const r = repoOf();
