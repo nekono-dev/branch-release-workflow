@@ -147,6 +147,9 @@ export const runCliSurfaceChecks = async (eq) => {
     try {
       const first = run(t.dir, "work", "start").stdout.trim();
       const second = run(t.dir, "work", "start").stdout.trim();
+      commitOne(t.dir, "multi-list");
+      const ready = publish.markReady(t.dir, second, { completion: DONE, verification: { passed: true, summary: VERIFY }, repository: REPO });
+      eq("cli-surface/12.2 複数作業の一覧で 1 件を準備済みにできる", ready.ok, true);
       const r = run(t.dir, "work", "list");
       const ids = [first, second];
       eq("cli-surface/5.2 work list（複数件）は作業ごとに 1 行を出し、作業 ID を自動で選ばない", [
@@ -157,6 +160,12 @@ export const runCliSurfaceChecks = async (eq) => {
       ], [0, true, true, true]);
       const lines = r.stdout.split("\n").filter((l) => ids.some((id) => l.includes(id)));
       eq("cli-surface/5.2 work list（複数件）は 1 作業を 1 行で示す", lines.length, 2);
+      const firstLine = lines.find((line) => line.includes(first)) ?? "";
+      const secondLine = lines.find((line) => line.includes(second)) ?? "";
+      eq("cli-surface/12.2 複数件の一覧行に ID・ブランチ・作成時刻・準備状態が出る", [
+        firstLine.includes(`作業 ${first}`), firstLine.includes("ブランチ dev/foo"), /作成 \d{4}-\d{2}-\d{2}T/.test(firstLine), firstLine.includes("完了の申告: なし"),
+        secondLine.includes(`作業 ${second}`), secondLine.includes("ブランチ dev/foo"), /作成 \d{4}-\d{2}-\d{2}T/.test(secondLine), secondLine.includes("完了の申告: あり"),
+      ], [true, true, true, true, true, true, true, true]);
       eq("cli-surface/5.2 work list は作業の状態を変えない（同じ出力を 2 回出す）", run(t.dir, "work", "list").stdout, r.stdout);
     } finally {
       t.cleanup();
