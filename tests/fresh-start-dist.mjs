@@ -1,6 +1,7 @@
 // 試験用の配布 clone を作る支援部品（tests/support/dist-fixture.mjs の createBrwDistClone）の試験。selftest.mjs から呼ばれる（runFreshStartDistChecks）。
 // 単独でも実行できる: node tests/fresh-start-dist.mjs。通信なし（一時のローカルの配布元）。一時ディレクトリは後片付けする。
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -77,6 +78,26 @@ export const runFreshStartDistChecks = async (eq) => {
       d.resumeOrigin();
       const resumed = git(d.clone, ["ls-remote", "origin", "HEAD"], { ok: false }).status === 0;
       eq("配布元を止める: 止めた後は接続できず、再開すると接続できる", [stopped, resumed], [true, true]);
+    } finally {
+      d.cleanup();
+      rmSync(src, { recursive: true, force: true });
+    }
+  }
+
+  // ensureRuntime の時間切れ試験向け: 配布元からの clone を遅らせられる。
+  {
+    const src = sourceTree();
+    const configuredDelayMs = 180;
+    const minimumObservedDelayMs = 150; // 30 ms のスケジューリング余裕を持たせる。
+    const d = createBrwDistClone({ sourceRoot: src, delayMs: configuredDelayMs });
+    try {
+      const dest = join(d.root, "delayed-clone");
+      const started = Date.now();
+      const result = spawnSync(d.gitPath, ["clone", "-q", d.origin, dest], {
+        encoding: "utf8", env: d.gitEnv,
+      });
+      const elapsed = Date.now() - started;
+      eq(`配布元の遅延: ${configuredDelayMs} ms 設定の clone は成功し、${minimumObservedDelayMs} ms 以上かかる`, [result.status, elapsed >= minimumObservedDelayMs], [0, true]);
     } finally {
       d.cleanup();
       rmSync(src, { recursive: true, force: true });

@@ -1,9 +1,10 @@
 // 試験用の配布 clone（一時の bare 配布元と、そこから作った clone）を作る支援（試験の支援。scripts/ には置かない）。
 // 通信なし（ローカルのパス）で作る。作った一時ディレクトリは cleanup() で消す。
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { constants as fsConstants } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // 利用者の git 設定に左右されない環境（グローバル設定・対話の入力・署名を使わない）
@@ -73,6 +74,27 @@ export const BRW_PAYLOAD = ["scripts", "SKILL.md", "references", "assets", "hook
 // コピーしないもの（.git・node_modules・.worktree）
 const PAYLOAD_EXCLUDE = /(^|\/)(node_modules|\.git|\.worktree)(\/|$)/;
 const DEFAULT_SOURCE = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+function findRealGit() {
+  for (const entry of (process.env.PATH ?? "").split(delimiter)) {
+    // PATH の相対要素は、shim の起動時点（現在の cwd）で絶対化して固定する。
+    const candidate = resolve(entry || process.cwd(), "git");
+    try {
+      accessSync(candidate, fsConstants.X_OK);
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {}
+  }
+  throw new Error("遅延用 Git shim の作成に必要な、実行可能な Git が PATH に見つかりません");
+}
+
+function createDelayedGit(root, delayMs, realGit) {
+  const bin = join(root, "bin");
+  const gitPath = join(bin, "git");
+  const seconds = (delayMs / 1000).toFixed(3);
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(gitPath, `#!/bin/sh\nfor arg in "$@"; do\n  case "$arg" in clone|fetch) sleep ${seconds}; break;; esac\ndone\nexec '${realGit.replaceAll("'", "'\\''")}' "$@"\n`);
+  chmodSync(gitPath, 0o755);
+  return gitPath;
+}
 
 /** 実行物一式を sourceRoot の作業ツリーから dest にコピーする（存在するものだけ）。 */
 function copyPayload(sourceRoot, dest) {
@@ -89,23 +111,35 @@ function copyPayload(sourceRoot, dest) {
  * 返すもの: root（一時ディレクトリ）・origin（bare）・clone・branch・firstCommit（配布元の最初の commit）と、
  * advanceOrigin（配布元を進める）・stopOrigin（配布元を止める＝取得できなくする）・resumeOrigin（止めたものを戻す）・originHead・cleanup。
  */
-export function createBrwDistClone({ sourceRoot = DEFAULT_SOURCE, branch = "main" } = {}) {
+export function createBrwDistClone({ sourceRoot = DEFAULT_SOURCE, branch = "main", delayMs = 0 } = {}) {
+  if (!Number.isFinite(delayMs) || delayMs < 0) throw new RangeError("delayMs は 0 以上の有限値にしてください");
+  const realGit = findRealGit();
   const root = mkdtempSync(join(tmpdir(), "brw-fs-dist-"));
   const origin = join(root, "origin.git");
   const seed = join(root, "seed");
   const clone = join(root, "clone");
-  git(root, ["init", "-q", "--bare", "-b", branch, origin]);
-  git(root, ["init", "-q", "-b", branch, seed]);
-  copyPayload(sourceRoot, seed);
-  git(seed, ["add", "-A"]);
-  git(seed, ["commit", "-q", "-m", "brw 実行物一式"]);
-  const firstCommit = git(seed, ["rev-parse", "HEAD"]).out;
-  git(seed, ["remote", "add", "origin", origin]);
-  git(seed, ["push", "-q", "origin", branch]);
-  git(root, ["clone", "-q", origin, clone]);
+  let gitPath;
+  let firstCommit;
+  try {
+    gitPath = createDelayedGit(root, delayMs, realGit);
+    git(root, ["init", "-q", "--bare", "-b", branch, origin]);
+    git(root, ["init", "-q", "-b", branch, seed]);
+    copyPayload(sourceRoot, seed);
+    git(seed, ["add", "-A"]);
+    git(seed, ["commit", "-q", "-m", "brw 実行物一式"]);
+    firstCommit = git(seed, ["rev-parse", "HEAD"]).out;
+    git(seed, ["remote", "add", "origin", origin]);
+    git(seed, ["push", "-q", "origin", branch]);
+    git(root, ["clone", "-q", origin, clone]);
+  } catch (error) {
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
   const stashed = `${origin}.stopped`;
   return {
-    root, origin, seed, clone, branch, firstCommit,
+    root, origin, seed, clone, branch, firstCommit, gitPath, delayMs,
+    /** 遅延用 Git shim を優先し、既存の隔離済み Git 環境を使う。 */
+    gitEnv: { ...ENV, PATH: `${dirname(gitPath)}${delimiter}${ENV.PATH}` },
     /** 配布元の既定ブランチに commit を 1 つ足して push する。足した commit の SHA を返す。 */
     advanceOrigin(name = `b-${Date.now()}.txt`) {
       const sha = commitFile(seed, name, `${name}\n`);
