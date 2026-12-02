@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const wait = (ms) => new Promise((resolveWait) => setTimeout(resolveWait, ms));
@@ -10,6 +10,10 @@ const OFFICIAL_SOURCE_URL = "https://github.com/nekono-dev/branch-release-workfl
 // 取得と排他の待ち時間を3秒で打ち切る。入口解決や起動の時間は別にかかるため、実機での全体時間は6.2で確認する。
 const DEFAULT_FETCH_TIMEOUT_MS = 3_000;
 const BRW_RUN = 'node "$(git rev-parse --show-toplevel)/.agent-hooks/branch-release-workflow/launch.mjs" brw';
+const UNAVAILABLE_GUIDANCE = [
+  "BRW の取得物を取得できないため、操作を停止しました。",
+  `次の手順: ${BRW_RUN} check`,
+].join("\n");
 
 function sourceUrlOf(launchFile = fileURLToPath(import.meta.url)) {
   try {
@@ -264,13 +268,15 @@ export async function launch(args = process.argv.slice(2), { launchFile = fileUR
     process.stderr.write("使い方: launch.mjs <hook <ホスト> <イベント> | brw <サブコマンド...>>\n");
     return 2;
   }
-  const repoDir = mainRepoOf(launchFile);
-  const fetched = await ensureRuntime({ repoDir, sourceUrl: sourceUrlOf(launchFile), timeoutMs: DEFAULT_FETCH_TIMEOUT_MS });
-  if (fetched.status === "unavailable") {
-    // 取得できない場合の詳しい安全側応答は、後続タスクで扱う。
-    if (mode === "brw") process.stderr.write(`BRW の取得物を利用できません: ${fetched.reason}\n`);
-    return 1;
+  let fetched;
+  try {
+    const repoDir = mainRepoOf(launchFile);
+    fetched = await ensureRuntime({ repoDir, sourceUrl: sourceUrlOf(launchFile), timeoutMs: DEFAULT_FETCH_TIMEOUT_MS });
+  } catch {
+    // ルート解決の失敗も取得不能として扱い、Git 操作への保護を黙って外さない。
+    fetched = { status: "unavailable" };
   }
+  if (fetched.status === "unavailable") return unavailableResponse(mode, forwardedArgs);
 
   const executable = join(fetched.runtimeDir, "scripts", mode === "hook" ? "agent-hooks.mjs" : "brw.mjs");
   const child = spawn(process.execPath, [executable, ...forwardedArgs], {
@@ -285,6 +291,34 @@ export async function launch(args = process.argv.slice(2), { launchFile = fileUR
     });
     child.once("close", (code) => resolveExit(code ?? 1));
   });
+}
+
+function unavailableResponse(mode, forwardedArgs) {
+  if (mode === "brw") {
+    writeSync(2, `${UNAVAILABLE_GUIDANCE}\n`);
+    return 1;
+  }
+  if (mode !== "hook") return 1;
+
+  const [host, event] = forwardedArgs;
+  if ((host !== "claude" && host !== "codex") || event !== "PreToolUse") return 0;
+  let input;
+  try {
+    input = JSON.parse(readFileSync(0, "utf8"));
+  } catch {
+    return 0;
+  }
+  if (input?.tool_name !== "Bash" || typeof input?.tool_input?.command !== "string" || !/\b(git|gh)\b/.test(input.tool_input.command)) return 0;
+
+  const response = {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: UNAVAILABLE_GUIDANCE,
+    },
+  };
+  writeSync(1, `${JSON.stringify(response)}\n`);
+  return 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -132,6 +132,63 @@ try {
     assert.equal(failed.status, "unavailable", "取得に失敗したときは unavailable を返す");
     assert.equal(existsSync(failed.runtimeDir), false, "失敗時に runtime を作らない");
 
+    const fallbackLines = [
+      "BRW の取得物を取得できないため、操作を停止しました。",
+      '次の手順: node "$(git rev-parse --show-toplevel)/.agent-hooks/branch-release-workflow/launch.mjs" brw check',
+    ].join("\n") + "\n";
+    const failedEntry = join(failedRepo, ".agent-hooks", "branch-release-workflow", "launch.mjs");
+    for (const host of ["claude", "codex"]) {
+      const denied = await runEntry(failedEntry, ["hook", host, "PreToolUse"], {
+        cwd: failedRepo,
+        input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git commit -m test" } }),
+      });
+      assert.equal(denied.code, 0, `${host} の hook fallback は拒否応答を返して正常終了する`);
+      assert.equal(denied.stderr, "", `${host} の hook fallback は診断を標準エラーへ出さない`);
+      assert.deepEqual(JSON.parse(denied.stdout), {
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: fallbackLines.trimEnd(),
+        },
+      }, `${host} の PreToolUse は安全側の拒否を返す: ${JSON.stringify(denied)}`);
+    }
+    for (const input of [
+      JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls -la" } }),
+      JSON.stringify({ tool_name: "Read", tool_input: { file_path: "README.md" } }),
+    ]) {
+      const passed = await runEntry(failedEntry, ["hook", "claude", "PreToolUse"], { cwd: failedRepo, input });
+      assert.equal(passed.code, 0, "対象外の PreToolUse は成功する");
+      assert.equal(passed.stdout, "", "対象外の PreToolUse は応答しない");
+      assert.equal(passed.stderr, "", "対象外の PreToolUse は出力しない");
+    }
+    const otherEvent = await runEntry(failedEntry, ["hook", "codex", "PermissionRequest"], {
+      cwd: failedRepo,
+      input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git commit" } }),
+    });
+    assert.deepEqual(otherEvent, { code: 0, stdout: "", stderr: "" }, "PreToolUse 以外のイベントは応答しない");
+    const failedBrw = await runEntry(failedEntry, ["brw", "check"], { cwd: failedRepo });
+    assert.equal(failedBrw.code, 1, "取得不能時の brw は非ゼロで終了する");
+    assert.equal(failedBrw.stdout, "", "取得不能時の brw は標準出力へ出さない");
+    assert.equal(failedBrw.stderr, fallbackLines, "取得不能時の brw は2行だけ標準エラーへ出す");
+    assert.equal(failedBrw.stderr.includes(root), false, "利用者固有のパスを出さない");
+
+    const unresolvedRepo = join(root, "unresolved-repo");
+    mkdirSync(unresolvedRepo);
+    const unresolvedEntry = installEntry(unresolvedRepo);
+    const unresolved = await runEntry(unresolvedEntry, ["hook", "codex", "PreToolUse"], {
+      cwd: unresolvedRepo,
+      input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr merge 1" } }),
+    });
+    assert.equal(unresolved.code, 0, "Git ルートの解決失敗時も hook は安全側応答を返す");
+    assert.deepEqual(JSON.parse(unresolved.stdout), {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: fallbackLines.trimEnd(),
+      },
+    }, "Git ルート解決失敗でも gh 操作を拒否する");
+    assert.equal(unresolved.stderr, "", "Git ルート解決の生診断を出さない");
+
     const incompleteRepo = join(root, "incomplete-repo");
     mkdirSync(incompleteRepo);
     git(incompleteRepo, "init", "-q", "-b", "main");
