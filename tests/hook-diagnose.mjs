@@ -1,10 +1,10 @@
 // フックの稼働と対応経路の診断（brw-enforcement 6.4）の契約テスト。selftest.mjs から呼ばれる。
 // 実際のホストは呼ばず、一時ディレクトリの設定とランチャーを子プロセスで呼ぶ。利用者の ~/.claude・~/.codex には触れない。
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { installCodexHooks, installWorktreeHooks } from "../scripts/hook-install.mjs";
+import { codexEntrypointCommand, installCodexHooks, installWorktreeHooks } from "../scripts/hook-install.mjs";
 import { mkRepoWithRemote, mkWorktree } from "./support/git-fixture.mjs";
 
 // scripts/hook-diagnose.mjs は 6.4 で作る。未実装の間は「未実装」として失敗する（RED の確認用）
@@ -12,7 +12,6 @@ const diagModule = await import("../scripts/hook-diagnose.mjs").catch(() => null
 const diagnoseHooks = diagModule?.diagnoseHooks ?? (() => ({ missing: "未実装" }));
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const LAUNCHER = realpathSync(join(root, "scripts/agent-hooks.mjs"));
 const REAL_HOOKS_JSON = readFileSync(join(root, "hooks/hooks.json"), "utf8");
 // テスト用の偽の資格情報。結果や理由に出てはならない
 const SECRET = "ghp_abcdefghij0123456789";
@@ -102,7 +101,7 @@ export const runHookDiagnoseChecks = async (eq) => {
   {
     const r = mkRepoWithRemote({ branch: "main" });
     try {
-      installCodexHooks({ repoDir: r.dir, launcherPath: LAUNCHER });
+      installCodexHooks({ repoDir: r.dir });
       const wt = mkWorktree(r.dir, "dev/diag-wt");
       const local = (res) => res.routes.filter((x) => x.environment === "local");
       const none = diagnoseHooks({ pluginRoot: root, codexRepoDir: wt, env: {}, host: "codex", codexTrust: "trusted" });
@@ -123,7 +122,7 @@ export const runHookDiagnoseChecks = async (eq) => {
   {
     const codex = tmp("brw-diag-codex-");
     try {
-      const inst = installCodexHooks({ repoDir: codex.dir, launcherPath: LAUNCHER });
+      const inst = installCodexHooks({ repoDir: codex.dir });
       eq("hook-diagnose/6.4 前提: Codex の導入が成功している", inst.status, "untrusted");
       const before = readFileSync(codexFileOf(codex.dir), "utf8");
 
@@ -162,7 +161,7 @@ export const runHookDiagnoseChecks = async (eq) => {
   {
     const codex = tmp("brw-diag-cloud-");
     try {
-      installCodexHooks({ repoDir: codex.dir, launcherPath: LAUNCHER });
+      installCodexHooks({ repoDir: codex.dir });
       const res = diagnoseHooks({ pluginRoot: root, codexRepoDir: codex.dir, env: {}, codexTrust: "trusted" });
       const cloud = (res.routes ?? []).filter((r) => r.environment === "cloud");
       eq("hook-diagnose/6.4 クラウド経路は両ホストとも非対応で、管理対象フックが必要と表示する（登録済みでも稼働とみなさない）",
@@ -179,7 +178,7 @@ export const runHookDiagnoseChecks = async (eq) => {
   {
     const codex = tmp("brw-diag-nohooks-");
     try {
-      installCodexHooks({ repoDir: codex.dir, launcherPath: LAUNCHER });
+      installCodexHooks({ repoDir: codex.dir });
       const a = diagnoseHooks({ pluginRoot: root, codexRepoDir: codex.dir, env: {}, commandHooks: false, host: "codex" });
       const localA = (a.routes ?? []).filter((r) => r.environment === "local");
       eq("hook-diagnose/6.4 コマンドフックを使えないローカル実行環境は非対応で、管理対象フックが必要と表示する",
@@ -235,10 +234,25 @@ export const runHookDiagnoseChecks = async (eq) => {
     const codex = tmp("brw-diag-partial-");
     try {
       mkdirSync(join(codex.dir, ".codex"));
-      writeFileSync(codexFileOf(codex.dir), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: `node '${LAUNCHER}' codex Stop` }] }] } }));
+      writeFileSync(codexFileOf(codex.dir), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: codexEntrypointCommand("Stop") }] }] } }));
       const res = diagnoseHooks({ pluginRoot: root, codexRepoDir: codex.dir, env: {}, codexTrust: "trusted", host: "codex" });
       eq("hook-diagnose/6.4 一部のイベントだけ登録された Codex は、欠けた経路を未導入、登録済みの経路を稼働と分けて表示する",
         [statusOf(res, "codex", "local", "Stop"), statusOf(res, "codex", "local", "PreToolUse")], [["active", null], ["not-installed", "missing-registration"]]);
+    } finally {
+      codex.cleanup();
+    }
+  }
+
+  {
+    // 新しい登録形式は現物の文字列で認識し、応答検査は runtime 本体を直接呼ぶ。
+    const codex = tmp("brw-diag-relative-");
+    try {
+      const installed = installCodexHooks({ repoDir: codex.dir });
+      const doc = JSON.parse(readFileSync(codexFileOf(codex.dir), "utf8"));
+      const expected = 'node "$(git rev-parse --show-toplevel)/.agent-hooks/branch-release-workflow/launch.mjs" hook codex PreToolUse';
+      eq("hook-diagnose/3.2 新規登録は新入口の完全一致するコマンド形式", [installed.status, doc.hooks.PreToolUse[0].hooks[0].command], ["untrusted", expected]);
+      const result = diagnoseHooks({ pluginRoot: root, codexRepoDir: codex.dir, env: {}, codexTrust: "trusted", host: "codex" });
+      eq("hook-diagnose/3.2 相対入口登録は実際の runtime の応答を確認して稼働と表示する", [statusOf(result, "codex", "local", "PreToolUse"), routeOf(result, "codex", "local", "PreToolUse")?.probes?.map((p) => p.result)], [["active", null], ["ok"]]);
     } finally {
       codex.cleanup();
     }
@@ -315,7 +329,7 @@ export const runHookDiagnoseChecks = async (eq) => {
     const p = plugin({ script: SILENT });
     const codex = tmp("brw-diag-untrust-first-");
     try {
-      installCodexHooks({ repoDir: codex.dir, launcherPath: realpathSync(join(p.dir, "scripts/agent-hooks.mjs")) });
+      installCodexHooks({ repoDir: codex.dir });
       const res = diagnoseHooks({ pluginRoot: p.dir, codexRepoDir: codex.dir, env: {}, codexTrust: "untrusted", host: "codex" });
       eq("hook-diagnose/6.4 Codex の未信頼は、応答の確認が失敗していても未信頼と表示する", statusOf(res, "codex", "local", "PreToolUse"), ["untrusted", "review-required"]);
     } finally {
@@ -367,7 +381,7 @@ export const runHookDiagnoseChecks = async (eq) => {
   {
     const codex = tmp("brw-diag-secret-");
     try {
-      installCodexHooks({ repoDir: codex.dir, launcherPath: LAUNCHER });
+      installCodexHooks({ repoDir: codex.dir });
       const res = diagnoseHooks({ pluginRoot: root, codexRepoDir: codex.dir, env: { GH_TOKEN: SECRET, GITHUB_TOKEN: SECRET } });
       eq("hook-diagnose/6.4 環境変数の資格情報を結果に出力しない", JSON.stringify(res).includes(SECRET), false);
     } finally {

@@ -123,8 +123,7 @@ function codexRegistration(args) {
   return reg;
 }
 
-function codexRegistrationOfSource({ codexRepoDir, launcher, featuresText }) {
-  if (!launcher) return unknownAt("location-unspecified", "BRW のプラグインの場所が指定されていないため、Codex の登録を確認できません。");
+function codexRegistrationOfSource({ codexRepoDir, featuresText }) {
   if (!codexRepoDir) return unknownAt("location-unspecified", "Codex の導入先が指定されていないため、登録を確認できません。");
   if (!existsSync(codexRepoDir)) return unknownAt("location-missing", "Codex の導入先が存在しないため、登録を確認できません。");
   if (hooksDisabled(featuresText)) return { status: "unsupported", reasonCode: "hooks-disabled", reason: "設定の [features] で hooks が無効です。", missing: new Map() };
@@ -156,7 +155,9 @@ function codexRegistrationOfSource({ codexRepoDir, launcher, featuresText }) {
   }
   let m;
   try {
-    m = mergeCodexHooks(doc, launcher);
+    // 登録形式は新しい入口コマンドの現物と照合する。応答検査の runProbes は launcher を直接呼び、
+    // 取得入口の clone 処理を診断中に起動しない。
+    m = mergeCodexHooks(doc);
   } catch {
     return { status: "conflict", reasonCode: "shape-mismatch", reason: "既存の .codex/hooks.json の形が想定と違います。", missing: new Map() };
   }
@@ -349,7 +350,7 @@ export function diagnoseHooks({ pluginRoot, codexRepoDir, host, commandHooks = t
     if (!ROUTE_EVENTS[h]) continue;
     const reg = h === "claude"
       ? claudeRegistration(pluginRoot)
-      : codexRegistration({ codexRepoDir, launcher, featuresText });
+      : codexRegistration({ codexRepoDir, featuresText });
     for (const event of ROUTE_EVENTS[h]) {
       // クラウド経路は管理対象フックが前提のため、リポジトリの登録だけでは判定せず非対応と表示する
       routes.push(route(h, "cloud", event, "unsupported", "managed-hooks-required", "Work Cloud の経路は管理対象の Global MCP フックが前提のため、リポジトリのコマンドフックでは動きません。", { managedHooksRequired: true }));

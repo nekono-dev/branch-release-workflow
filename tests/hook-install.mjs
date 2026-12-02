@@ -5,7 +5,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { activateWorktree, checkClaudeHooks, installCodexHooks, installWorktreeHooks, registrationSourceOf, mergeCodexHooks, codexCommand } from "../scripts/hook-install.mjs";
+import { activateWorktree, checkClaudeHooks, installCodexHooks, installWorktreeHooks, registrationSourceOf, mergeCodexHooks, codexCommand, codexEntrypointCommand } from "../scripts/hook-install.mjs";
 import { gitOut, mkRepoWithRemote, mkWorktree } from "./support/git-fixture.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -90,6 +90,26 @@ export const runHookInstallChecks = async (eq) => {
   {
     const r = plain();
     try {
+      const first = installCodexHooks({ repoDir: r.dir });
+      const doc = readJson(codexFile(r.dir));
+      eq("hook-install/3.2 既定の登録は導入先頂点から解決する入口コマンドを使う", [first.status, doc.hooks.PreToolUse[0].hooks[0].command], ["untrusted", codexEntrypointCommand("PreToolUse")]);
+      const before = readFileSync(codexFile(r.dir), "utf8");
+      const again = installCodexHooks({ repoDir: r.dir });
+      eq("hook-install/3.2 相対入口登録の再実行は変更しない", [again.status, again.changes.length, readFileSync(codexFile(r.dir), "utf8") === before], ["registered", 0, true]);
+    } finally { r.cleanup(); }
+  }
+  {
+    const r = plain();
+    try {
+      installCodexHooks({ repoDir: r.dir });
+      const result = installCodexHooks({ repoDir: r.dir, launcherPath: LAUNCHER });
+      const doc = readJson(codexFile(r.dir));
+      eq("hook-install/3.2 旧 caller が明示 launcherPath を渡しても相対登録を旧形式へ戻さない", [result.status, result.changes.length, doc.hooks.PreToolUse[0].hooks[0].command], ["registered", 0, codexEntrypointCommand("PreToolUse")]);
+    } finally { r.cleanup(); }
+  }
+  {
+    const r = plain();
+    try {
       const first = installCodexHooks({ repoDir: r.dir, launcherPath: ODD });
       const doc = readJson(codexFile(r.dir));
       eq("hook-install/6.3 Codex の新規導入は信頼待ちの untrusted を返し、5 イベントを登録する（9.4 で UserPromptSubmit を追加）", [first.status, first.trust, Object.keys(doc.hooks).sort()], ["untrusted", "review-required", ["PermissionRequest", "PostToolUse", "PreToolUse", "Stop", "UserPromptSubmit"]]);
@@ -127,13 +147,21 @@ export const runHookInstallChecks = async (eq) => {
     const r = plain();
     try {
       writeRaw(r.dir, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: codexCommand(OLD, "PreToolUse") }] }] } }));
-      const res = installCodexHooks({ repoDir: r.dir, launcherPath: LAUNCHER });
+      const res = installCodexHooks({ repoDir: r.dir });
       const doc = readJson(codexFile(r.dir));
       const bashGroups = (doc.hooks?.PreToolUse ?? []).filter((g) => g.matcher === "Bash");
-      eq("hook-install/6.3 古い絶対パスの自分の定義は置き換え、重複させない", [res.status, bashGroups.length, bashGroups[0]?.hooks?.[0]?.command, res.changes.some((c) => c.action === "update")], ["untrusted", 1, codexCommand(LAUNCHER, "PreToolUse"), true]);
+      eq("hook-install/3.2 古い絶対パスの自分の定義は相対入口へ置き換え、重複させない", [res.status, bashGroups.length, bashGroups[0]?.hooks?.[0]?.command, res.changes.some((c) => c.action === "update")], ["untrusted", 1, codexEntrypointCommand("PreToolUse"), true]);
     } finally {
       r.cleanup();
     }
+  }
+  {
+    const current = { hooks: { PreToolUse: [{ matcher: "Bash", hooks: [
+      { type: "command", command: codexEntrypointCommand("PreToolUse") },
+      { type: "command", command: codexCommand(OLD, "PreToolUse") },
+    ] }] } };
+    const m = mergeCodexHooks(current);
+    eq("hook-install/3.2 同一 matcher に新旧の BRW 定義が共存すれば変更せず衝突にする", [m.blocked, m.reasonCode, m.conflicts.map((c) => c.kind)], ["同じイベント・matcher に BRW の登録が複数あります。重複を解消してから再実行してください。", "duplicate-managed", ["duplicate-managed"]]);
   }
   {
     // 旧 brw.mjs hook の定義は二重判定になるため、書き換えず衝突にする
@@ -217,6 +245,11 @@ export const runHookInstallChecks = async (eq) => {
   {
     const m = mergeCodexHooks({}, LAUNCHER);
     eq("hook-install/6.3 空の設定へのマージは 7 件の追加を報告する（9.4 で UserPromptSubmit を追加）", [m.changes.length, m.blocked ?? null], [7, null]);
+  }
+  {
+    const similar = `${codexEntrypointCommand("PreToolUse")}\n`;
+    const m = mergeCodexHooks({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: similar }] }] } });
+    eq("hook-install/3.2 末尾改行のある類似コマンドは管理対象にせず利用者定義を保つ", [m.blocked, m.conflicts.some((c) => c.event === "PreToolUse" && c.kind === "shared-matcher"), m.doc.hooks.PreToolUse[0].hooks.map((h) => h.command)], [null, true, [similar]]);
   }
 
   // ---- 導入スクリプト（install-codex.mjs --repo）----

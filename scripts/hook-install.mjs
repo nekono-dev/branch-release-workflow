@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // フックの登録と導入状態の検査（brw-enforcement 6.3）。
 // Claude は同梱の hooks/hooks.json を検査する（登録はプラグインの更新で行う）。Codex はプロジェクトの .codex/hooks.json へ、
-// 既存の定義を保ったままマージする。絶対パスのランチャーを埋め込み、同じ登録の再実行は変更なしで終える。
+// 既存の定義を保ったままマージする。通常は導入先頂点から入口を呼び、旧 caller の明示的な launcherPath は互換用に保つ。
 // 信頼（Codex が定義を実行する承認）は製品の確認に任せる。ここでは「信頼待ち」を報告し、承認を代行しない。
 // 結果の reasonCode（機械判別用）と managedHooksRequired（管理対象フックが前提の実行環境か）は 6.4 の診断へ渡す。
 // 外部依存なし（Node 標準ライブラリのみ）。
@@ -31,8 +31,8 @@ const CLAUDE_HOOKS = [
   { event: "UserPromptSubmit", matcher: null },
 ];
 
-// 自分の定義: コマンド全体が `node '<絶対パス>/scripts/agent-hooks.mjs' codex <イベント>` の形に一致するものだけ。
-// 前後に別の語があるもの（利用者の類似コマンド）は自分の定義とみなさない。
+// 新しい登録と旧 agent-hooks の絶対パス登録だけを、コマンド全体の一致で管理対象とする。
+const ENTRYPOINT_RE = /^node "\$\(git rev-parse --show-toplevel\)\/\.agent-hooks\/branch-release-workflow\/launch\.mjs" hook codex (PreToolUse|PermissionRequest|PostToolUse|Stop|UserPromptSubmit)$/;
 const MANAGED_RE = /^node '(\/(?:[^']|'\\'')*\/scripts\/agent-hooks\.mjs)' codex (PreToolUse|PermissionRequest|PostToolUse|Stop|UserPromptSubmit)$/;
 // 旧 brw.mjs hook の定義（`node <パス>/brw.mjs hook` の全体一致）
 const LEGACY_RE = /^node (?:'(?:[^']|'\\'')*\/brw\.mjs'|"[^"]*\/brw\.mjs"|[^\s'"]*\/brw\.mjs) hook$/;
@@ -45,10 +45,15 @@ const shQuote = (s) => `'${s.replace(/'/g, "'\\''")}'`;
 /** Codex の 1 件のコマンド。 */
 export const codexCommand = (launcherPath, event) => `node ${shQuote(launcherPath)} codex ${event}`;
 
-/** 自分の定義のイベント名。自分の定義でなければ null。 */
-const managedEvent = (command) => {
+/** 新しい登録形式。git の頂点から導入先内の入口を解決する。 */
+export const codexEntrypointCommand = (event) => `node "$(git rev-parse --show-toplevel)/.agent-hooks/branch-release-workflow/launch.mjs" hook codex ${event}`;
+
+/** 管理対象のイベントと書式。利用者の類似コマンドは全体一致しない。 */
+const managedCommand = (command) => {
+  const entrypoint = ENTRYPOINT_RE.exec(command);
+  if (entrypoint && entrypoint[0] === command) return { event: entrypoint[1], format: "entrypoint" };
   const m = MANAGED_RE.exec(command);
-  return m ? m[2] : null;
+  return m && m[0] === command ? { event: m[2], format: "legacy-absolute" } : null;
 };
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -143,7 +148,7 @@ export const hooksDisabled = (text) => {
 };
 
 /** 自分の定義（agent-hooks.mjs の codex 呼び出し）を含むか。 */
-export const hasManaged = (doc) => isObj(doc?.hooks) && Object.values(doc.hooks).some((gs) => Array.isArray(gs) && gs.some((g) => commandsOf(g).some((c) => managedEvent(c) !== null)));
+export const hasManaged = (doc) => isObj(doc?.hooks) && Object.values(doc.hooks).some((gs) => Array.isArray(gs) && gs.some((g) => commandsOf(g).some((c) => managedCommand(c) !== null)));
 
 /**
  * 現在の hooks.json の内容に、必要な登録をマージする（純粋な変換。ファイルは読み書きしない）。
@@ -157,24 +162,39 @@ export function mergeCodexHooks(current, launcherPath) {
   // 旧 brw.mjs hook が残っていれば二重判定になるため、書き換えず報告する
   const legacy = [];
   for (const [event, gs] of Object.entries(hooks)) {
-    for (const g of gs) for (const c of commandsOf(g)) if (LEGACY_RE.test(c)) legacy.push({ event, matcher: groupMatcher(g), kind: "legacy-brw-hook", command: c });
+    for (const g of gs) for (const c of commandsOf(g)) {
+      const m = LEGACY_RE.exec(c);
+      if (m && m[0] === c) legacy.push({ event, matcher: groupMatcher(g), kind: "legacy-brw-hook", command: c });
+    }
   }
   if (legacy.length) return none("旧 brw.mjs hook が登録されています。先に削除してから再実行してください。", "legacy-brw-hook", legacy);
+
+  // 同じ event/matcher に管理対象の新旧定義が複数あれば、どちらも消さず既存診断へ渡す。
+  for (const want of CODEX_HOOKS) {
+    const matches = (hooks[want.event] ?? []).filter((g) => groupMatcher(g) === want.matcher)
+      .flatMap((g) => g.hooks.filter((h) => typeof h.command === "string" && managedCommand(h.command)?.event === want.event));
+    if (matches.length > 1) {
+      const conflict = { event: want.event, matcher: want.matcher, kind: "duplicate-managed" };
+      return none("同じイベント・matcher に BRW の登録が複数あります。重複を解消してから再実行してください。", "duplicate-managed", [conflict]);
+    }
+  }
 
   const doc = structuredClone(current);
   doc.hooks ??= {};
   const changes = [];
   const conflicts = [];
   for (const want of CODEX_HOOKS) {
-    const cmd = codexCommand(launcherPath, want.event);
+    const wantedCommand = launcherPath === undefined ? codexEntrypointCommand(want.event) : codexCommand(launcherPath, want.event);
     doc.hooks[want.event] ??= [];
     const list = doc.hooks[want.event];
     let found = false;
     for (const g of list) {
       if (groupMatcher(g) !== want.matcher) continue;
       for (const h of g.hooks) {
-        if (typeof h.command !== "string" || managedEvent(h.command) !== want.event) continue;
+        if (typeof h.command !== "string" || managedCommand(h.command)?.event !== want.event) continue;
         found = true;
+        // 旧 caller が明示 launcherPath を渡しても、既に導入済みの新形式を旧形式へ戻さない。
+        const cmd = managedCommand(h.command)?.format === "entrypoint" ? codexEntrypointCommand(want.event) : wantedCommand;
         if (h.command !== cmd) {
           // 古い絶対パスの自分の定義は、同じ場所で置き換える（重複させない）
           h.command = cmd;
@@ -186,7 +206,7 @@ export function mergeCodexHooks(current, launcherPath) {
     const others = list.filter((g) => groupMatcher(g) === want.matcher).flatMap(commandsOf);
     if (others.length) conflicts.push({ event: want.event, matcher: want.matcher, kind: "shared-matcher", existing: others });
     const group = want.matcher === null ? {} : { matcher: want.matcher };
-    list.push({ ...group, hooks: [{ type: "command", command: cmd }] });
+    list.push({ ...group, hooks: [{ type: "command", command: wantedCommand }] });
     changes.push({ action: "add", event: want.event, matcher: want.matcher });
   }
   return { doc, changes, conflicts, blocked: null, reasonCode: null };
