@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 import { CONFIG_REL, configRel, branchBase, checkName, classifyBranch, configCommitted, currentBranch, git, legacyOnlyDeclaration, LEGACY_CONCLUSION, LEGACY_MOVE_COMMAND, LEGACY_REASON, loadConfig, matchesAny, repoRoot, scanWorkflows, undeclaredCiBranches, worktrees } from "./lib.mjs";
 import { remainderGuidanceForCwd } from "./agent-hooks.mjs";
 import { decide } from "./decide.mjs";
-import { mainWorktreeOf, visible } from "./work-remainder.mjs";
+import { visible } from "./work-remainder.mjs";
 import { readRecords } from "./resume-record.mjs";
 import { carryChanges } from "./carry.mjs";
 import { finishBlocker, recordedState, removeBranch } from "./cleanup.mjs";
@@ -423,16 +423,16 @@ async function check(args = []) {
 }
 
 // 終了前の残りの確認（16.4）。コマンドを渡さず、全 worktree の残りを Stop と同じ判定で見る（フックが使えない環境向け）。
-// 基準は本体の worktree にそろえ、どの worktree から実行しても同じ出力になるようにする。判定できなければ残り無しとして扱う。
+// 案内は git -C で対象を指定するため、どの worktree から確認しても残りの本文が一致する。
+// 判定できなければ残り無しとして扱う。
 function guardFinish() {
-  const main = mainWorktreeOf(process.cwd());
-  const guidance = main ? remainderGuidanceForCwd(main) : null;
+  const guidance = remainderGuidanceForCwd(process.cwd());
   if (guidance === null) {
     console.log("[allow] 未コミットの変更も未 push の commit も残っていません。");
     return;
   }
   console.log(`[block] ${guidance}`);
-  process.exit(1);
+  process.exitCode = 1;
 }
 
 // Codex などフックが使えない環境向け。フックと同じ判定（decide）の結果を使い、コマンドは実行しない（brw-core-slim 4.3）。

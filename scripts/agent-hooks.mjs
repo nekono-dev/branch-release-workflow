@@ -155,7 +155,7 @@ function pendingOf(w, head) {
  * 公開の案内（16.3 で残りの案内と分けた既存の処理）の本文。セッションに結び付いた、準備済みで未公開の作業だけを案内する。
  * セッション ID・状態ファイル・HEAD が無い・読めないときは null。この案内の中だけで止まり、残りの案内には影響させない。読み取りだけを行い、状態を書き換えない。
  */
-function publishGuidance(ev) {
+function publishGuidance(ev, remainder = null) {
   try {
     const cwd = cwdOf(ev);
     const session = sessionOf(ev);
@@ -167,15 +167,22 @@ function publishGuidance(ev) {
     const head = git(cwd, "rev-parse", "--verify", "HEAD");
     if (!head) return null;
     const lines = [];
+    const pending = [];
     for (const w of Object.values(state.works)) {
       if (!w || w.sessionId !== session) continue;
       const kind = pendingOf(w, head);
       if (kind === null) continue;
       const id = w.workId;
+      pending.push({ id, kind });
       if (kind === "stale") lines.push(`- 作業 ${id}: 準備の後に HEAD が変わりました。\`${BRW_RUN} work resume --work ${id}\` で再開して準備をやり直すか、\`${BRW_RUN} work pause --work ${id} --reason\`（具体的な理由を書く）で中断してください。`);
       else lines.push(`- 作業 ${id}: 公開を続けるには、\`${BRW_RUN} pr --dry-run --work ${id}\` で計画を作り、表示された案内（利用者が自分の端末で \`${BRW_RUN} pr --confirmed --work ${id}\` を実行する）に従ってください。中断するなら、具体的な理由を書いて \`${BRW_RUN} work pause --work ${id} --reason\` を実行してください。`);
     }
     if (lines.length === 0) return null;
+    if (remainder) {
+      const ids = pending.map(({ id }) => id).join("・");
+      const stale = pending.some(({ kind }) => kind === "stale");
+      return `準備済みで公開が終わっていない作業 ${ids} があります。${stale ? "準備後に HEAD が変わっているため、作業を再開して準備をやり直してください。" : "残りへの対応後、公開を続けるか中断してください。"}`;
+    }
     return `準備済みで公開が終わっていない作業があります。次のいずれかを行ってから終了してください。\n${lines.join("\n")}`;
   } catch {
     return null;
@@ -184,7 +191,7 @@ function publishGuidance(ev) {
 
 /**
  * 残りの案内（16.3）の本文。リポジトリの全 worktree の Git の状態だけで評価する（セッション・状態ファイル・HEAD に依存しない）。
- * cwd は案内の cd の手順にだけ使う。各 worktree の push 禁止は、その worktree の作業の制限（restrictionsFor）か、
+ * 各 worktree の push 禁止は、その worktree の作業の制限（restrictionsFor）か、
  * 宣言の autoApprove.push が明示的に false のとき真（未登録の既定の false とは区別する）。読み取りだけを行い、判定できなければ null。
  */
 function remainderGuidanceOf(ev) {
@@ -194,7 +201,7 @@ function remainderGuidanceOf(ev) {
 }
 
 /**
- * 残りの案内の本文（16.4 で Stop と brw guard --finish が共用する）。cwd は cd の手順の基準にだけ使う。
+ * 残りの案内の本文（16.4 で Stop と brw guard --finish が共用する）。
  * 残りが無い・判定できないときは null（案内しない側に倒す）。読み取りだけを行う。
  */
 export function remainderGuidanceForCwd(cwd) {
@@ -212,16 +219,19 @@ export function remainderGuidanceForCwd(cwd) {
 
 /**
  * Stop: 公開の案内（準備済みで未公開の作業）と残りの案内（作業ブランチの未コミット・未 push）を、1 つの block にまとめる。
- * 公開の案内を先に並べる。読み取りだけを行い、状態を書き換えない。
+ * 残りがあるときは次の手順を 1 件にし、準備済みの作業は結論に添える。読み取りだけを行う。
  * stop_hook_active が真なら、どちらも案内せず終了させる（案内の繰り返しによる無限ループを防ぐ）。両方とも無ければ案内しない。
  */
 function stopGuidance(input) {
   try {
     const ev = eventOf(input);
     if (!ev || ev.stop_hook_active === true) return null;
-    const parts = [publishGuidance(ev), remainderGuidanceOf(ev)].filter((p) => typeof p === "string" && p !== "");
-    if (parts.length === 0) return null;
-    return { decision: "block", reason: `${PREFIX}${parts.join("\n\n")}` };
+    const remainder = remainderGuidanceOf(ev);
+    const publication = publishGuidance(ev, remainder);
+    if (remainder === null) return publication === null ? null : { decision: "block", reason: PREFIX + publication };
+    if (publication === null) return { decision: "block", reason: remainder };
+    const [headline, ...steps] = remainder.split("\n");
+    return { decision: "block", reason: [`${headline} ${publication}`, ...steps].join("\n") };
   } catch {
     return null;
   }

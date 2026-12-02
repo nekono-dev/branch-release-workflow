@@ -48,7 +48,7 @@ function hasBareAngle(s) {
  * @param {unknown} command
  * @returns {string|null} 実行できる形のコマンド（伏せ字で変わるものは null）。使えないときは null
  */
-function usableCommand(command) {
+export function usableCommand(command) {
   const first = Array.isArray(command) ? command[0] : command;
   if (typeof first !== "string" || first.trim() === "") return null;
   if (/[\r\n]/.test(first)) return null;

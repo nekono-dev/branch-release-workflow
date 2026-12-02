@@ -271,7 +271,7 @@ export const runAgentHookSessionChecks = async (eq) => {
       const id = readyWork(r.dir);
       gitOut(r.dir, "commit", "--allow-empty", "-m", "準備の後の変更");
       const c = stopOf("claude", r.dir);
-      eq("enforcement/2.5 準備の後に HEAD が変わった作業は、再開を案内する", [block(c), c?.reason?.includes(`.mjs' work resume --work ${id}`)], [true, true]);
+      eq("enforcement/2.5 準備の後に HEAD が変わった作業は、再開を案内する", [block(c), c?.reason?.includes(id), c?.reason?.includes("作業を再開して準備をやり直し") || c?.reason?.includes(`work resume --work ${id}`)], [true, true, true]);
     } finally {
       r.cleanup();
     }
@@ -305,10 +305,10 @@ export const runAgentHookSessionChecks = async (eq) => {
     }
   }
 
-  // ---- Stop: 作業ブランチの残りの案内（brw-enforcement 16.3。公開の案内と 1 つの block に統合する） ----
+  // ---- Stop: 作業ブランチの残りの案内（brw-enforcement 16.3） ----
   const RPFX = "[branch-release-workflow] ";
-  const REMAIN_DIRTY = "未コミットの変更が残っている開発ブランチがあります。";
-  const REMAIN_UNPUSHED = "未 push の commit が残っている開発ブランチがあります。";
+  const REMAIN_DIRTY = "ブランチ `dev/foo` に未コミットの変更 1 件が残っています。";
+  const REMAIN_UNPUSHED = "ブランチ `dev/foo` に未 push の commit 1 件が残っています。";
   const writeNew = (dir) => writeFileSync(join(dir, "new.txt"), "x\n");
   {
     // 残りの案内の基本: 未コミット・未 push（作業の記録もセッション ID も無い状態で評価する）
@@ -373,7 +373,7 @@ export const runAgentHookSessionChecks = async (eq) => {
       eq("enforcement/2.9 すべての worktree が clean で push 済みなら、本体からでも止めない", [stopOf("claude", r.dir), stopOf("codex", r.dir)], [null, null]);
       writeNew(wt);
       const c = stopOf("codex", r.dir);
-      eq("enforcement/2.9 cwd が clean な本体でも、別の worktree の開発ブランチの残りを block で案内する（Codex の形）", [block(c), c?.reason?.includes(wt), c?.reason?.includes(`cd '${wt}'`)], [true, true, true]);
+      eq("enforcement/2.9 cwd が clean な本体でも、別の worktree の開発ブランチの残りを block で案内する（Codex の形）", [block(c), c?.reason?.includes(wt), c?.reason?.includes(`git -C '${wt}' status --short`)], [true, true, true]);
       eq("enforcement/2.9 Claude の cwd が clean な本体でも同じ応答になる", stopOf("claude", r.dir), c);
       rmSync(join(wt, "new.txt"));
       // 保護ブランチ・恒常的な分岐元（develop）側の worktree の変更は対象にしない
@@ -392,15 +392,19 @@ export const runAgentHookSessionChecks = async (eq) => {
     }
   }
   {
-    // 公開の案内と残りの案内が両方あるとき、公開を先に並べ、1 つの block にする。公開だけなら従来の文面と同一
+    // 公開の案内と残りの案内が両方あっても、1 件の次の手順を示す
     const r = repoOf();
     try {
       const id = readyWork(r.dir);
       const pubOnly = stopOf("claude", r.dir);
-      eq("enforcement/2.5 公開の案内だけなら、従来の文面（残りの案内を含まない）", [pubOnly?.reason?.startsWith(`${RPFX}準備済みで公開が終わっていない作業があります。次のいずれかを行ってから終了してください。\n- 作業 ${id}: `), pubOnly?.reason?.includes("未コミット")], [true, false]);
+      eq("enforcement/2.5 公開の案内だけなら、公開を続ける手順を示す", [pubOnly?.reason?.includes(id), pubOnly?.reason?.includes("pr --dry-run"), pubOnly?.reason?.includes("未コミット")], [true, true, false]);
       writeNew(r.dir);
       const both = stopOf("claude", r.dir);
-      eq("enforcement/2.16 公開と残りが両方あれば 1 つの block にし、公開を先、空行を挟んで残りを並べる", [block(both), both?.reason?.startsWith(pubOnly.reason + "\n\n"), both?.reason?.includes("\n\n" + REMAIN_DIRTY), both?.reason?.split(RPFX).length], [true, true, true, 2]);
+      eq("brw-core-slim/9.2 公開と残りが両方あっても、見出し 1 件を含む 3 行で残りの手順と準備済みの作業を表示する", [
+        block(both), both?.reason?.split("\n").length,
+        both?.reason?.startsWith(`${RPFX}ブランチ `), both?.reason?.split(RPFX).length,
+        both?.reason?.includes(`次に実行: git -C '${r.dir}' status --short`), both?.reason?.includes(id),
+      ], [true, 3, true, 2, true, true]);
       eq("enforcement/2.16 両方あるときの Codex も同じ応答", stopOf("codex", r.dir), both);
       eq("enforcement/2.16 stop_hook_active の再入では両方とも案内しない", stopOf("claude", r.dir, { stopActive: true }), null);
     } finally {
@@ -467,13 +471,33 @@ export const runAgentHookSessionChecks = async (eq) => {
       eq("enforcement/2.19 残りが無ければ [allow] と終了コード 0 を返す", finishOf(r.dir), { status: 0, out: `${FIN_ALLOW}\n`, err: "" });
       writeNew(r.dir);
       const f = finishOf(r.dir);
-      const stopBody = (stopOf("claude", r.dir)?.reason ?? "").slice(RPFX.length);
+      const stopBody = stopOf("claude", r.dir)?.reason;
       eq("enforcement/2.19 未コミットがあれば [block] で終了コード 1、案内に worktree のパスと commit の手順を含む", [f.status, f.out.startsWith(BLOCK), f.out.includes(r.dir), f.out.includes("git commit"), f.err], [1, true, true, true, ""]);
       eq("enforcement/2.19 [block] の案内本文は Stop の reason 本文と同じ（接頭辞を除く）", [f.out.slice(BLOCK.length).trimEnd(), stopBody], [stopBody, stopBody]);
       rmSync(join(r.dir, "new.txt"));
       gitOut(r.dir, "commit", "--allow-empty", "-q", "-m", "未 push の commit");
       const u = finishOf(r.dir);
       eq("enforcement/2.19 未 push の commit だけでも [block] で終了コード 1 を返す", [u.status, u.out.startsWith(BLOCK), u.out.includes("未 push の commit")], [1, true, true]);
+      writeNew(r.dir);
+      const both = finishOf(r.dir);
+      for (const [kind, result, next] of [
+        ["未コミット", f, "status --short"],
+        ["未 push", u, "push -u origin 'dev/foo'"],
+        ["未コミットと未 push", both, "status --short"],
+      ]) {
+        const [summary, command, reason, ...extra] = result.out.trimEnd().split("\n");
+        eq(`brw-core-slim/9.2 ${kind}: 3 行に対象・1 コマンド・作業範囲・秘密情報・失敗報告・upstream の確認がある`, [
+          summary.includes("dev/foo"), summary.includes(r.dir), command, extra.length,
+          ...["別の作業", "報告して終了", "秘密情報", "成功した処理・未完了の処理・失敗理由", "変更は手元に残る", "upstream", "追跡先ブランチ名", "リモート"].map((word) => reason?.includes(word)),
+        ], [true, true, `次に実行: git -C '${r.dir}' ${next}`, 0, ...Array(8).fill(true)]);
+      }
+      eq("brw-core-slim/9.2 同じ残りを扱うとき Stop と guard は次の操作と理由が一致する", [
+        both.out.slice(BLOCK.length).trimEnd().split("\n").slice(1),
+        stopOf("codex", r.dir)?.reason.split("\n").slice(1),
+      ], [
+        stopOf("codex", r.dir)?.reason.split("\n").slice(1),
+        stopOf("codex", r.dir)?.reason.split("\n").slice(1),
+      ]);
     } finally {
       r.cleanup();
     }
@@ -535,7 +559,10 @@ export const runAgentHookSessionChecks = async (eq) => {
       writeNew(wt);
       const fromMain = finishOf(r.dir);
       const fromWt = finishOf(wt);
-      eq("enforcement/2.19 本体・作業の worktree のどちらから実行しても、同じ出力と終了コードになる", fromWt, fromMain);
+      eq("enforcement/2.19 本体・作業のどちらから実行しても、同じ案内と終了コードになる", fromWt, fromMain);
+      eq("enforcement/2.19 各 cwd の Stop と案内が一致する", [
+        fromMain.status, fromWt.status, fromMain.out.slice(BLOCK.length).trimEnd(), fromWt.out.slice(BLOCK.length).trimEnd(),
+      ], [1, 1, stopOf("claude", r.dir)?.reason, stopOf("claude", wt)?.reason]);
       eq("enforcement/2.19 本体から実行しても、別の worktree の開発ブランチの残りを [block] で案内する", [fromMain.status, fromMain.out.startsWith(BLOCK), fromMain.out.includes(wt)], [1, true, true]);
     } finally {
       r.cleanup();
