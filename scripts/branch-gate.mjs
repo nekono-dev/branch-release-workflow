@@ -5,12 +5,10 @@
 import { BRW_RUN } from "./brw-cmd.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { basename, isAbsolute, resolve } from "node:path";
 import { checkName, classifyBranch, configRel, currentBranch, enabledInRepo, git, loadConfig, redactSecrets, sanitize, worktrees } from "./lib.mjs";
 import { render } from "./guidance.mjs";
 import { hasParentSegment, legacyMoveGuidance, placementOf, placementPrefix, placementRoot, placementZone } from "./placement.mjs";
-const BRW_CLI = join(dirname(fileURLToPath(import.meta.url)), "brw.mjs");
 
 /**
  * 案内の文面を作る（brw-core-slim 2.2）。書式は共通の render（guidance.mjs）に任せ、3 行以内にする。
@@ -424,26 +422,26 @@ export function judgeEnterWorktree(input, cwd) {
   const enterDeny = (code, conclusion, commands, notes) => enterDenied(code, conclusion, direct ? commands : [`${BRW_RUN} check`], direct ? notes : [`${notes[0]}（${UNCONFIRMED}）`]);
   try {
     if (typeof cwd !== "string" || cwd === "" || !isAbsolute(cwd) || !existsSync(cwd))
-      return enterDenied("gate-enter-unresolved", "作業場所を確定できないため、EnterWorktree を止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["作業ディレクトリを確定できません。git リポジトリの中で、brw create または brw resume で作業場所を用意してください。"]);
+      return enterDenied("gate-enter-unresolved", "作業場所を確定できないため、EnterWorktree を止めます", [`${BRW_RUN} resume <ブランチ>`], ["作業ディレクトリを確定できません。git リポジトリの中で、brw create または brw resume で作業場所を用意してください。"]);
     const repo = repoOf(cwd);
     if (repo.state === "outside") return { verdict: "pass" }; // リポジトリの外
-    if (repo.state !== "inside") return enterDenied("gate-enter-unresolved", "git の状態を確認できないため、EnterWorktree を止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["git を実行できない、またはリポジトリの状態を読めません。git の状態を確認してから、brw create または brw resume で作業場所を用意してください。"]);
+    if (repo.state !== "inside") return enterDenied("gate-enter-unresolved", "git の状態を確認できないため、EnterWorktree を止めます", [`${BRW_RUN} resume <ブランチ>`], ["git を実行できない、またはリポジトリの状態を読めません。git の状態を確認してから、brw create または brw resume で作業場所を用意してください。"]);
     const root = repo.root;
     // 案内の 2 行目（実行形）は、今いる場所（cwd）と repo の根が同じ実体のときだけ直接の形にする（brw-core-slim 3.2 追記）
     direct = sameDirectory(cwd, root);
     const { config, error } = loadConfig(root);
-    if (error) return enterDeny("gate-enter-unresolved", "宣言ファイルが不正で規則を確認できないため、EnterWorktree を止めます", [`node ${shellQuote(BRW_CLI)} check`], [error.split("\n")[0], "宣言ファイルを修正してから再実行してください。"]);
+    if (error) return enterDeny("gate-enter-unresolved", "宣言ファイルが不正で規則を確認できないため、EnterWorktree を止めます", [`${BRW_RUN} check`], [error.split("\n")[0], "宣言ファイルを修正してから再実行してください。"]);
     if (!config) return enabledInRepo(root)
-      ? enterDeny("gate-enter-unresolved", "BRW の導入設定はありますが宣言ファイルがなく、規則を確認できないため、EnterWorktree を止めます", [`node ${shellQuote(BRW_CLI)} check`], ["宣言ファイルを作成するか、導入設定を復旧してください。"])
+      ? enterDeny("gate-enter-unresolved", "BRW の導入設定はありますが宣言ファイルがなく、規則を確認できないため、EnterWorktree を止めます", [`${BRW_RUN} check`], ["宣言ファイルを作成するか、導入設定を復旧してください。"])
       : { verdict: "pass" }; // 未導入のリポジトリ
     const list = worktrees(root);
     const main = list[0]?.path ?? null;
-    if (main === null) return enterDeny("gate-enter-unresolved", "本体の作業ツリーを確定できないため、EnterWorktree を止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["git の状態を読めません。git リポジトリの中で実行してください。"]);
+    if (main === null) return enterDeny("gate-enter-unresolved", "本体の作業ツリーを確定できないため、EnterWorktree を止めます", [`${BRW_RUN} resume <ブランチ>`], ["git の状態を読めません。git リポジトリの中で実行してください。"]);
 
     // 入力の無い呼び出し（名前なしの作成）は空として扱う。オブジェクト以外は対象を確定できない
     const obj = input === undefined || input === null ? {} : input;
     if (typeof obj !== "object" || Array.isArray(obj))
-      return enterDeny("gate-enter-unresolved", "EnterWorktree の入力から対象を確定できないため、止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["入力はオブジェクト（name または path）で指定してください。"]);
+      return enterDeny("gate-enter-unresolved", "EnterWorktree の入力から対象を確定できないため、止めます", [`${BRW_RUN} resume <ブランチ>`], ["入力はオブジェクト（name または path）で指定してください。"]);
     const name = obj.name;
     const path = obj.path;
     // 明示された null は指定とみなし、型の検査で拒否する（未指定の undefined だけが「無い」）
@@ -451,9 +449,9 @@ export function judgeEnterWorktree(input, cwd) {
     const hasPath = path !== undefined;
     const valid = (v) => typeof v === "string" && v.trim() !== "" && !/[\0\r\n]/.test(v);
     if ((hasName && !valid(name)) || (hasPath && !valid(path)))
-      return enterDeny("gate-enter-unresolved", "EnterWorktree の入力から対象を確定できないため、止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["name と path は空でない文字列で指定してください。BRW の worktree へは、path にそのパスを指定します。"]);
+      return enterDeny("gate-enter-unresolved", "EnterWorktree の入力から対象を確定できないため、止めます", [`${BRW_RUN} resume <ブランチ>`], ["name と path は空でない文字列で指定してください。BRW の worktree へは、path にそのパスを指定します。"]);
     if (hasName && hasPath)
-      return enterDeny("gate-enter-unresolved", "EnterWorktree に name と path の両方が指定されているため、対象を確定できません", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], ["name（新規作成）と path（既存の worktree へ移動）は同時に指定できません。BRW の worktree へ入るには path だけを指定してください。"]);
+      return enterDeny("gate-enter-unresolved", "EnterWorktree に name と path の両方が指定されているため、対象を確定できません", [`${BRW_RUN} resume <ブランチ>`], ["name（新規作成）と path（既存の worktree へ移動）は同時に指定できません。BRW の worktree へ入るには path だけを指定してください。"]);
 
     if (!hasPath) {
       // 新しい worktree の作成（name 指定、または名前なし）。brw create の後に path 指定で入る 2 手を案内する
@@ -464,25 +462,25 @@ export function judgeEnterWorktree(input, cwd) {
         ? `作業ブランチの名前は、宣言の作業ブランチ（${config.workBranches.join(", ")}）と命名規則${config.namePattern ? `（${config.namePattern}）` : ""}に合う名前にしてください。`
         : `作成された worktree（${wt}）へは、続けて cd で移れます。`;
       return enterDeny("gate-enter-name", "EnterWorktree による worktree の作成は、BRW の命名規則と分岐元を通らないため、止めます", [
-        branch === "<名前>" ? `${BRW_RUN} check` : `cd ${shellQuote(root)} && node ${shellQuote(BRW_CLI)} create ${shellQuote(branch)}`,
+        branch === "<名前>" ? `${BRW_RUN} check` : `cd ${shellQuote(root)} && ${BRW_RUN} create ${shellQuote(branch)}`,
       ], [reasonLine]);
     }
 
     // path 指定: 生の入力の `..` は正規化（resolve）の前に検査し、判定できないとして止める（要件 2.4）
     if (hasParentSegment(path))
-      return enterDeny("gate-enter-unresolved", "EnterWorktree の path に `..` を含むため、対象を確定できないため止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`, ENTER_CD_ALT], ["path は `..` を含まない形で、配置先（.worktree/<名前>）の worktree を指定してください。"]);
+      return enterDeny("gate-enter-unresolved", "EnterWorktree の path に `..` を含むため、対象を確定できないため止めます", [`${BRW_RUN} resume <ブランチ>`, ENTER_CD_ALT], ["path は `..` を含まない形で、配置先（.worktree/<名前>）の worktree を指定してください。"]);
     const abs = isAbsolute(path) ? path : resolve(cwd, path);
     const target = realOf(abs);
     const entry = list.slice(1).find((w) => realOf(w.path) === target);
     const pathDenied = (cause) => enterDeny("gate-enter-path", `指定された場所（${sanitize(String(path))}）は BRW の作業ブランチの worktree ではないため、EnterWorktree を止めます`, [
-      `cd ${shellQuote(root)} && node ${shellQuote(BRW_CLI)} resume <ブランチ>`,
+      `cd ${shellQuote(root)} && ${BRW_RUN} resume <ブランチ>`,
       "EnterWorktree を path に、brw resume が示した worktree を指定して呼ぶ",
     ], [
       `${cause}。`,
       `既存の作業ブランチへ入るときは、${BRW_RUN} resume でその worktree を用意してから、path に指定してください。新しく作るときは ${BRW_RUN} create <名前> を使います。`,
     ]);
     // 所属が判定できないときの拒否（配置先やその親がシンボリックリンクなど）。一覧に載るかどうかに関わらず同じ案内にする
-    const unresolvedZone = () => enterDeny("gate-enter-unresolved", "配置先の状態を判定できないため、EnterWorktree を止めます（シンボリックリンクなど）", [`node ${shellQuote(BRW_CLI)} check`, ENTER_CD_ALT], [`配置先（.worktree/）やその親がシンボリックリンクなどのため、worktree の所属を確定できません。${BRW_RUN} check で導入の状態を確かめてから、作業場所を用意してください。`]);
+    const unresolvedZone = () => enterDeny("gate-enter-unresolved", "配置先の状態を判定できないため、EnterWorktree を止めます（シンボリックリンクなど）", [`${BRW_RUN} check`, ENTER_CD_ALT], [`配置先（.worktree/）やその親がシンボリックリンクなどのため、worktree の所属を確定できません。${BRW_RUN} check で導入の状態を確かめてから、作業場所を用意してください。`]);
     // 一覧に無い場所は、worktree ではないため原則は従来の拒否。ただし所属を判定できない構成（シンボリックリンクなど）は判定不能として止める（要件 5.1）
     if (!entry) return placementZone(main, abs) === "unknown" ? unresolvedZone() : pathDenied("git の worktree 一覧に載っていません");
     // 一覧に載る worktree の所属（4 値）で分ける。判定できないときは止め、旧置き場は専用の拒否にする
@@ -501,6 +499,6 @@ export function judgeEnterWorktree(input, cwd) {
       : `使用中のブランチ '${entry.branch}' は宣言の開発ブランチではありません`;
     return pathDenied(cause);
   } catch {
-    return enterDeny("gate-enter-unresolved", "EnterWorktree の判定で内部エラーが起きたため、止めます", [`node ${shellQuote(BRW_CLI)} resume <ブランチ>`], [`判定を完了できませんでした。${BRW_RUN} create または ${BRW_RUN} resume で作業場所を用意してください。`]);
+    return enterDeny("gate-enter-unresolved", "EnterWorktree の判定で内部エラーが起きたため、止めます", [`${BRW_RUN} resume <ブランチ>`], [`判定を完了できませんでした。${BRW_RUN} create または ${BRW_RUN} resume で作業場所を用意してください。`]);
   }
 }
