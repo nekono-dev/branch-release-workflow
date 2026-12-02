@@ -20,6 +20,7 @@ const REPO_SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), "..", "script
 const GH_SSH = "git@github.com:acme/app.git";
 const FAKE_SSH = `#!/bin/sh
 cmd=$(printf '%s' "$2" | sed "s#acme/app.git#$BRW_TEST_BARE#")
+if [ -n "$BRW_TEST_SSH_LOG" ] && printf '%s' "$2" | grep -q 'git-receive-pack'; then printf 'push\n' >> "$BRW_TEST_SSH_LOG"; fi
 exec sh -c "$cmd"
 `;
 export const DONE = "依頼の完了条件を満たした";
@@ -33,7 +34,7 @@ const PR = (head) => ({
 });
 
 // repo（本体は main）と、push 済みの作業ブランチ dev/foo の worktree を作る。PR の応答の head は、その時点の worktree の HEAD になる
-export function setup({ config = CONFIG, body = "## 概要\n\n書き終えた本文\n", mutate } = {}) {
+export function setup({ config = CONFIG, body = "## 概要\n\n書き終えた本文\n", mutate, beforeTransport } = {}) {
   const r = mkRepoWithRemote({ branch: "main", config });
   gitOut(r.dir, "remote", "set-url", "origin", GH_SSH);
   process.env.BRW_TEST_BARE = r.remote;
@@ -53,6 +54,7 @@ export function setup({ config = CONFIG, body = "## 概要\n\n書き終えた本
   };
   const fake = createFakeGitHub({ routes });
   const transport = async ({ method, path, body: b, host }) => {
+    await beforeTransport?.({ method, path });
     const before = fake.applied.length;
     try { return await fake.request(method, path, b, { host }); } finally { if (mutate && fake.applied.length > before) mutate({ wt, dir: r.dir }); }
   };
@@ -106,7 +108,7 @@ export const runPrFlowChecks = async (eq) => {
   const sshDir = mkdtempSync(join(tmpdir(), "brw-ssh-flow-"));
   const sshPath = join(sshDir, "fake-ssh.sh");
   writeFileSync(sshPath, FAKE_SSH, { mode: 0o755 });
-  const saved = { cmd: process.env.GIT_SSH_COMMAND, variant: process.env.GIT_SSH_VARIANT, bare: process.env.BRW_TEST_BARE };
+  const saved = { cmd: process.env.GIT_SSH_COMMAND, variant: process.env.GIT_SSH_VARIANT, bare: process.env.BRW_TEST_BARE, sshLog: process.env.BRW_TEST_SSH_LOG };
   process.env.GIT_SSH_COMMAND = sshPath;
   process.env.GIT_SSH_VARIANT = "simple";
   try {
@@ -182,6 +184,82 @@ export const runPrFlowChecks = async (eq) => {
       eq("brw-pr-handoff/1.4 --confirmed を付けず TTY でも承認は得られない（承認待ちのまま）", [y.code, t.fake.writeCount, remoteHas(t)], [1, 0, false]);
       const z = await run(t, [...ARGS, "--confirmed"], { tty: true });
       eq("brw-pr-handoff/1.4 利用者の端末での再実行（--confirmed）は、push と PR を承認の後に行い、片付けまで進む", [z.code, t.fake.writeCount, remoteHas(t), existsSync(t.wt), branchExists(t)], [0, 1, true, false, false]);
+      t.cleanup();
+    }
+
+    // ---- 同じ計画への --confirmed が重なっても、公開は一度だけ ----
+    {
+      let arrivals = 0;
+      let armed = false;
+      let barrierTimedOut = false;
+      let barrierReleased = false;
+      let release;
+      let timeout;
+      let gate;
+      const t = setup({ config: { ...CONFIG, afterPublish: { cleanup: false } }, beforeTransport: async ({ method, path }) => {
+        if (!armed || method !== "GET" || path !== "/repos/acme/app") return;
+        if (barrierReleased) return;
+        arrivals += 1;
+        if (arrivals === 2) { barrierReleased = true; release(); }
+        if (arrivals <= 2) await gate;
+      } });
+      const deps = { cwd: t.wt, session: () => t.session, stdinIsTTY: false, io: { out() {}, err() {} } };
+      const started = await runWork(["start"], deps);
+      const workId = publish.currentWork(t.wt).work.workId;
+      const ready = await runWork(["ready", "--work", workId, "--completion", DONE, "--verification", VERIFY], deps);
+      const planned = await run(t, [...ARGS, "--dry-run", "--work", workId]);
+      gate = new Promise((resolve) => {
+        release = () => { clearTimeout(timeout); resolve(); };
+        timeout = setTimeout(() => { barrierTimedOut = true; release(); }, 10000);
+      });
+      armed = true;
+      const sshLog = join(t.dir, ".confirmed-pushes.log");
+      writeFileSync(sshLog, "");
+      process.env.BRW_TEST_SSH_LOG = sshLog;
+      const confirmedArgs = [...ARGS, "--confirmed", "--work", workId];
+      const results = await Promise.all([
+        run(t, confirmedArgs, { tty: true }),
+        run(t, confirmedArgs, { tty: true }),
+      ]);
+      const pushCount = readFileSync(sshLog, "utf8").trim().split("\n").filter(Boolean).length;
+      const postCount = t.fake.requests.filter((r) => r.method === "POST" && r.path === "/repos/acme/app/pulls").length;
+      eq("brw-core-slim/11.x 同一計画の並列 --confirmed は作業を準備して両方とも公開段階へ到達する", [started, ready, planned.code, arrivals, barrierTimedOut], [0, 0, 0, 2, false]);
+      eq("brw-core-slim/11.x 同一計画の並列 --confirmed は少なくとも一方が成功する", results.some((r) => r.code === 0), true);
+      eq("brw-core-slim/11.x 同一計画の並列 --confirmed は push と PR 作成をそれぞれ一度だけ行う", [pushCount, postCount], [1, 1]);
+      if (saved.sshLog === undefined) delete process.env.BRW_TEST_SSH_LOG;
+      else process.env.BRW_TEST_SSH_LOG = saved.sshLog;
+      t.cleanup();
+    }
+
+    // ---- 公開済み・片付け有効の --confirmed 再実行は非 TTY では何も触らない ----
+    {
+      const t = setup({ config: { ...CONFIG, afterPublish: { cleanup: true } }, mutate: ({ wt }) => writeFileSync(join(wt, "late.txt"), "片付けを止める変更\n") });
+      const first = await run(t, ARGS);
+      const state = publish.load(publish.stateFileOf(t.wt)).state;
+      const published = Object.values(state.works).find((w) => w.branch === "dev/foo");
+      rmSync(join(t.wt, "late.txt"));
+      const before = {
+        head: gitOut(t.wt, "rev-parse", "HEAD"),
+        status: gitOut(t.wt, "status", "--porcelain"),
+        localBranch: branchExists(t),
+        worktree: existsSync(t.wt),
+        remote: gitOut(t.remote, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/dev/foo").trim(),
+        requests: t.fake.requests.length,
+        writes: t.fake.writeCount,
+      };
+      const replay = await run(t, [...ARGS, "--confirmed"], { tty: false });
+      const after = {
+        head: gitOut(t.wt, "rev-parse", "HEAD"),
+        status: gitOut(t.wt, "status", "--porcelain"),
+        localBranch: branchExists(t),
+        worktree: existsSync(t.wt),
+        remote: gitOut(t.remote, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/dev/foo").trim(),
+        requests: t.fake.requests.length,
+        writes: t.fake.writeCount,
+      };
+      eq("brw-core-slim/11.x cleanup 有効の公開済み作業を作り、片付けは未追跡ファイルで止まる", [first.code, published?.status, existsSync(t.wt), existsSync(join(t.wt, "late.txt"))], [1, "published", true, false]);
+      eq("brw-core-slim/11.x 非TTY 再実行前の公開済み worktree は cleanup 有効で clean、片付け可能", [gitOut(t.wt, "status", "--porcelain").trim(), existsSync(join(t.wt, "late.txt")), JSON.parse(readFileSync(join(t.dir, ".branch-release-workflow.json"), "utf8")).afterPublish.cleanup], ["", false, true]);
+      eq("brw-core-slim/11.x 公開済み作業への非 TTY --confirmed は拒否され、worktree・branch・remote・GitHub を変えない", [replay.code, replay.err.includes("利用者が自分の端末で実行したときだけ有効です"), after], [1, true, before]);
       t.cleanup();
     }
 
@@ -488,7 +566,7 @@ export const runPrFlowChecks = async (eq) => {
       t.cleanup();
     }
   } finally {
-    for (const [k, v] of [["GIT_SSH_COMMAND", saved.cmd], ["GIT_SSH_VARIANT", saved.variant], ["BRW_TEST_BARE", saved.bare]]) {
+    for (const [k, v] of [["GIT_SSH_COMMAND", saved.cmd], ["GIT_SSH_VARIANT", saved.variant], ["BRW_TEST_BARE", saved.bare], ["BRW_TEST_SSH_LOG", saved.sshLog]]) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }

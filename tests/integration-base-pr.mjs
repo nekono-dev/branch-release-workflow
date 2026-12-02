@@ -150,12 +150,13 @@ export const runIntegrationBasePrChecks = async (eq) => {
     works: worksOf(r),
     worktrees: gitOut(r.dir, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ") || l.startsWith("branch ")).join("\n"),
   });
-  /** 作業の記録（works）の件数。状態ファイルが無ければ 0、読めなければ -1。 */
+  /** 作業の記録（works）の件数。状態ファイルが読めない場合は試験を失敗させる。 */
   const worksOf = (r) => {
     const f = stateFileOf(r.dir);
     if (!existsSync(f)) return 0;
     const { state, error } = load(f);
-    return error ? -1 : Object.keys(state.works ?? {}).length;
+    if (error) throw new Error(`状態ファイルを読めません: ${f}: ${error}`);
+    return Object.keys(state.works ?? {}).length;
   };
   /** 片付けが行われていないこと: 作業の記録が無い・対象のパスとブランチで worktree が登録されたまま・ディレクトリが残る。 */
   const keptOf = (r, branch) => {
@@ -191,6 +192,19 @@ export const runIntegrationBasePrChecks = async (eq) => {
     writeFileSync(r.ghLog, "");
     return r;
   };
+
+  // 壊れた状態ファイルは「作業の記録なし」と見なさず、両方の検査で失敗にする。
+  {
+    const r = newBase({ withDiff: false });
+    const f = stateFileOf(r.dir);
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, "{");
+    let worksFailed = false;
+    let keptFailed = false;
+    try { worksOf(r); } catch { worksFailed = true; }
+    try { keptOf(r, "develop"); } catch { keptFailed = true; }
+    eq("integration/11.x 状態ファイルを読めないと worksOf と keptOf は試験失敗として扱う", [worksFailed, keptFailed], [true, true]);
+  }
   /** 本文の雛形を用意し、記入済みの内容に置き換える（brw pr --template の既定の置き場）。 */
   const prepareBody = (r) => {
     const t = brw(r, ["pr", "--template"]);

@@ -37,9 +37,9 @@ BRW（branch-release-workflow）の判定・案内・コマンドを、守る振
 - 守る振る舞いの中身（保護ブランチの拒否、作成、再開、公開、片付け）の判断基準の変更。
 
 ### Allowed Dependencies
-- `decide.mjs` → `operation-policy.mjs`・`operation-decision.mjs`・`branch-gate.mjs`（`gatherFacts`・`planGate`）・`remote-url.mjs`・`placement.mjs`・`lib.mjs`・`publish.mjs`（計画の保存と照合のための状態ファイル）。
+- `decide.mjs` → `operation-policy.mjs`・`operation-decision.mjs`・`branch-gate.mjs`（`gatherFacts`・`planGate`）・`remote-url.mjs`・`placement.mjs`・`lib.mjs`・`publish.mjs`（作業状態の参照）・`brw-cmd.mjs`・`guidance.mjs`。
 - `guidance.mjs` → `brw-cmd.mjs`（BRW の実行形）と `lib.mjs`（`sanitize`・`redactSecrets`）の 2 件のみ。判定器・ホストの入口に依存しない。
-- `agent-hooks.mjs`・`brw.mjs`（`guard`）→ `decide.mjs`・`guidance.mjs`。
+- `agent-hooks.mjs`・`brw.mjs`（`guard`）→ `decide.mjs`・`guidance.mjs`。`guard --finish` は Stop と残りの確認を共有する。
 - `pr`・`finish`・`create`・`resume` → `publish*.mjs`・`cleanup.mjs`・`carry.mjs`・`tidy.mjs`・`resume-record.mjs`・`brw-fresh.mjs`。
 - 依存の向き: `operation-policy` → `operation-decision` → `decide` → （`agent-hooks`・`brw.mjs guard`）。逆向きの依存を作らない。
 
@@ -102,25 +102,29 @@ scripts/
 ├── guidance.mjs        # 新設: 案内の書式。render(案内) → 3 行以内の日本語
 ├── agent-hooks.mjs     # 変更: ホストの入出力の変換のみ（判定の本体を decide.mjs へ移す）
 ├── brw.mjs             # 変更: ディスパッチ表の縮小、guard を decide に接続、旧経路を削除
-├── operation-decision.mjs  # 変更: ALT_* の案内の定数を guidance.mjs へ移す（規則は変えない）
-├── branch-gate.mjs     # 変更: guidance() を guidance.mjs へ移す（planGate・gatherFacts は変えない）
+├── operation-decision.mjs  # 変更: 判定結果に次の操作を渡す。旧パスのみの宣言は要件 5.6 に従い拒否
+├── operation-policy.mjs # 変更: 旧パスのみの宣言の状態を判定器へ渡す
+├── branch-gate.mjs     # 変更: 作成・再開の案内を共通書式に渡す
 ├── lib.mjs             # 変更: 宣言の認識する項目、旧パスの検出
 ├── setup-cli.mjs       # 変更: --migrate と --keep-confirm を削除
 ├── pr-flow.mjs         # 変更: pr が計画・承認の照合・公開を行う。--template・--dry-run を受ける
 ├── publish-cli.mjs     # 変更: 公開の別コマンドを外し、内部関数として残す
 ├── publish.mjs         # 変更: 計画の保存（状態ファイル内）と照合の関数を追加
-├── publish-pr.mjs      # 変更なし（内部の PR 作成・再利用）
+├── base-pr.mjs         # 変更: 分岐元向けの計画・承認の照合と遠隔 head の確認
+├── publish-pr.mjs      # 変更: 作成・再利用の前後に遠隔 head を確認する
 ├── pr-template.mjs     # 変更なし（pr --template から呼ぶ）
-├── cleanup.mjs         # 変更なし（finish と pr が使う）
-├── carry.mjs / resume-record.mjs / work-remainder.mjs / tidy.mjs   # 変更なし（補助手順）
+├── pr-merge.mjs        # 変更: 共通の拒否書式と旧パスのみの宣言の拒否
+├── cleanup.mjs         # 変更: 旧置き場の片付け拒否に明示的な次の手順を添える
+├── work-remainder.mjs  # 変更: Stop と guard --finish の共通案内を 3 行に整える
+├── carry.mjs / resume-record.mjs / tidy.mjs  # 既存の補助手順を維持（tidy はコメントのみ更新）
 └── brw-fresh.mjs / fresh-start/   # 変更なし（作成・再開の前段の最新化）
 ```
 
 ### Modified Files
-- `scripts/agent-hooks.mjs` — `judgeBash`・`gateJudge`・`restrictionsFor` の判定本体を `decide.mjs` に移し、ホストの応答の変換（`responseOf`）と PostToolUse・Stop だけを残す。`responseOf` の書き換え（`updatedInput`）の分岐は削除する（U5）。
+- `scripts/agent-hooks.mjs` — `judgeBash`・`gateJudge`・`restrictionsFor` の判定本体を `decide.mjs` に移し、ホストの応答の変換（`responseOf`）と、既存の PostToolUse・Stop・公開後通知の入口を維持する（公開後通知の撤去は brw-pr-handoff 群 11）。`responseOf` の書き換え（`updatedInput`）の分岐は削除する（U5）。
 - `scripts/brw.mjs` — 旧経路（`judgeCommand`・`pushTargets`・`autoApprovable`・`hook`・`merge` 関数）を削除。`guard` を `decide` に接続。ディスパッチ表を 9 件に。冒頭コメントを書き換える。
-- `scripts/operation-decision.mjs` — `ALT_*` の定数を `guidance.mjs` の引数として渡す形に移す。
-- `scripts/branch-gate.mjs` — `guidance()` を `guidance.mjs` へ移す。
+- `scripts/operation-decision.mjs` — 案内の情報を判定器へ渡す。旧パスのみの宣言の拒否は要件 5.6 に従う。
+- `scripts/branch-gate.mjs` — 作成・再開の案内を共通書式に渡す。
 - `scripts/lib.mjs` — 宣言の検証で、認識する項目を絞る。旧パスだけの宣言の検出を追加する（U2）。
 - `scripts/setup-cli.mjs` — `setup --migrate` と `--keep-confirm` の削除（`runMigrate` を含む）。
 - `scripts/pr-flow.mjs` — `pr` の内部処理（計画の作成、計画と実行時の内容の照合、push と PR の作成・再利用）。`--template` で `pr-template` の出力を行う。`--dry-run` で計画だけを表示する。
@@ -129,7 +133,7 @@ scripts/
 - `tests/*.mjs`（`selftest.mjs` の読み込み先を含む） — 削除したコマンドを呼ぶ試験を置き換えるか記録する（要件 7.2）。試験の作り直しは `brw-test-rebuild`。
 
 ### Deleted Files
-- 旧経路の判定と `hook` 関数、`merge` 関数は `brw.mjs` の中の削除。別ファイルの削除は無い。
+- 旧経路の判定と `hook` 関数、`merge` 関数は `brw.mjs` の中の削除。公開用の別ファイルは削除しない。旧公開段階だけを呼ぶ試験ランナー `tests/support/publish-stage-runner.mjs` は 10.1 で撤去する。
 - `setup --migrate` の実装（`setup-cli.mjs` の `runMigrate`）は削除する。
 
 ## Requirements Traceability
