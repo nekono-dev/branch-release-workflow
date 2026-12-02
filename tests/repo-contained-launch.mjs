@@ -1,7 +1,7 @@
 // 導入先の入口が、本体と linked worktree から同じ runtime 置き場を解決することを確認する。
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -16,6 +16,20 @@ const installEntry = (repo) => {
   copyFileSync(source, entry);
   return entry;
 };
+const setVendor = (entry, sourceUrl) => writeFileSync(join(dirname(entry), "vendor.json"), JSON.stringify({ sourceUrl }));
+const runEntry = (entry, args, { cwd, input = "" }) => new Promise((resolveRun, rejectRun) => {
+  const inputFile = join(root, `stdin-${Date.now()}-${Math.random()}.txt`);
+  writeFileSync(inputFile, input);
+  const stdinFd = openSync(inputFile, "r");
+  const child = spawn(process.execPath, [entry, ...args], { cwd, stdio: [stdinFd, "pipe", "pipe"] });
+  closeSync(stdinFd);
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+  child.once("error", rejectRun);
+  child.once("close", (code) => resolveRun({ code, stdout, stderr }));
+});
 
 try {
   const main = join(root, "main");
@@ -61,6 +75,7 @@ try {
     mkdirSync(runtimeRepo);
     git(runtimeRepo, "init", "-q", "-b", "main");
     const runtimeEntry = installEntry(runtimeRepo);
+    setVendor(runtimeEntry, dist.origin);
     const runtimeLaunch = await import(pathToFileURL(runtimeEntry));
     const runtimeDir = join(runtimeRepo, ".worktree", ".brw", "runtime");
     const result = await runtimeLaunch.ensureRuntime({ repoDir: runtimeRepo, sourceUrl: dist.origin, timeoutMs: 5000 });
@@ -68,6 +83,42 @@ try {
     assert.equal(result.runtimeDir, runtimeDir);
     assert.equal(git(runtimeDir, "rev-parse", "--is-shallow-repository"), "true", "浅い clone にする");
     assert.equal(git(runtimeDir, "rev-parse", "HEAD"), dist.firstCommit, "配布元の最新 commit を取得する");
+
+    // 実際の linked worktree 内に入口を置き、親の runtime と同じ実体へ転送する。
+    const runtimeLinked = join(root, "runtime-linked");
+    git(runtimeRepo, "worktree", "add", "-q", "-b", "feature/launch", runtimeLinked);
+    const runtimeLinkedEntry = installEntry(runtimeLinked);
+    setVendor(runtimeLinkedEntry, dist.origin);
+    rmSync(runtimeDir, { recursive: true });
+    await runEntry(runtimeLinkedEntry, ["brw", "check"], { cwd: runtimeLinked });
+    assert.equal(existsSync(runtimeDir), true, "入口は linked worktree の vendor.json から取得元を読み runtime を用意する");
+    assert.equal(git(runtimeDir, "rev-parse", "--is-shallow-repository"), "true", "入口経由でも配布元から浅く取得する");
+    assert.equal(git(runtimeDir, "rev-parse", "HEAD"), dist.firstCommit, "入口経由で vendor.json の fixture を取得する");
+    setVendor(runtimeLinkedEntry, join(root, "must-not-be-read.git"));
+    const probe = `import { readFileSync, writeSync } from "node:fs"; const input = readFileSync(0, "utf8"); writeSync(1, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), run: process.env.BRW_RUN, input })); writeSync(2, "fixture-stderr"); process.exitCode = 23;`;
+    writeFileSync(join(runtimeDir, "scripts", "agent-hooks.mjs"), probe);
+    writeFileSync(join(runtimeDir, "scripts", "brw.mjs"), probe);
+    const invocationCwd = join(runtimeLinked, "deep");
+    mkdirSync(invocationCwd);
+    const hook = await runEntry(runtimeLinkedEntry, ["hook", "codex", "PreToolUse", "arg with spaces", "$(literal)"], { cwd: invocationCwd, input: "hook-input\n" });
+    assert.equal(hook.code, 23, "hook 転送先の終了コードを維持する");
+    assert.equal(hook.stderr, "fixture-stderr", "hook 転送先の stderr を維持する");
+    assert.notEqual(hook.stdout, "", `hook 転送先の stdout を維持する (stderr=${hook.stderr})`);
+    assert.deepEqual(JSON.parse(hook.stdout), {
+      args: ["codex", "PreToolUse", "arg with spaces", "$(literal)"],
+      cwd: invocationCwd,
+      run: 'node "$(git rev-parse --show-toplevel)/.agent-hooks/branch-release-workflow/launch.mjs" brw',
+      input: "hook-input\n",
+    }, "hook の argv・stdin・cwd と固定された再呼び出し形を渡す");
+    const brw = await runEntry(runtimeLinkedEntry, ["brw", "check", "--arg", "value with spaces"], { cwd: invocationCwd, input: "brw-input\n" });
+    assert.equal(brw.code, 23, "brw 転送先の終了コードを維持する");
+    assert.equal(brw.stderr, "fixture-stderr", "brw 転送先の stderr を維持する");
+    assert.deepEqual(JSON.parse(brw.stdout), {
+      args: ["check", "--arg", "value with spaces"],
+      cwd: invocationCwd,
+      run: 'node "$(git rev-parse --show-toplevel)/.agent-hooks/branch-release-workflow/launch.mjs" brw',
+      input: "brw-input\n",
+    }, "brw の argv・stdin・cwd と絶対パスを含まない実行形を渡す");
 
     dist.stopOrigin();
     const cached = await runtimeLaunch.ensureRuntime({ repoDir: runtimeRepo, sourceUrl: dist.origin, timeoutMs: 5000 });

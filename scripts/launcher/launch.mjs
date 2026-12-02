@@ -3,9 +3,23 @@ import { randomBytes } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const wait = (ms) => new Promise((resolveWait) => setTimeout(resolveWait, ms));
+const OFFICIAL_SOURCE_URL = "https://github.com/nekono-dev/branch-release-workflow.git";
+// 取得と排他の待ち時間を3秒で打ち切る。入口解決や起動の時間は別にかかるため、実機での全体時間は6.2で確認する。
+const DEFAULT_FETCH_TIMEOUT_MS = 3_000;
+const BRW_RUN = 'node "$(git rev-parse --show-toplevel)/.agent-hooks/branch-release-workflow/launch.mjs" brw';
+
+function sourceUrlOf(launchFile = fileURLToPath(import.meta.url)) {
+  try {
+    const vendor = JSON.parse(readFileSync(join(dirname(resolve(launchFile)), "vendor.json"), "utf8"));
+    if (typeof vendor.sourceUrl === "string" && vendor.sourceUrl.length > 0) return vendor.sourceUrl;
+  } catch {
+    // An absent or unreadable vendor record uses the official source.
+  }
+  return OFFICIAL_SOURCE_URL;
+}
 
 const gitEnvironment = () => {
   const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", LANG: "C" };
@@ -241,4 +255,41 @@ export async function ensureRuntime({ repoDir, sourceUrl, timeoutMs }) {
     if (stageDir) { try { rmSync(stageDir, { recursive: true, force: true }); } catch { /* 失敗時も unavailable と排他の期限切れで安全側に倒す */ } }
     try { lock?.release(); } catch { /* lock が残った場合、後続は期限切れで止まる */ }
   }
+}
+
+/** 共有 runtime を用意し、shell を介さず入口の呼び出しを転送する。 */
+export async function launch(args = process.argv.slice(2), { launchFile = fileURLToPath(import.meta.url), cwd = process.cwd() } = {}) {
+  const [mode, ...forwardedArgs] = args;
+  if (mode !== "hook" && mode !== "brw") {
+    process.stderr.write("使い方: launch.mjs <hook <ホスト> <イベント> | brw <サブコマンド...>>\n");
+    return 2;
+  }
+  const repoDir = mainRepoOf(launchFile);
+  const fetched = await ensureRuntime({ repoDir, sourceUrl: sourceUrlOf(launchFile), timeoutMs: DEFAULT_FETCH_TIMEOUT_MS });
+  if (fetched.status === "unavailable") {
+    // 取得できない場合の詳しい安全側応答は、後続タスクで扱う。
+    if (mode === "brw") process.stderr.write(`BRW の取得物を利用できません: ${fetched.reason}\n`);
+    return 1;
+  }
+
+  const executable = join(fetched.runtimeDir, "scripts", mode === "hook" ? "agent-hooks.mjs" : "brw.mjs");
+  const child = spawn(process.execPath, [executable, ...forwardedArgs], {
+    cwd,
+    env: { ...process.env, BRW_RUN },
+    stdio: "inherit",
+  });
+  return new Promise((resolveExit) => {
+    child.once("error", (error) => {
+      process.stderr.write(`BRW の取得物を起動できません: ${error.message}\n`);
+      resolveExit(1);
+    });
+    child.once("close", (code) => resolveExit(code ?? 1));
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  launch().then((code) => { process.exitCode = code; }, (error) => {
+    process.stderr.write(`BRW の入口を実行できません: ${error?.message ?? String(error)}\n`);
+    process.exitCode = 1;
+  });
 }
