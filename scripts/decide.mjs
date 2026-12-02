@@ -12,7 +12,7 @@ import { UNCONFIRMED, gatherFacts, guidanceOf, judgeEnterWorktree, planGate } fr
 import { autoApproveOf, configMatchesHead, git, loadConfig, repoRoot } from "./lib.mjs";
 import { classifyCommand, classifyMcpCall, lex } from "./operation-policy.mjs";
 import { evaluateAll } from "./operation-decision.mjs";
-import { checkPlan, githubRepoOf, load, restrictionsOf, stateFileOf } from "./publish.mjs";
+import { githubRepoOf, load, restrictionsOf, stateFileOf } from "./publish.mjs";
 import { render } from "./guidance.mjs";
 
 const BRW_CLI = join(dirname(fileURLToPath(import.meta.url)), "brw.mjs");
@@ -25,7 +25,6 @@ export const HOST_EVENTS = {
   codex: ["PreToolUse", "PostToolUse", "PermissionRequest", "Stop", "UserPromptSubmit"],
 };
 const PASS = { verdict: "pass", reason: "", code: "", guidance: null };
-const PUBLISH_OPTS = ["--work", "--plan", "--title", "--body-file"];
 // ---- 信頼済み BRW の pr-merge の検出（エージェントの実行を実行前に拒否する） ----
 // 字句解析（lex）の語・連結・コマンド置換・heredoc を追い、ラッパー（env・timeout・sudo など）と node のオプションを読み飛ばして、
 // 実行ファイルが信頼済みの BRW で次の語が pr-merge のものを探す。入れ子（bash -c・eval・$(…)・heredoc）は深さ上限まで再帰する。
@@ -122,15 +121,12 @@ export function stripCd(command) {
 }
 
 
-// ---- 信頼済み BRW の公開（publish） ----
+// ---- 信頼済み BRW の pr 判定 ----
 
 export const isTrustedCli = (path) => {
   if (!BRW_CLI_REAL) return false;
   try { return realpathSync(path) === BRW_CLI_REAL; } catch { return false; }
 };
-
-/** 件名の形（publish-pr.mjs の検査と同じ条件）。 */
-const validTitle = (t) => typeof t === "string" && t.trim() !== "" && t.trim().length <= 256 && !/[\r\n\u0000]/.test(t);
 
 /**
  * 本文ファイルを、作業ディレクトリ配下の通常ファイルに限って認める。
@@ -173,42 +169,6 @@ const trustedRemote = (cwd, name) => {
   const same = (x, y) => x.owner.toLowerCase() === y.owner.toLowerCase() && x.name.toLowerCase() === y.name.toLowerCase();
   return targets.every((t) => same(t, fetchOrigin));
 };
-
-/** 計画の書き込み 1 件の形が正しく、head と一致するか。 */
-const validWrite = (headOid) => (w) => {
-  if (w?.operation === "push") {
-    return typeof w.remote === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(w.remote)
-      && typeof w.ref === "string" && /^refs\/heads\/[A-Za-z0-9._/-]+$/.test(w.ref)
-      && typeof w.oid === "string" && /^[0-9a-f]{40,64}$/.test(w.oid) && w.oid === headOid;
-  }
-  if (w?.operation === "pr") {
-    return typeof w.base === "string" && typeof w.head === "string" && Number.isSafeInteger(w.repositoryId) && w.repositoryId > 0;
-  }
-  return false;
-};
-
-/**
- * コマンドが信頼済み BRW の publish の呼び出しか。
- * 戻り値: null（publish ではない）| { bad: true }（publish だが形が不正）| { bad: false, dir, workId, planId, title, bodyFile }
- */
-function publishCall(command, cwd) {
-  const cd = stripCd(command);
-  if (!cd.ok) return null;
-  const w = scanWords(cd.rest);
-  if (!w || w[0] !== "node" || w[2] !== "publish") return null;
-  const dir = cd.dir === null ? cwd : cwd === null ? null : resolve(cwd, cd.dir);
-  if (dir === null || w[1] === undefined) return null;
-  if (!isTrustedCli(resolve(dir, w[1]))) return null;
-  const opts = {};
-  for (let i = 3; i < w.length; i += 2) {
-    const k = w[i];
-    const v = w[i + 1];
-    if (!PUBLISH_OPTS.includes(k) || v === undefined || opts[k] !== undefined) return { bad: true };
-    opts[k] = v;
-  }
-  if (opts["--work"] === undefined || opts["--plan"] === undefined) return { bad: true };
-  return { bad: false, dir, workId: opts["--work"], planId: opts["--plan"], title: opts["--title"], bodyFile: opts["--body-file"] };
-}
 
 const PR_VALUED = ["--title", "--body-file", "--completion", "--verification", "--target", "--work"];
 
@@ -465,24 +425,6 @@ function decidePrCall(p) {
   return { verdict: "allow", reason: "信頼済み BRW の brw pr です。公開の承認の要否と禁止は、brw pr の内部で改めて判定されます。", code: "pr-flow" };
 }
 
-/**
- * 信頼済み BRW の publish を判定する。計画を読み直し（読み取りのみ）、計画の全書き込みが確認省略の対象で、
- * 引数が計画と合うときだけ確認を省略する。計画が失効・形が不正・引数が足りない場合は応答を返さない。
- */
-function decidePublish(p) {
-  if (p.bad) return PASS;
-  const r = checkPlan(p.dir, p.workId, p.planId);
-  if (!r.ok || !r.plan) return PASS;
-  const writes = r.plan.writes;
-  if (!Array.isArray(writes) || writes.length === 0) return PASS;
-  if (!writes.every(validWrite(r.plan.headOid))) return PASS;
-  // 新規の PR は件名が要る。件名が無い・不正なら作成前に止まるので、確認は省略しない
-  if (writes.some((w) => w.operation === "pr") && !validTitle(p.title)) return PASS;
-  if (p.bodyFile !== undefined && !bodyFileOk(p.dir, p.bodyFile)) return PASS;
-  const kinds = writes.map((w) => (w.operation === "push" ? "push" : "PR 作成")).join("・");
-  return { verdict: "allow", reason: `信頼済み BRW の公開計画（${r.plan.planId}）に従う ${kinds} です。計画の書き込みだけを行います。`, code: "publish-plan" };
-}
-
 // ---- 参照を動かす操作（2.3 申し送り (c)） ----
 
 /** git の 1 操作が、ブランチ・タグ・HEAD の参照を動かしうるか（照会は含めない）。 */
@@ -680,8 +622,6 @@ const branchUnparsedIn = (command) => branchOpIn(command) || branchWordsLoose(co
 
 /** Bash の入力を判定する。 */
 function judgeBash(command, cwd) {
-  const pub = publishCall(command, cwd);
-  if (pub) return decidePublish(pub);
   const prc = prCall(command, cwd);
   if (prc) return decidePrCall(prc);
   // 信頼済み BRW の pr-merge は利用者の端末でだけ実行する。エージェントの実行は分類の前に拒否する

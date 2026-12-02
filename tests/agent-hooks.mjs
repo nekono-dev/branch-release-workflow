@@ -63,9 +63,6 @@ const planned = (fn, opts = {}) => {
   }
 };
 
-/** 公開の実行コマンド（信頼済み BRW の publish）。 */
-const publishCmd = (id, plan, extra = "") => `node ${BRW} publish --work ${id} --plan ${plan} ${extra}`.trim();
-
 export const runAgentHookChecks = async (eq) => {
   // ---- sync-base-branch 2.3 フックの出力（500 文字の上限内）に案内の 3 点が残る ----
   {
@@ -521,17 +518,13 @@ export const runAgentHookChecks = async (eq) => {
     eq("enforcement/6.1 対応しない種類の入力は応答を返さない", [handleHook("claude", "PreToolUse", hookInput("claude", "PreToolUse", { cwd: "/tmp", tool: "Write", toolInput: { file_path: "/tmp/x" } })), handleHook("codex", "PreToolUse", hookInput("codex", "PreToolUse", { raw: "{oops" })), handleHook("claude", "PreToolUse", hookInput("claude", "PreToolUse", { cwd: "/tmp", omit: ["tool_input"] })), handleHook("gemini", "PreToolUse", hookInput("claude", "PreToolUse", { cwd: "/tmp", command: "git push" }))], [null, null, null, null]);
   }
 
-  // ---- 公開計画の照合（信頼済み BRW の publish） ----
+  // ---- 旧 brw publish は確認省略の対象ではない。現行の承認口は brw pr --confirmed ----
   planned(({ dir, id, plan, x }) => {
-    eq("enforcement/6.1 計画の作成が済んでいる（前提の確認）", [x.ok, (plan?.writes ?? []).map((w) => w.operation)], [true, ["push", "pr"]]);
-    eq("enforcement/6.1 信頼済み BRW の publish は計画どおりの書き込みに限り確認を省略する（Claude）", preOf("claude", publishCmd(id, plan.planId, `--title "${TITLE}"`), dir), "allow");
-    eq("enforcement/6.1 Codex は publish の確認省略を PermissionRequest でだけ返す", [preOf("codex", publishCmd(id, plan.planId, `--title "${TITLE}"`), dir), permOf("codex", publishCmd(id, plan.planId, `--title "${TITLE}"`), dir)], [null, "allow"]);
-    eq("enforcement/6.1 publish の応答に件名や資格情報を含めない", JSON.stringify(handleHook("claude", "PreToolUse", hookInput("claude", "PreToolUse", { cwd: dir, command: publishCmd(id, plan.planId, `--title "${SECRET}"`) }))).includes(SECRET), false);
-    eq("enforcement/6.1 PR を作る計画で件名が無いと確認を省略しない", preOf("claude", publishCmd(id, plan.planId), dir), null);
-    eq("enforcement/6.1 件名が不正（改行を含む）だと確認を省略しない", preOf("claude", publishCmd(id, plan.planId, `--title "a
-b"`), dir), null);
-    // brw-pr-handoff 6.1: 信頼済みの brw pr だけが確認省略の対象
-    {
+    eq("brw-core-slim/10.1 公開計画は作成でき、旧 brw publish は確認を省略しない", [x.ok, preOf("claude", `node ${BRW} publish --work ${id} --plan ${plan.planId} --title \"${TITLE}\"`, dir)], [true, null]);
+  });
+
+  // ---- brw-pr-handoff 6.1: 信頼済みの brw pr だけが確認省略の対象 ----
+  planned(({ dir, id }) => {
       const pr = (extra = "") => `node ${BRW} pr --title "${TITLE}" --completion "完了した" --verification "確認した" ${extra}`.trim();
       const bodyDir = join(dir, ".worktree", ".brw");
       mkdirSync(bodyDir, { recursive: true });
@@ -559,48 +552,6 @@ b"`), dir), null);
       // 後続の試験が「未コミットの変更なし」を前提にするため、置いたファイルを片付ける
       rmSync(join(dir, ".worktree"), { recursive: true, force: true });
       rmSync(join(dir, "outside.md"), { force: true });
-    }
-    eq("enforcement/6.1 信頼できない BRW のパスでは確認を省略しない", preOf("claude", `node /tmp/nonexistent-brw/scripts/brw.mjs publish --work ${id} --plan ${plan.planId} --title "${TITLE}"`, dir), null);
-    eq("enforcement/6.1 計画に無い引数（強制など）が付くと確認を省略しない", preOf("claude", publishCmd(id, plan.planId, `--title "${TITLE}" --force`), dir), null);
-    eq("enforcement/6.1 publish と他のコマンドを続けると確認を省略しない", preOf("claude", `${publishCmd(id, plan.planId, `--title "${TITLE}"`)} && git push origin dev/foo`, dir), null);
-    eq("enforcement/6.1 計画 ID が違う（存在しない）と確認を省略しない", preOf("claude", publishCmd(id, "p-0000000000000000", `--title "${TITLE}"`), dir), null);
-    eq("enforcement/6.1 計画の発行後に制限が変わると、計画は失効して確認を省略しない", (() => {
-      publish.setRestrictions(dir, id, { noPush: true, noPr: false });
-      return preOf("claude", publishCmd(id, plan.planId, `--title "${TITLE}"`), dir);
-    })(), null);
-    // 制限が変わった後の CLI の再検証（承認イベントが届かなくても残る制限）
-    // 通信に出ないよう、計画の版の確認で止まることを見る（push の前の検証で失敗する）
-    eq("enforcement/6.1 承認イベントが無くても、CLI は制限後の push を実行しない", (() => {
-      const res = publish.runPush(dir, id, { planId: plan.planId, repository: REPO, confirmed: true });
-      return [res.ok, res.error?.code];
-    })(), [false, "restrictions-changed"]);
-  });
-  planned(({ dir, id, plan }) => {
-    eq("enforcement/6.1 計画の書き込みが無い（既に成功済み等）なら確認を省略しない", preOf("claude", publishCmd(id, plan.planId, `--title "${TITLE}"`), dir), null);
-  }, { blockPush: true });
-
-  // ---- 6.1 補強: 本文ファイル・送り先・状態の破損・記録された禁止・計画の版 ----
-  planned(({ dir, id, plan }) => {
-    const body = (p) => publishCmd(id, plan.planId, `--title "${TITLE}" --body-file ${p}`);
-    // 作業ツリーを汚さないよう、.git の中と、作業ディレクトリの外（一時ディレクトリの親）に置く
-    writeFileSync(join(dir, ".git", "body.md"), "本文");
-    writeFileSync(join(dir, "..", "outside-body.md"), "外の本文");
-    symlinkSync("/etc/passwd", join(dir, ".git", "link.md"));
-    eq("enforcement/6.1 本文ファイルが絶対パス・外のパス・外を指すリンク・デバイスなら確認を省略しない", [
-      preOf("claude", body("/etc/passwd"), dir),
-      preOf("claude", body("../outside-body.md"), dir),
-      preOf("claude", body(".git/link.md"), dir),
-      preOf("claude", body("/dev/null"), dir),
-    ], [null, null, null, null]);
-    eq("enforcement/6.1 本文ファイルが作業ディレクトリ配下の通常ファイルなら確認を省略する", preOf("claude", body(".git/body.md"), dir), "allow");
-  });
-  planned(({ dir, id, plan }) => {
-    // 計画の push の OID が準備時の head と違う計画は、書き込みの形が正しくないので確認を省略しない
-    const file = publish.stateFileOf(dir);
-    const s = JSON.parse(readFileSync(file, "utf8"));
-    s.plans.find((p) => p.status === "valid").writes[0].oid = "a".repeat(40);
-    writeFileSync(file, JSON.stringify(s));
-    eq("enforcement/6.1 計画の push の OID が準備時の head と違うと、確認を省略しない", preOf("claude", publishCmd(id, plan.planId, `--title "${TITLE}"`), dir), null);
   });
   {
     // 別のリモート（別の GitHub リポジトリ）への通常 push、同じリポジトリを指す別名、origin の送信先の食い違い

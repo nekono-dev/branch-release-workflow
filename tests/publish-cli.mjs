@@ -421,17 +421,6 @@ export const runPublishCliChecks = async (eq) => {
       eq("enforcement/7.2 状態を published にすると、セッションの関連付けを解除する", [done.ok, workOf(r.dir, id).status, workOf(r.dir, id).sessionId ?? null], [true, "published", null]);
     });
 
-    // ---- 確認省略の判定（6.1）と公開の引数の形が一致する（信頼済み publish は計画の書き込みに限る） ----
-    await withRepo({}, async (r) => {
-      const id = startId(r.dir);
-      const pid = await readyAndPlan(r.dir, id, github());
-      const cmd = `node ${BRW} publish --work ${id} --plan ${pid} --title 変更`;
-      const allowed = handleHook("claude", "PreToolUse", hookInput("claude", "PreToolUse", { cwd: r.dir, command: cmd, sessionId: "s1" }));
-      eq("enforcement/7.2 計画どおりの publish（--title 付き）は確認省略の対象になる", allowed?.hookSpecificOutput?.permissionDecision, "allow");
-      const confirmed = handleHook("claude", "PreToolUse", hookInput("claude", "PreToolUse", { cwd: r.dir, command: `${cmd} --confirmed`, sessionId: "s1" }));
-      eq("enforcement/7.2 --confirmed を付けた publish は確認省略せず、ホストの確認に任せる", confirmed, null);
-    });
-
     // ---- 中断（pause）後は公開を起動しない ----
     await withRepo({}, async (r) => {
       const id = startId(r.dir);
