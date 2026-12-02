@@ -8,6 +8,7 @@
 
 ### 目標
 
+- PR 作成前の中断作業は、名前を指定した `brw resume` で、手元の変更を保ったまま作業場所へ戻れる（要件 7）。
 - `brw pr` が、別コミット化 → 準備 → 計画 → push・PR 作成 → 片付けを順に行い、止まったら再実行で続きから進む（要件 1、2、4）。
 - `brw pr-template` が、雛形と自己完結した記入指示を出し、本文はエージェントが書く（要件 3）。
 - 宣言 1 キーで片付けを外せる。既定は有効（要件 5）。
@@ -32,17 +33,20 @@
 
 ### 担わない
 
+- 公開後の自動再開通知と、そのためのセッション記録。エージェント向けの環境準備は cc-sdd-bootstrap が扱う。
 - push・PR 作成・計画・承認・作業状態の記録そのもの（`publish.mjs`・`publish-cli.mjs`・`publish-pr.mjs`）。
 - 取り込み済みの判定の規則（`landedState` の判定内容。自動側は事実を渡して回避するだけ）。
 - ブランチ・worktree の作成の入口（brw-branch-gate）。
 
 ### 許可する依存
 
+- 再開は brw-branch-gate のブランチ分類・配置と brw-fresh-start の最新化を使う。再公開には既存の PR 照合を使う。
 - `scripts/publish.mjs`・`publish-cli.mjs`（`runWork`・`runPublish`）の公開関数と、`lib.mjs` の宣言・git 補助。分岐元からの PR は、`publish-pr.mjs` の `existingPr` と、PR の作成の関数（作業の記録に依存しない形へ分離して公開する。後述）、`github-client.mjs`、`remote-url.mjs` を使う。
 - 依存の向きは「`pr-flow` → 公開の既存の段階・`tidy`・`cleanup`・`pr-template`」の一方向。`cleanup` は `brw.mjs` を import しない（`brw.mjs` が `cleanup` を使う）。
 
 ### 再検証の契機
 
+- 公開後のセッション記録・通知や `resume` の出力を変えるときは、brw-core-slim の要件 6.1・設計 C4・タスク 9.2 と brw-entry-unify、brw-test-rebuild を照合する。
 - `runWork`・`runPublish` の引数と出力（作業 ID・計画 ID の形）を変えるとき。
 - `finishBlocker` の判定条件を変えるとき。
 - 作業状態のファイルの置き場所・ロックの名前を変えるとき。
@@ -118,6 +122,10 @@ SKILL.md / references/config.md / references/setup.md       # 変更
 
 ### 変更するファイル
 
+- `scripts/brw.mjs` — `resume` の再利用と候補表示。
+- `scripts/pr-flow.mjs`・`scripts/resume-record.mjs` — 片付けで失われる明示再開用の取り込み先だけを保存・復元する。
+- `scripts/agent-hooks.mjs` とホストのフック登録 — 公開後の自動再開通知専用の経路を外す。作業 ID とセッションの関連付けなど、他の用途のフックは維持する。
+- `tests/integration-resume.mjs`・`tests/pr-flow.mjs` — 明示再開・同一 PR の再利用・通知経路を外したあとの公開を検証する。
 - `scripts/brw.mjs` — `finish` の安全確認と削除を `cleanup.mjs` へ移す（挙動は変えない）。サブコマンド `pr`・`pr-template` を追加する。
 - `scripts/operation-decision.mjs` — `evalPrCreate` は、規則に適合する場合（現在は確認省略の対象）も拒否にする。案内は `ALT_PR_FLOW`（`brw pr-template` で本文を用意し、`brw pr` で作成）。不適合の拒否の案内は従来のまま。
 - `scripts/operation-decision.mjs` — `evalPrCreateRules` は、取り込み元が恒常的な分岐元で、取り込み先が保護ブランチの組を、規則に適合する PR 作成として扱う（ほかの組の拒否は変えない）。拒否の案内は組ごとに選ぶ関数 `prAlternative(headClass, baseClass, repo)` にし、`brw pr` で作れる組（開発ブランチ→保護・分岐元、分岐元→保護）だけに `brw pr` を示す。作れない組には、作れない理由と、利用者が GitHub 上で作成する手順（作成画面の URL。`https://github.com/<所有者>/<名前>/compare/<取り込み先>...<取り込み元>?expand=1` を通信なしで作る）を示す（要件 1.11）。
@@ -217,6 +225,11 @@ sequenceDiagram
 | 5.6 | 不正値の報告 | `validateConfig` | 既存の報告 |
 | 5.7 | 言語の既定 | `lib.mjs` | 既定 `ja` |
 | 6.1〜6.5 | 連携の入口・独立性 | `pr-template`、`pr-flow`、`evalPrCreate` | 入口 2 つ、cc-sdd を参照しない |
+| 7.1 | PR 成功を公開完了とする | `pr-flow` | 片付けの結果は別に報告 |
+| 7.2 | リモートのみの作業を再開 | `brw.mjs` | worktree のパス |
+| 7.3・7.4 | 手元の変更を保持し同じ場所で再開 | `brw.mjs` | 再実行しても同じ worktree |
+| 7.5 | 安全に再開できない場合は停止 | `brw.mjs` | 差分保持・理由・次の手順 |
+| 7.6 | 公開後に明示再開して PR を再利用 | `brw.mjs`、`pr-flow` | 既存 PR と取り込み先を照合 |
 
 ## 部品とインターフェース
 
@@ -349,30 +362,17 @@ function cleanupAfterPr(opts: { main: WorktreeInfo; branch: string; config; know
 - **状態の削除（④）**: ロックを取得し、この作業の記録だけを取り除く。取り除いた後に**他の記録（公開済みを含む）が 1 つでも残っていればファイルを残し**、残っていなければファイルとロックを削除する。
 - **部分的な失敗の回復**: 状態ファイルは worktree の実体パスのハッシュで決まるため、worktree が消えた後は探せない。そこで、①の時点で状態ファイルのパスを `git config branch.<ブランチ>.brwState` に記録する。③で worktree は消えたがブランチの削除が失敗したときは、「本体で `brw finish <ブランチ>` を実行する」と案内する。手動の `brw finish` は、削除に成功した後に `brwState` が記録されていれば同じ手順（④）で状態を削除し、設定を外す（手動の片付けも状態を残さなくなる）。④の途中で失敗したときは、片付けが済んでいて状態が残っていることを表示し、`brw finish <ブランチ>` での回復を案内する。
 - **手動の `brw finish`（共有部分）**: 手動側の遠隔確認も `origin` 固定ではなく、`branch.<ブランチ>.pushRemote`（既存の `remoteNameOf`）を使うよう揃える。「遠隔に無いとき片付けてよい」は手動側だけの条件のままにする（取り込み済みの判定を前提とするため）。
-- 案内: 本体のパスと「次の作業は `brw create <名前>`」に加え、**「この PR の続きの作業は `brw resume <ブランチ>`」**（7.1）。作業場所が消えた後の作業ディレクトリは、実機（Claude Code 2.1.329、2026-11-27）で、本体でセッションを開始した場合はホストが本体へ戻し、作業場所の中で開始した場合はホームに落ちる（フックの `CLAUDE_PROJECT_DIR` は削除済みのパスのまま）。後者のときだけ `cd <本体>` を案内する（4.9）。Codex はコマンドごとに別のシェルで実行され、作業ディレクトリが消える状況にならない。
-- **再開の記録（7.2）**: 片付けが `cleaned` のとき、`resume-record.mjs` の `writeRecord(main, {branch, prUrl, repository, sessionId, at})` を呼ぶ（片付けの判定・状態の削除とは独立。書けなくても片付けの結果は変えず警告だけ）。
+- 案内: 本体のパスと「次の作業は `brw create <名前>`」に加え、**「この PR の続きの作業は `brw resume <ブランチ>`」**（7.6）。作業場所が消えた後の作業ディレクトリは、実機（Claude Code 2.1.329、2026-11-27）で、本体でセッションを開始した場合はホストが本体へ戻し、作業場所の中で開始した場合はホームに落ちる（フックの `CLAUDE_PROJECT_DIR` は削除済みのパスのまま）。後者のときだけ `cd <本体>` を案内する（4.9）。Codex はコマンドごとに別のシェルで実行され、作業ディレクトリが消える状況にならない。
+- PR の作成または再利用に成功した時点で公開完了と扱う。片付けの結果は独立して報告し、片付けが止まった場合は既存の再試行手順を使う（7.1、4.6）。
 
-### 再開の記録と案内（`scripts/resume-record.mjs`、`scripts/brw.mjs` の `resume`、`scripts/agent-hooks.mjs` の `UserPromptSubmit`）
+### 明示的な再開（`scripts/brw.mjs` の `resume`）
 
-```typescript
-interface ResumeEntry { branch: string; prUrl: string | null; repository: string | null; sessionId: string | null; base: string | null; at: string }  // at は ISO 日時。base は切り出し元の取り込み先（任意。無い・不正な値は null。base の無い既存の記録も読める）
-/** <git 共通ディレクトリ>/brw/resume.json（先頭が最新、最大 10 件、同じ branch は置き換え）。ロック＋一時ファイル置換で書く。失敗は警告（呼び出し側の結果を変えない） */
-function writeRecord(main: string, e: ResumeEntry): { ok: true } | { ok: false, message: string };
-function readRecords(main: string): ResumeEntry[];            // 読めない・形が不正は空配列（案内しない側）
-/** 7.4・7.6: 案内の対象を決める純粋関数＋Git の読み取りだけ */
-function resumableFor(cwd: string, sessionId: string | null, now: Date): ResumeEntry | null;
-/** 直近 2 分以内に書かれ sessionId が空の記録のうち最新の 1 件に sessionId を付ける（PostToolUse の `brw pr` の成功で呼ぶ） */
-function attachSession(main: string, sessionId: string, now: Date): { ok: boolean };
-```
-- 記録の置き場は作業状態（`<共通ディレクトリ>/brw/work/`）とは別のファイル `resume.json`（作業状態の削除・片付けの判定に影響しない。要件 7.2）。
-- **切り出し元の記録と復元（9.5）**: 片付けは作業ブランチの設定（`branch.<ブランチ>.brwBase`＝切り出し元の取り込み先）を一緒に消すため、続きの `brw pr` が既定の取り込み先（`baseBranch`）を使い、既存の PR（別の取り込み先を指す）と食い違って止まる。そこで、片付けの前に `branchBase` の値を再開の記録の `base` に入れ、`brw resume <ブランチ>` が作業場所をリモートから作り直したときに、`brwBase` が未設定・記録に有効な `base`・その `base` が宣言で認められた取り込み先（`classifyBranch` が `undeclared` でない）の場合だけ `git config branch.<ブランチ>.brwBase <base>` を設定し直す（1 行で表示する）。記録が無い・不正・宣言外なら何もしない。既に設定されている値は上書きしない。要件（7.7）は変えない。
-- **`brw resume`（引数なし）**（7.3）: 本体で `git for-each-ref refs/remotes/<リモート>/` から宣言の `workBranches` に合うブランチを取り、`git worktree list` に作業場所があるものを除き、`resume.json` の公開記録があるものを先頭にして一覧する（ネットワークを使わない。最新でなければ `git fetch` を案内）。引数ありの従来の動作は変えない。
-- **`UserPromptSubmit`**（7.4〜7.6）: Claude Code・Codex とも `agent-hooks.mjs <host> UserPromptSubmit`。入力の `cwd`（Codex は本体のまま、Claude は本体かホーム）と `session_id` から、`cwd` のリポジトリ（無ければ `CLAUDE_PROJECT_DIR` が `<本体>/.worktree/<別名>` の形のとき本体を導出）の記録を読み、`resumableFor`（同じ `sessionId`、`at` から 24 時間以内、その作業ブランチの作業場所が無い、`refs/remotes/<リモート>/<ブランチ>` がある、宣言が読めて開発ブランチ）が見つけたとき、`{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "<案内>"}}` を返す（案内は 500 文字以内。ブランチ名は無害化。`brw resume <ブランチ>` と `brw create <名前>` の使い分け）。**副作用なし**（作業場所の作成・記録の書き換え・通信をしない。作成は `brw resume`）。見つからなければ応答なし。
-- 登録: `hooks/hooks.json`（Claude）に `UserPromptSubmit`、`hook-install.mjs`（Codex の `.codex/hooks.json`）に `UserPromptSubmit`、`HOST_EVENTS`・`hook-diagnose.mjs` の `ROUTE_EVENTS`・信頼の診断に `UserPromptSubmit` を追加する。
-- **セッションの関連付け（旧設計・経緯）**: 以下の PostToolUse を主とする方式は、次項の実機観測を受けて改訂した。記録の `sessionId` は、片付けの時点では分からないと考えていた（`brw pr` が暗黙に始める作業には、`PostToolUse` の関連付け（`work start`・`work resume` だけが対象）が無い）。そこで、`PostToolUse`（Bash）が、信頼済みの `node <brw.mjs> pr …` の成功（`tool_response` の形は既存の `successOutput` を使う）を見たとき、`resume-record.mjs` の `attachSession(main, sessionId, now)` を呼び、**直近 2 分以内に書かれ `sessionId` が空の記録**にそのセッションを付ける（既存の `attachSession` と同じく、`PostToolUse` の関連付けという記録の更新で、作業場所の作成や通信ではない）。複数あれば最新の 1 件だけに付ける。
-- **セッションの関連付けの改訂（9.6 後半の実機の観測、2026-11-27）**: 実機の Claude Code では、片付けつきの `brw pr`（作業場所を消す）の Bash 呼び出しが「Exit code 1」と報告され、`PostToolUse` が届かない（本体で開始・3 回とも）。このため上の `PostToolUse` の `attachSession` だけでは `sessionId` が付かず、案内が届かなかった。そこで、**実行前に届く `PreToolUse`（観測した Claude Code の試行では届いた）で、信頼済みの `node <brw.mjs> pr …` の呼び出しを見たとき、セッションの手がかりを一時のメモ `<git 共通ディレクトリ>/brw/session-hint.json`（`{sessionId, dir, at}`。`dir` は呼び出しの作業場所の実パス。最新 1 件だけを置き換える。0600・一時ファイル→rename・通常ファイルだけ・サイズ上限）に書く**（許可・拒否の判定は変えない。書き込みの失敗はフックを止めない）。片付けの `finishUp` が再開の記録を書くとき、このメモを読み、**`at` が 10 分以内で、`dir` が片付ける作業場所の実パスと一致するとき**だけ `sessionId` として使う（一致しない・古い・読めない・メモが無いときは null のまま。別の作業場所の `brw pr` のメモは `dir` が違うため使われない）。`PostToolUse` の `attachSession`（ブランチ照合つき）は、届いたときの補完として残す。メモは信頼できない入力として厳密に検証する（`sessionId` は 1〜200 文字の安全な文字、`dir` は絶対パス、`at` は UTC の ISO 形式）。`; cd <本体>` を末尾につける形は、字句解析が解釈せずメモが書かれない（限界）。 **限界（要件 7.6 の許容する例外）**: 同じ作業場所で複数セッションの呼び出しが重なり、後続の呼び出しが拒否・失敗した場合やメモ書き込みに失敗した場合、別セッションのメモを採用して誤案内しうる（10 分以内・同じ作業場所）。後続の呼び出しが自分のメモを書けば置き換わり、そのセッションが採用される。
-- **実機の観測（PoC `poc/user-prompt-submit*.mjs`、2026-11-27）**: ① `UserPromptSubmit` の `additionalContext` は Claude Code 2.1.329・Codex 0.172.0 のどちらでもモデルへ届き、入力に `session_id`・`cwd`・`prompt`（Codex は `turn_id`・`model` も）が含まれる。② 本体でセッションを開始した場合、worktree の削除後の 2 回目の入力でも、フックは同じ `session_id`・`cwd`=本体・`CLAUDE_PROJECT_DIR`=本体で動く。③ **作業場所の中でセッションを開始した場合、削除後の 2 回目の入力でフックが動くことがある**。9.6・9.8 の観測では、動いた回と動かなかった回があった。9.8 の再観測（UserPromptSubmit の記録用ラッパーの記録）では 3 回とも動き、案内も返った。動くことは保証されず、動かないときは `brw resume` の一覧と手順書で再開する。④ Codex は `.codex/hooks.json`（一時の `CODEX_HOME` の信頼とフックの信頼の省略）の登録で届く。
-- 限界: セッションを識別できない（`session_id` が無い）ときは何も渡さない（別セッションへの誤案内を避ける）。**作業場所の中でセッションを開始した場合、削除後にフックが動くことも動かないこともあり、案内が出ることは保証できない**（動かないときは `brw resume` の一覧と手順書で再開する。要件 7.4 の対象外の場合を含む）。別のセッション・24 時間を超えた再開も同じ。案内は 24 時間のあいだ入力のたびに出うる（記録を書き換えて止めない）ため、案内文に「新しい作業なら無視してよい」を添えて、無関係な入力への影響を小さくする。
+- ブランチ名を指定した場合は既存の最新化と配置の確認を通す。リモートにだけある作業ブランチから作業場所を用意し、そのパスを返す（7.2）。
+- 対象の既存 worktree を安全に再利用できるときは同じパスを返す。取得したリモートの先端がローカルの履歴に含まれ、取り込みが不要な場合は、未コミットでも作業ツリーを触らず再利用する。リモート未登録のローカル分も、既存の再開経路で扱う（7.3、7.4）。
+- リモートの取り込みが必要で手元の差分を保持できると確認できない場合、または履歴が分岐している場合は、変更を保持して停止し、差分や履歴を確認する手順を返す。リモートでの削除・push・PR 作成は再開に含めない（7.5）。
+- 引数なしの一覧は既存のリモート追跡 ref を候補とする。公開記録による並べ替えと PR の照会を行わない。既存 worktree の再開にはブランチ名を使う。
+- 公開後に利用者がブランチ名を明示した場合も同じ入口を使う。片付けで失われる切り出し元は、既存の `resume.json` のブランチと `base` の対応だけを使って復元する。既存の記録は追加フィールドがあっても読めるようにする。有効な値がなく既存 PR の取り込み先と異なる場合は、取り込み先を指定する既存の手順を案内する（7.6）。
+- 公開に付随してセッションを記録する前後のフック、入力時の自動再開通知、通知の有効期限判定を廃止する。通常の作業開始・再開時に作業 ID をセッションへ関連付ける機能と、Stop の残り確認は使い続ける。過去の観測は research.md に残す。
 
 ### 判定層（`scripts/operation-decision.mjs`）
 
@@ -420,6 +420,7 @@ function attachSession(main: string, sessionId: string, now: Date): { ok: boolea
 - `operation-decision`: 分岐元→保護ブランチの組が規則に適合する扱いになり、ほかの組の拒否は変わらない。`prAlternative` が、`brw pr` で作れない組に `brw pr` を示さず、作成画面の URL を示す（1.11）。`brw pr-template` が分岐元で出力される（3.10）。
 
 ### 統合
+- 明示再開では、リモートのみ、ローカルのみ、手元が先行しかつ未コミット、リモート先行で差分あり、履歴分岐を確認する。再実行時は worktree 一覧・コミット ID・差分を照合する。既定外の切り出し元の PR でも、片付け後に明示再開して同じ PR を使えることを確認する。公開成功後の入力に再開通知を返さないことも確認する（7.1〜7.6）。
 - `pr-flow`: 偽の GitHub 接続で、準備から片付けまでが 1 回で通る。承認待ちで止まり、再実行で続きから進む。PR 作成済みで片付けだけが止まった状態からの再実行。`afterPublish.cleanup: false` で削除しない。`push` 完了の取り込みは片付けない（1、4、5）。
 - 判定: `gh pr create`・`gh api …/pulls`・MCP の PR 作成が、適合する場合も拒否になる。`brw guard` の結果が同じ。未導入リポジトリは通す（1.1、1.6、1.7）。
 - フック: 信頼済みの `brw pr` だけが確認省略の対象になる（6.1）。
@@ -441,3 +442,5 @@ function attachSession(main: string, sessionId: string, now: Date): { ok: boolea
 - 2026-11-27（最終検証での修正）: ファイル構成に `base-sync.mjs` を加えた。`createOrReusePr` の実際の署名は `createOrReusePr(session, target, {branch, base, headOid, title?, body?, beforeCreate?})`（`target` は `{id, owner, name}`。`branch` は取り込み元のブランチ名。`beforeCreate` は PR を新規に作る直前だけ呼ばれ、承認の判定で止められる）。
 - 2026-11-27（要件 4.9 の改訂と 7 の追加）: 実機の観測（Claude Code 2.1.329）で、本体でセッションを開始した場合は作業場所の削除後にホストが作業ディレクトリを本体へ戻し、作業場所の中で開始した場合だけホームに落ちると分かったため、4.9 を「戻さない場合に `cd` を案内」に改めた。利用者の依頼により、公開後の続きの作業を削除済みの作業場所から再開するための要件 7（片付けの案内・再開の記録・`brw resume` の一覧・`UserPromptSubmit` の文脈注入）の設計を追加した。フックは判定と文脈の提供だけで、作業場所の作成は行わない（設計の原則）。
 - 2026-11-27（設計の確認）: 実機の PoC で `UserPromptSubmit` の到達・入力の項目・削除後のフックの発火を観測し、作業場所の中で開始したセッションでは削除後にフックが動かないことを限界に加えた。`brw pr` が暗黙に始める作業にはセッションの関連付けが無く、記録の `sessionId` が空になるため、`PostToolUse`（信頼済みの `brw pr` の成功）で記録に `sessionId` を付ける仕組み（`attachSession`）を加えた。
+
+- 2026-12-02（要件 7 の改訂）: PR 作成前の中断作業を主対象とする明示的な再開に変更した。以前のセッション通知の設計は履歴として扱う。
