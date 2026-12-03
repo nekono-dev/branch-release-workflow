@@ -134,11 +134,6 @@ function codexRegistrationOfSource({ codexRepoDir, featuresText }) {
     return unknownAt("location-missing", "Codex の導入先を確認できないため、登録を確認できません。");
   }
   if (src.source === null) return { status: "conflict", reasonCode: "unknown-common-dir", reason: "共通の Git ディレクトリ名が .git ではないため、登録元を決められません。", missing: new Map() };
-  // 作業ディレクトリ側に同じ定義があると、親からの継承と二重になる
-  if (src.linked) {
-    const own = readJsonOrNull(join(src.worktree, ".codex", "hooks.json"));
-    if (own && hasManaged(own)) return { status: "conflict", reasonCode: "duplicate-worktree", reason: "作業ディレクトリの .codex/hooks.json に同じ定義があり、親からの継承と二重になります。", missing: new Map() };
-  }
   const file = join(src.source, ".codex", "hooks.json");
   const fst = lstatOrNull(file);
   if (!fst) {
@@ -148,10 +143,23 @@ function codexRegistrationOfSource({ codexRepoDir, featuresText }) {
   if (fst.isSymbolicLink()) return { status: "conflict", reasonCode: "symlink", reason: ".codex/hooks.json がシンボリックリンクのため、登録を確かめられません。", missing: new Map() };
   if (!fst.isFile()) return { status: "conflict", reasonCode: "not-a-file", reason: ".codex/hooks.json が通常のファイルではありません。", missing: new Map() };
   let doc;
+  let parentText;
   try {
-    doc = JSON.parse(readFileSync(file, "utf8"));
+    parentText = readFileSync(file, "utf8");
+    doc = JSON.parse(parentText);
   } catch {
     return { status: "conflict", reasonCode: "unreadable-json", reason: "既存の .codex/hooks.json を JSON として読めません。", missing: new Map() };
+  }
+  // Codex が親 checkout の登録を継承する linked worktree では、追跡された同一ファイルも
+  // worktree 側に見える。内容が同じなら二重登録ではなく、異なる managed 登録だけを衝突とする。
+  if (src.linked) {
+    const ownFile = join(src.worktree, ".codex", "hooks.json");
+    const own = readJsonOrNull(ownFile);
+    if (own && hasManaged(own)) {
+      let ownText;
+      try { ownText = readFileSync(ownFile, "utf8"); } catch { /* 下で衝突として扱う */ }
+      if (ownText !== parentText) return { status: "conflict", reasonCode: "duplicate-worktree", reason: "作業ディレクトリの .codex/hooks.json に異なる登録があり、親からの継承と衝突します。", missing: new Map() };
+    }
   }
   let m;
   try {

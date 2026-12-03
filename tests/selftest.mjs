@@ -622,5 +622,12 @@ await runPruneEquivalenceChecks(eq);
 // ---- CLI の使い方の誤りと注意の表示（brw-prune 5.2） ----
 await runPruneCliChecks(eq);
 
+// ---- 導入先内で完結する clone・linked worktree の回帰（brw-repo-contained 6.1） ----
+for (const suite of ["repo-contained-flow", "repo-contained-launch", "legacy-clean", "install-repo", "install-check", "repo-contained-fresh"]) {
+  const result = spawnSync(process.execPath, [join(root, "tests", `${suite}.mjs`)], { cwd: root, encoding: "utf8" });
+  if (result.status !== 0) console.error(result.error?.message ?? `${result.stdout ?? ""}${result.stderr ?? ""}`.trim());
+  eq(`brw-repo-contained/6.1 ${suite} standalone suite`, result.status, 0);
+}
+
 console.log(failed ? `\n${failed} 件失敗` : "\nすべて成功");
 process.exit(failed ? 1 : 0);

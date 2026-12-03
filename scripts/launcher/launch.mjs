@@ -15,16 +15,6 @@ const UNAVAILABLE_GUIDANCE = [
   `次の手順: ${BRW_RUN} check`,
 ].join("\n");
 
-function sourceUrlOf(launchFile = fileURLToPath(import.meta.url)) {
-  try {
-    const vendor = JSON.parse(readFileSync(join(dirname(resolve(launchFile)), "vendor.json"), "utf8"));
-    if (typeof vendor.sourceUrl === "string" && vendor.sourceUrl.length > 0) return vendor.sourceUrl;
-  } catch {
-    // An absent or unreadable vendor record uses the official source.
-  }
-  return OFFICIAL_SOURCE_URL;
-}
-
 const gitEnvironment = () => {
   const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", LANG: "C" };
   // 呼び出し元の Git 環境変数で別リポジトリへ向けられないようにする。
@@ -271,7 +261,7 @@ export async function launch(args = process.argv.slice(2), { launchFile = fileUR
   let fetched;
   try {
     const repoDir = mainRepoOf(launchFile);
-    fetched = await ensureRuntime({ repoDir, sourceUrl: sourceUrlOf(launchFile), timeoutMs: DEFAULT_FETCH_TIMEOUT_MS });
+    fetched = await ensureRuntime({ repoDir, sourceUrl: OFFICIAL_SOURCE_URL, timeoutMs: DEFAULT_FETCH_TIMEOUT_MS });
   } catch {
     // ルート解決の失敗も取得不能として扱い、Git 操作への保護を黙って外さない。
     fetched = { status: "unavailable" };

@@ -17,11 +17,11 @@ const installEntry = (repo) => {
   return entry;
 };
 const setVendor = (entry, sourceUrl) => writeFileSync(join(dirname(entry), "vendor.json"), JSON.stringify({ sourceUrl }));
-const runEntry = (entry, args, { cwd, input = "" }) => new Promise((resolveRun, rejectRun) => {
+const runEntry = (entry, args, { cwd, input = "", env = process.env }) => new Promise((resolveRun, rejectRun) => {
   const inputFile = join(root, `stdin-${Date.now()}-${Math.random()}.txt`);
   writeFileSync(inputFile, input);
   const stdinFd = openSync(inputFile, "r");
-  const child = spawn(process.execPath, [entry, ...args], { cwd, stdio: [stdinFd, "pipe", "pipe"] });
+  const child = spawn(process.execPath, [entry, ...args], { cwd, env, stdio: [stdinFd, "pipe", "pipe"] });
   closeSync(stdinFd);
   let stdout = "";
   let stderr = "";
@@ -71,6 +71,9 @@ try {
 
   const dist = createBrwDistClone({ delayMs: 250 });
   try {
+    const gitConfig = join(root, "gitconfig");
+    writeFileSync(gitConfig, `[url "${dist.origin}"]\n\tinsteadOf = https://github.com/nekono-dev/branch-release-workflow.git\n`);
+    const officialSourceEnv = { ...process.env, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1" };
     const runtimeRepo = join(root, "runtime-repo");
     mkdirSync(runtimeRepo);
     git(runtimeRepo, "init", "-q", "-b", "main");
@@ -88,12 +91,12 @@ try {
     const runtimeLinked = join(root, "runtime-linked");
     git(runtimeRepo, "worktree", "add", "-q", "-b", "feature/launch", runtimeLinked);
     const runtimeLinkedEntry = installEntry(runtimeLinked);
-    setVendor(runtimeLinkedEntry, dist.origin);
+    setVendor(runtimeLinkedEntry, join(root, "must-not-be-read.git"));
     rmSync(runtimeDir, { recursive: true });
-    await runEntry(runtimeLinkedEntry, ["brw", "check"], { cwd: runtimeLinked });
-    assert.equal(existsSync(runtimeDir), true, "入口は linked worktree の vendor.json から取得元を読み runtime を用意する");
+    await runEntry(runtimeLinkedEntry, ["brw", "check"], { cwd: runtimeLinked, env: officialSourceEnv });
+    assert.equal(existsSync(runtimeDir), true, "vendor.json の URL にかかわらず公式 URL から runtime を用意する");
     assert.equal(git(runtimeDir, "rev-parse", "--is-shallow-repository"), "true", "入口経由でも配布元から浅く取得する");
-    assert.equal(git(runtimeDir, "rev-parse", "HEAD"), dist.firstCommit, "入口経由で vendor.json の fixture を取得する");
+    assert.equal(git(runtimeDir, "rev-parse", "HEAD"), dist.firstCommit, "公式 URL のローカル Git 書き換え先 fixture を取得する");
     setVendor(runtimeLinkedEntry, join(root, "must-not-be-read.git"));
     const probe = `import { readFileSync, writeSync } from "node:fs"; const input = readFileSync(0, "utf8"); writeSync(1, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), run: process.env.BRW_RUN, input })); writeSync(2, "fixture-stderr"); process.exitCode = 23;`;
     writeFileSync(join(runtimeDir, "scripts", "agent-hooks.mjs"), probe);
@@ -140,6 +143,7 @@ try {
     for (const host of ["claude", "codex"]) {
       const denied = await runEntry(failedEntry, ["hook", host, "PreToolUse"], {
         cwd: failedRepo,
+        env: officialSourceEnv,
         input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git commit -m test" } }),
       });
       assert.equal(denied.code, 0, `${host} の hook fallback は拒否応答を返して正常終了する`);
@@ -156,17 +160,18 @@ try {
       JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls -la" } }),
       JSON.stringify({ tool_name: "Read", tool_input: { file_path: "README.md" } }),
     ]) {
-      const passed = await runEntry(failedEntry, ["hook", "claude", "PreToolUse"], { cwd: failedRepo, input });
+      const passed = await runEntry(failedEntry, ["hook", "claude", "PreToolUse"], { cwd: failedRepo, env: officialSourceEnv, input });
       assert.equal(passed.code, 0, "対象外の PreToolUse は成功する");
       assert.equal(passed.stdout, "", "対象外の PreToolUse は応答しない");
       assert.equal(passed.stderr, "", "対象外の PreToolUse は出力しない");
     }
     const otherEvent = await runEntry(failedEntry, ["hook", "codex", "PermissionRequest"], {
       cwd: failedRepo,
+      env: officialSourceEnv,
       input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git commit" } }),
     });
     assert.deepEqual(otherEvent, { code: 0, stdout: "", stderr: "" }, "PreToolUse 以外のイベントは応答しない");
-    const failedBrw = await runEntry(failedEntry, ["brw", "check"], { cwd: failedRepo });
+    const failedBrw = await runEntry(failedEntry, ["brw", "check"], { cwd: failedRepo, env: officialSourceEnv });
     assert.equal(failedBrw.code, 1, "取得不能時の brw は非ゼロで終了する");
     assert.equal(failedBrw.stdout, "", "取得不能時の brw は標準出力へ出さない");
     assert.equal(failedBrw.stderr, fallbackLines, "取得不能時の brw は2行だけ標準エラーへ出す");
