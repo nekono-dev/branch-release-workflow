@@ -296,11 +296,138 @@ function checkDuplicateText(docs, failures) {
   }
 }
 
+const REMOVED_TERMS = [
+  "brw url", "gen-workflow", "render-wrangler", "wrangler-config", "brw cleanup",
+  "brw hook", "brw merge", "brw pr-template", "brw publish", "brw pause", "work plan",
+  "--branch-only", "--merged", "--migrate", "--keep-confirm", "--ruleset",
+  "BRW_SETUP_GH_TOKEN", "BRW_WORK_GH_TOKEN", "brw-pr-squash",
+  ".claude/branch-release-workflow.json", ".claude/worktrees", "preview", "deploy",
+  "cloudflare", "wrangler", "providers", "ruleset",
+];
+
+const VALID_COMMANDS = new Set([
+  "create", "resume", "work", "pr", "finish", "pr-merge", "check", "setup", "guard",
+]);
+const VALID_WORK_COMMANDS = new Set(["start", "list", "resume", "restrict", "pause", "ready"]);
+const ENTRY_TERMS = ["plugin", "--skills-dir", "/hooks", "EnterWorktree", "claude plugin"];
+const JAPANESE = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
+
+function wordPattern(term) {
+  const body = term.split(/\s+/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${body}(?![\\p{L}\\p{N}_])`, "iu");
+}
+
+function lineNumberAt(text, index) {
+  return text.slice(0, index).split(/\r?\n/).length;
+}
+
+function checkLanguageRule(docs, failures) {
+  const skill = docs.find((doc) => doc.file === "SKILL.md");
+  if (!skill) return;
+  const lines = skill.text.split(/\r?\n/);
+  const anchor = skill.ids.find(({ id }) => id === "language");
+  let headingLine = anchor ? lines.findIndex((line, index) => index + 1 >= anchor.line && /^\s{0,3}#{1,6}\s+/.test(line)) : -1;
+  const heading = headingLine >= 0 ? lines[headingLine].match(/^\s{0,3}(#{1,6})\s+/) : null;
+  let sectionEnd = -1;
+  if (heading) {
+    sectionEnd = lines.length;
+    for (let index = headingLine + 1; index < lines.length; index += 1) {
+      const next = lines[index].match(/^\s{0,3}(#{1,6})\s+/);
+      if (next && next[1].length <= heading[1].length) { sectionEnd = index; break; }
+    }
+  }
+
+  for (const doc of docs) {
+    for (const match of doc.text.matchAll(/\bJapanese\b/gi)) {
+      const line = lineNumberAt(doc.text, match.index);
+      if (doc.file !== "SKILL.md" || headingLine < 0 || line - 1 < headingLine || line - 1 >= sectionEnd) {
+        failures.push(failure("language-rule-repeated", doc.file, line, 'Language rule mentioning "Japanese" must stay in the anchored language section of SKILL.md'));
+      }
+    }
+  }
+}
+
+function commandOccurrences(doc) {
+  const occurrences = [];
+  const seen = new Set();
+  const add = (line, value) => {
+    const commandPattern = /(?:^|\s|[$>])brw\s+([a-z][a-z0-9-]*)\b/gi;
+    for (const match of value.matchAll(commandPattern)) {
+      const command = match[1].toLowerCase();
+      const tail = value.slice(match.index + match[0].length).trim();
+      const next = tail.match(/^([a-z][a-z0-9-]*)\b/i)?.[1]?.toLowerCase() ?? "";
+      const key = `${line}:${command}:${next}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      occurrences.push({ line, command, tail });
+    }
+  };
+  const contexts = [...doc.prose, ...doc.tables, ...doc.code];
+  const renderedLines = new Set([...doc.tables, ...doc.code].map(({ line }) => line));
+  for (const { line, text } of contexts) {
+    if (renderedLines.has(line)) add(line, text);
+    for (const match of text.matchAll(/`([^`]+)`/g)) add(line, match[1]);
+    const bare = text.replace(/^\s*(?:(?:[-*+]\s+)|(?:\d+[.)]\s+)|(?:>\s*))+/, "").trimStart();
+    if (/^(?:\$\s*)?brw\s+/i.test(bare)) add(line, bare);
+  }
+  return occurrences;
+}
+
+function checkUnknownCommands(docs, failures) {
+  for (const doc of docs) {
+    for (const occurrence of commandOccurrences(doc)) {
+      if (!VALID_COMMANDS.has(occurrence.command)) {
+        failures.push(failure("unknown-command", doc.file, occurrence.line, `Unknown brw subcommand "${occurrence.command}"`));
+      } else if (occurrence.command === "work") {
+        const next = occurrence.tail.match(/^([a-z][a-z0-9-]*)\b/i)?.[1]?.toLowerCase();
+        if (next && !VALID_WORK_COMMANDS.has(next)) {
+          failures.push(failure("unknown-command", doc.file, occurrence.line, `Unknown brw work subcommand "${next}"`));
+        }
+      }
+    }
+  }
+}
+
 /** Check the documentation collection and evaluate rules that depend on multiple documents. */
 export function checkDocs(root) {
   const { docs, failures } = collectDocs(root);
   checkDuplicateIds(docs, failures);
   checkLinks(root, docs, failures);
   checkDuplicateText(docs, failures);
+  for (const doc of docs) {
+    const lines = doc.text.split(/\r?\n/);
+    if (doc.file !== "references/migration.md") {
+      for (const term of REMOVED_TERMS) {
+        const pattern = wordPattern(term);
+        lines.forEach((line, index) => {
+          if (pattern.test(line)) failures.push(failure("removed-term", doc.file, index + 1, `Removed term "${term}" appears in documentation`));
+        });
+      }
+    }
+    if (doc.file === "SKILL.md" || /^references\/.*\.md$/.test(doc.file)) {
+      const lineLimit = doc.file === "SKILL.md" ? 120 : 150;
+      // Match wc -l: an unterminated final line is not counted.
+      const lineCount = (doc.text.match(/\n/g) ?? []).length;
+      const byteCount = Buffer.byteLength(doc.text, "utf8");
+      const budget = [lineCount > lineLimit && `${lineCount} lines (limit ${lineLimit})`, doc.file === "SKILL.md" && byteCount > 10240 && `${byteCount} bytes (limit 10240)`].filter(Boolean);
+      if (budget.length) failures.push(failure("budget-over", doc.file, null, `Document exceeds budget: ${budget.join(", ")}`));
+      lines.forEach((line, index) => {
+        if (JAPANESE.test(line)) failures.push(failure("japanese-in-procedure", doc.file, index + 1, "Japanese text appears in an English procedure"));
+      });
+      if (doc.file === "SKILL.md") {
+        for (const term of ENTRY_TERMS) {
+          const pattern = wordPattern(term);
+          lines.forEach((line, index) => {
+            if (pattern.test(line)) failures.push(failure("entry-term-in-shared", doc.file, index + 1, `Entry-specific term "${term}" appears in SKILL.md`));
+          });
+        }
+      }
+      for (const entry of doc.code) {
+        if (JAPANESE.test(entry.text)) failures.push(failure("output-quoted", doc.file, entry.line, "Japanese output text appears in a code block"));
+      }
+    }
+    checkUnknownCommands([doc], failures);
+  }
+  checkLanguageRule(docs, failures);
   return { ok: failures.length === 0, failures };
 }

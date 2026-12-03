@@ -27,7 +27,7 @@
   - _Depends: 2.1_
   - _Requirements: 1.1, 1.4, 9.1, 9.5_
 
-- [ ] 2.3 禁止語・コマンド・行数・言語・入口語を検査する
+- [x] 2.3 禁止語・コマンド・行数・言語・入口語を検査する
   - 禁止語（`removed-term`。移行資料だけを例外にする）、`brw <語>` の一覧（`unknown-command`）、行数（`budget-over`: `SKILL.md` 120 行かつ 10 KB、`references/*.md` 150 行）を検出する（完了の判定: 合成の文書で、禁止語を `commands` 表に足したとき、121 行目を足したとき、未知のサブコマンドを書いたときに、それぞれの code が出る）
   - 英語の手順書の日本語（`japanese-in-procedure`）、`SKILL.md` の入口語（`entry-term-in-shared`）、出力の文言の引用（`output-quoted`）、言語の規則の 1 か所化（`language-rule-repeated`）を検出する（完了の判定: 各 code の合成の例で失敗し、現行の英語の節では失敗しない）
   - _Boundary: C6_
