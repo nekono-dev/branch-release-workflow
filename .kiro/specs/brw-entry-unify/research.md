@@ -1,5 +1,45 @@
 # 調査ログ: brw-entry-unify
 
+## 実装前の基準（task 1.1、2026-12-03）
+
+測定対象は親指定の worktree の `HEAD`（`a99c6357709db7d2c2b2c909d462b1eeb6122e45`）。コミット `2508dce` から `a99c635` までの差分は `.kiro/specs/brw-test-rebuild/research.md` のみである（`git diff --name-only 2508dce..a99c635`）。この測定でも機能ツリーに変更はない。
+
+### 文書の行数とバイト数
+
+以下は `wc -l` と `wc -c` の実測値。バイト数はファイル単位で示す。
+
+| ファイル | 行数 | バイト数 |
+|---|---:|---:|
+| `SKILL.md` | 220 | 39,633 |
+| `README.md` | 44 | 2,992 |
+| `references/config.md` | 77 | 10,094 |
+| `references/setup.md` | 181 | 16,578 |
+
+再現コマンド: `wc -l SKILL.md README.md references/*.md; wc -c SKILL.md README.md references/*.md`。この基準では `SKILL.md` は要件の既述値（242 行・約 42 KB）とは異なる。
+
+### 削除語の出現箇所
+
+要件 9.2／設計 C6 の禁止語一覧を、大文字小文字を区別せず文書対象だけに検索した。再現コマンド:
+
+```sh
+git grep -n -i -E 'brw url|gen-workflow|render-wrangler|wrangler-config|brw cleanup|brw hook|brw merge|brw pr-template|brw publish|brw pause|work plan|--branch-only|--merged|--migrate|--keep-confirm|--ruleset|BRW_SETUP_GH_TOKEN|BRW_WORK_GH_TOKEN|brw-pr-squash|\.claude/branch-release-workflow\.json|\.claude/worktrees|preview|deploy|cloudflare|wrangler|providers|ruleset' HEAD -- 'SKILL.md' 'README.md' 'references/*.md' '.claude-plugin/*.json'
+```
+
+該当するパス（行番号付き一致数）:
+
+| パス | 一致行数 | 行番号 |
+|---|---:|---|
+| `README.md` | 1 | 18 |
+| `SKILL.md` | 20 | 8, 22, 54, 57, 89, 94, 104, 105, 110, 118, 122, 152, 159, 160, 170, 171, 172, 174, 178, 180 |
+| `references/config.md` | 4 | 14, 16, 20, 44 |
+| `references/setup.md` | 7 | 13, 95, 136, 139, 140, 144, 179 |
+
+`.claude-plugin/plugin.json` と `.claude-plugin/marketplace.json` は該当なし。この検索は `SKILL.md`・`README.md`・`references/*.md`・`.claude-plugin/*.json` に限定しており、`scripts/`・`tests/`・`evals/` 等は基準に含めていない。
+
+### 自己テストの基準
+
+同一の作業ツリーで、一時の HOME と CODEX_HOME を使い、BRW_NO_GH=1 を設定して BRW_REAL_ENV を外し、`node tests/selftest.mjs` を実行した。終了コード 0、4,037 アサーション成功、失敗なし、219.75 秒。前回の [ギャップ分析](../brw-test-rebuild/research.md) の成功件数と一致した。
+
 ---
 
 # ギャップ分析（2026-12-01、`brw-prune` のマージ後の `main` を対象）
