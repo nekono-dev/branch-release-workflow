@@ -324,23 +324,12 @@ function lineNumberAt(text, index) {
 function checkLanguageRule(docs, failures) {
   const skill = docs.find((doc) => doc.file === "SKILL.md");
   if (!skill) return;
-  const lines = skill.text.split(/\r?\n/);
-  const anchor = skill.ids.find(({ id }) => id === "language");
-  let headingLine = anchor ? lines.findIndex((line, index) => index + 1 >= anchor.line && /^\s{0,3}#{1,6}\s+/.test(line)) : -1;
-  const heading = headingLine >= 0 ? lines[headingLine].match(/^\s{0,3}(#{1,6})\s+/) : null;
-  let sectionEnd = -1;
-  if (heading) {
-    sectionEnd = lines.length;
-    for (let index = headingLine + 1; index < lines.length; index += 1) {
-      const next = lines[index].match(/^\s{0,3}(#{1,6})\s+/);
-      if (next && next[1].length <= heading[1].length) { sectionEnd = index; break; }
-    }
-  }
+  const range = sectionRange(skill, "language");
 
   for (const doc of docs) {
     for (const match of doc.text.matchAll(/\bJapanese\b/gi)) {
       const line = lineNumberAt(doc.text, match.index);
-      if (doc.file !== "SKILL.md" || headingLine < 0 || line - 1 < headingLine || line - 1 >= sectionEnd) {
+      if (doc.file !== "SKILL.md" || !range || line < range.startLine || line >= range.endLine) {
         failures.push(failure("language-rule-repeated", doc.file, line, 'Language rule mentioning "Japanese" must stay in the anchored language section of SKILL.md'));
       }
     }
@@ -388,6 +377,86 @@ function checkUnknownCommands(docs, failures) {
   }
 }
 
+const ENTRY_GUIDES = ["references/install-claude.md", "references/install-codex.md"];
+const ABORT_CODES_FILE = "scripts/fresh-start/core.mjs";
+const RECOVERY_FILE = "references/recovery.md";
+
+function splitTableCells(text) {
+  let row = text.trim();
+  if (row.startsWith("|")) row = row.slice(1);
+  if (row.endsWith("|")) row = row.slice(0, -1);
+  return row.split(/(?<!\\)\|/).map((cell) => cell.trim());
+}
+
+function sectionRange(doc, anchorId) {
+  const anchor = doc.ids.find(({ id }) => id === anchorId);
+  if (!anchor) return null;
+  const headings = doc.prose.flatMap(({ line, text }) => {
+    const match = text.match(/^\s{0,3}(#{1,6})\s+/);
+    return match && line >= anchor.line ? [{ line, level: match[1].length }] : [];
+  });
+  const start = headings[0];
+  return start && { startLine: start.line, endLine: headings.find(({ line, level }) => line > start.line && level <= start.level)?.line ?? Infinity };
+}
+
+const reportStopWordMismatch = (failures, line, detail) => failures.push(failure("stop-word-mismatch", RECOVERY_FILE, line, detail));
+
+function staticAbortCodes(source) {
+  const declaration = source.match(/\b(?:export\s+)?const\s+ABORT_CODES\s*=\s*\[([\s\S]*?)\]\s*;/);
+  return declaration ? [...declaration[1].matchAll(/(["'])([a-z][a-z0-9-]*)\1/g)].map((match) => match[2]) : null;
+}
+
+function checkStopWords(root, docs, failures) {
+  const recovery = docs.find((doc) => doc.file === RECOVERY_FILE);
+  if (!recovery) return failures.push(failure("file-missing", RECOVERY_FILE, null, "Required recovery document is missing"));
+
+  let expected;
+  try { expected = staticAbortCodes(readFileSync(path.join(root, ABORT_CODES_FILE), "utf8")); }
+  catch (error) { return failures.push(failure("file-missing", ABORT_CODES_FILE, null, `Unable to read abort-code source: ${error.message}`)); }
+  if (!expected) return reportStopWordMismatch(failures, null, "Could not find the static ABORT_CODES array");
+  if (expected.length !== 7 || new Set(expected).size !== 7) {
+    reportStopWordMismatch(failures, null, "ABORT_CODES must contain seven distinct codes");
+  }
+  const range = sectionRange(recovery, "stop-words");
+  if (!range) return reportStopWordMismatch(failures, null, 'Missing anchored "stop-words" section');
+
+  const documented = recovery.tables.flatMap((row) => {
+    if (row.line < range.startLine || row.line >= range.endLine || isTableDelimiter(row.text)) return [];
+    const match = (splitTableCells(row.text)[0] ?? "").match(/^`?([a-z][a-z0-9-]*)`?$/);
+    return match ? [{ code: match[1], line: row.line }] : [];
+  });
+  const expectedSet = new Set(expected);
+  const documentedSet = new Set(documented.map(({ code }) => code));
+  const seen = new Set();
+  for (const entry of documented) {
+    if (seen.has(entry.code)) reportStopWordMismatch(failures, entry.line, `Duplicate stop-word code "${entry.code}"`);
+    seen.add(entry.code);
+    if (!expectedSet.has(entry.code)) reportStopWordMismatch(failures, entry.line, `Unknown stop-word code "${entry.code}"`);
+  }
+  for (const code of expectedSet) if (!documentedSet.has(code)) reportStopWordMismatch(failures, null, `Missing stop-word code "${code}"`);
+}
+
+function checkEntryHeadingOrder(docs, failures) {
+  const guides = ENTRY_GUIDES.map((file) => docs.find((doc) => doc.file === file));
+  for (const [index, guide] of guides.entries()) {
+    if (!guide) failures.push(failure("file-missing", ENTRY_GUIDES[index], null, "Required installation guide is missing"));
+  }
+  if (guides.some((guide) => !guide)) return;
+
+  const headings = guides.map(({ prose }) => prose.flatMap(({ text }) => {
+    const match = text.match(/^\s{0,3}##\s+(.+?)\s*#*\s*$/);
+    return match ? [match[1].replace(/`([^`]*)`/g, "$1").replace(/\s+/g, " ").trim()] : [];
+  }));
+  const [claude, codex] = headings;
+  if (claude.length !== 5 || codex.length !== 5) {
+    failures.push(failure("entry-heading-order", ENTRY_GUIDES[0], null, `Expected five level-two headings; found ${claude.length} and ${codex.length}`));
+    return;
+  }
+  if (claude.join("\n").toLocaleLowerCase() !== codex.join("\n").toLocaleLowerCase()) {
+    failures.push(failure("entry-heading-order", ENTRY_GUIDES[1], null, "The five level-two headings differ in order"));
+  }
+}
+
 /** Check the documentation collection and evaluate rules that depend on multiple documents. */
 export function checkDocs(root) {
   const { docs, failures } = collectDocs(root);
@@ -429,5 +498,7 @@ export function checkDocs(root) {
     checkUnknownCommands([doc], failures);
   }
   checkLanguageRule(docs, failures);
+  checkStopWords(root, docs, failures);
+  checkEntryHeadingOrder(docs, failures);
   return { ok: failures.length === 0, failures };
 }

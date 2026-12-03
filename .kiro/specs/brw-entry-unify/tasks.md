@@ -34,7 +34,7 @@
   - _Depends: 2.1_
   - _Requirements: 2.2, 2.3, 2.4, 3.3, 4.1, 4.2, 6.4, 8.6, 9.2, 9.3, 9.4, 9.6, 9.7_
 
-- [ ] 2.4 中止の語と入口の見出しの一致を検査する
+- [x] 2.4 中止の語と入口の見出しの一致を検査する
   - `scripts/fresh-start/` の定義から中止の語の 7 件を読み取り、`references/recovery.md` の `stop-words` 表の語と比べる（`stop-word-mismatch`）。入口資料 2 本の `##` 見出しの並びを比べる（`entry-heading-order`）（完了の判定: 表の語を 1 つ消すと `stop-word-mismatch`、見出しの順序を入れ替えると `entry-heading-order` が出る）
   - 定義の場所は `scripts/` を読むだけで、変更しない
   - _Boundary: C6_
