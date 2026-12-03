@@ -298,7 +298,7 @@ function runFreshStart(profile: Profile, argv: string[]): Promise<number>; // �
 #### `strategy-git.mjs`
 | Field | Detail |
 |-------|--------|
-| Intent | git の clone（Codex が参照する clone、開発中の作業ツリー、固定された clone）の判定と更新 |
+| Intent | git の clone（導入先内の BRW 取得物（`.worktree/.brw/runtime/`）、開発中の作業ツリー、固定された clone）の判定と更新 |
 | Requirements | 1.8, 1.9, 2.2, 2.6, 2.7 |
 
 - `matches(root)`: `git -C root rev-parse --show-toplevel` が `root` と一致する。
@@ -327,6 +327,7 @@ function runFreshStart(profile: Profile, argv: string[]): Promise<number>; // �
 
 #### `brw-fresh.mjs`（BRW 固有の差）
 - 提供: `freshStart(argv: string[]): Promise<{ proceed: boolean; exitCode: number }>`（中止したとき呼び出し側が続行の可否と終了コードを知る必要があるため。実装どおり）。起動し直した場合は子が元の処理を行うため `proceed: false`。`Profile` を組み立てて `ensureFresh` を呼び、結果（`fresh` / `restarted` / `abort`）を解釈して `{ proceed, exitCode }` にする。中止の表示は汎用部品の `formatAbort` を使い、BRW 側は呼び出しの順序と終了コードの対応だけを持つ。
+- Codex は [brw-repo-contained](../brw-repo-contained/design.md) の入口から取得物内の `scripts/brw.mjs` を実行する。起動中のスクリプトの実体から本体・linked worktree 共通の `.worktree/.brw/runtime/` を更新対象にする。
 - 与える差: `name: "BRW"`、`root`（`import.meta.url` の実体から `scripts/` の親）、`entry: "scripts/brw.mjs"`、`manualUpdate`（Claude プラグインは `claude plugin update branch-release-workflow@nekono-dev`、git の clone は `git -C <root> pull --ff-only` 相当を示す）。
 - 他の製品の存在を前提にした記述を持たない（要件 4.7）。
 

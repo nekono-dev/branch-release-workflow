@@ -6,7 +6,7 @@
 
 ## Current State
 - 手順書は日本語で書かれており、長く、同じ規則が複数の場所に出てくる。
-- Claude は skill のプラグイン導入、Codex は別の入れ方（clone と `install-codex`）で入れる。
+- Claude は skill のプラグイン導入、Codex は [brw-repo-contained](../brw-repo-contained/design.md) の `brw setup` で、導入先内に入口・skill・フック登録を置く。
 
 ## Desired Outcome
 - 手順書と指示文は英語で書かれ、重複が無い。利用者に見せる出力だけが日本語。

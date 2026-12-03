@@ -79,8 +79,8 @@ BRW はコード量（`scripts/` 約 1.4 万行、`tests/`・`evals/` 約 3 万�
 - [x] brw-fresh-start -- create / resume の前に BRW の最新化を確認し、失敗時は中止する。最新化の確認は、他の製品でも使える汎用の仕組みとして作る。Dependencies: brw-branch-gate
 - [x] brw-prune -- プレビュー・配備（Cloudflare 等）・ruleset 関連の機能と、その試験・評価・資料を削除する。核のコマンドには触れない。Dependencies: none
 - [x] brw-core-slim -- 判定器を 1 つにそろえ（フックと `guard` が同じ判定を呼ぶ）、コマンドの数と引数を減らし、拒否・案内の出力を「そのまま実行できる 1 コマンド」の形にそろえる。周辺の補助手順（`resume-record`・`carry`・`tidy`・`work-remainder`）は核に必要なものだけ残す。出力は日本語。Dependencies: brw-prune
-- [x] brw-entry-unify -- `SKILL.md`・`references/`・導入手順（導入先の `AGENTS.md` に入れる 1 行の案内を含む）・フック／CLI の指示文を英語の手順に書き直して重複を削り（本リポジトリの `AGENTS.md` は追跡対象外なので対象にしない）、Claude と Codex で同じ内容を共有する。入口（skill の入れ方）の違いだけを残す。旧版からの移行手順を 1 か所に書く。Dependencies: brw-core-slim
-- [x] brw-test-rebuild -- 守る振る舞い（拒否・作成・公開・片付け）を検証する少数のテストと評価ケースに作り直し、旧テストを置き換える。Dependencies: brw-core-slim, brw-entry-unify, brw-fresh-start（完了済み）
+- [x] brw-entry-unify -- `SKILL.md`・`references/`・導入手順（導入先の `AGENTS.md` に入れる 1 行の案内を含む）・フック／CLI の指示文を英語の手順に書き直して重複を削り（本リポジトリの `AGENTS.md` は追跡対象外なので対象にしない）、Claude と Codex で同じ内容を共有する。入口（skill の入れ方）の違いだけを残す。旧版からの移行手順を 1 か所に書く。Dependencies: brw-core-slim, brw-repo-contained
+- [x] brw-test-rebuild -- 守る振る舞い（拒否・作成・公開・片付け）を検証する少数のテストと評価ケースに作り直し、旧テストを置き換える。Dependencies: brw-core-slim, brw-repo-contained, brw-entry-unify, brw-fresh-start（完了済み）
 
 ## Phase 3: 導入先リポジトリ内での完結（2026-11-30 再入場）
 
@@ -93,8 +93,8 @@ BRW の Codex 向け skill・`brw` コマンド・フックの実体への参照
 - 実装の順序は `brw-core-slim` の後、`brw-entry-unify` の前。
 
 ### 既存仕様の更新（前提の書き換えのみ）
-- [ ] brw-entry-unify -- `references/install-codex.md` の前提（Git clone と `install-codex`）を、`brw-repo-contained` の方式に合わせる。Dependencies: brw-repo-contained
-- [ ] brw-fresh-start -- Codex が参照する clone の更新を、新しい配置に合わせる。Dependencies: brw-repo-contained
+- [ ] brw-entry-unify -- `references/install-codex.md` に、`brw setup` による導入先内の入口・同梱 skill・取得物の扱いを書く。Dependencies: brw-repo-contained
+- [ ] brw-fresh-start -- Codex の更新対象を導入先内の `.worktree/.brw/runtime/` に合わせる。Dependencies: brw-repo-contained
 
 ### 新しい仕様
 - [x] brw-repo-contained -- BRW の持ち方・`brw` の呼び方・フックの書式・Codex の skill 探索をリポジトリ内で完結させ、ホーム配下の旧配置を片付ける（移行は持たない）。Dependencies: brw-core-slim

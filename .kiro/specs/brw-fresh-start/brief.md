@@ -4,7 +4,7 @@
 - BRW を使う利用者・エージェントは、`brw create` / `brw resume` で worktree を作るとき、古い版の BRW のまま作業を始めてしまうことがある。古い版では最新の判定（フックの拒否・置き換え・PR の手順）が効かず、作業の途中で挙動が変わる。
 
 ## Current State
-- BRW の更新は利用者が手で行う（Claude プラグインは `claude plugin update branch-release-workflow@nekono-dev`、Codex は clone の `git pull --ff-only`。`references/setup.md`）。`brw create` / `brw resume`（`scripts/brw.mjs`）は更新の確認をしない。
+- この仕様の導入前は利用者が BRW を手で更新していた。現在は `brw create` と名前つきの `brw resume` が作業場所を作る前に最新化を確認する。Codex の更新対象は [brw-repo-contained](../brw-repo-contained/design.md) が定める導入先内の BRW 取得物（`.worktree/.brw/runtime/`）。
 - worktree は、BRW が新しい版かどうかに関わらず、そのブランチの内容で作られる。
 
 ## Desired Outcome
@@ -17,7 +17,7 @@
 ## Approach
 - BRW の `create` / `resume` の先頭（置き場の決定・作成より前）で最新化を確認する。確認は「現在の版」「配布元の最新」を比べて `same` / `behind` / `unknown` を返し、`behind` のときは更新して再確認、`unknown`（通信の失敗など）のときは中止する。
 - 判定・更新・中止と案内の流れは汎用の部分に置き、製品ごとの差（版の取得・更新の手段、案内の文面）は利用側から与える形に分ける。
-- 配布の形（Claude プラグイン・Codex の clone・このリポジトリ自身）ごとに、版の取得と更新の手段が違うため、設計で整理する。更新が実行中のセッションに反映される条件（再起動が要るか）は実機で確かめる。
+- 配布の形（Claude プラグイン・導入先内の BRW 取得物（`.worktree/.brw/runtime/`）・このリポジトリ自身）ごとに、版の取得と更新の手段が違うため、設計で整理する。更新が実行中のセッションに反映される条件（再起動が要るか）は実機で確かめる。
 
 ## Scope
 - **In**:
@@ -40,7 +40,7 @@
 - worktree の片付け（`finish`）の挙動。
 
 ## Upstream / Downstream
-- **Upstream**: `brw-branch-gate`（`create` / `resume` の入口と配置先）、配布の仕組み（Claude プラグインの更新、Codex の clone）。
+- **Upstream**: `brw-branch-gate`（`create` / `resume` の入口と配置先）、配布の仕組み（Claude プラグインの更新、`brw-repo-contained` の取得物）。
 - **Downstream**: なし。
 
 ## Existing Spec Touchpoints

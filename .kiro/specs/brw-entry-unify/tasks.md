@@ -2,7 +2,7 @@
 
 凡例: `(P)` は並行して実行できるタスク（ファイルが重ならず、依存もない）。`_Boundary:_` は設計のコンポーネント名（C1 共有本体、C2 入口資料、C3 参照資料、C4 移行資料、C5 説明文、C6 検査、C7 steering 同期）。
 
-前提: 本仕様の実装は、`brw-prune` と `brw-core-slim` が完了した後に始める。コマンドの一覧（9 件）、案内の形、削除の表、中止の語は、完了した上流の実装を正本として確かめる。上流の決定が変わったら、手順書より先に設計の「利用者の判断」を見直す。
+前提: 本仕様の実装は、`brw-prune`、`brw-core-slim`、[brw-repo-contained](../brw-repo-contained/design.md) が完了した後に始める。コマンドの一覧（9 件）、案内の形、削除の表、中止の語は、完了した上流の実装を正本として確かめる。上流の決定が変わったら、手順書より先に設計の「利用者の判断」を見直す。
 
 各大項目の完了の判定には、保護ブランチの拒否・作成・再開・公開・片付けの回帰確認（`node tests/selftest.mjs` が通ること）を含める。文書を書き換えている途中でも、`tests/selftest.mjs` からの呼び出しを壊さないよう、旧い試験（`tests/instructions.mjs`）の退役は 4.1 にまとめる。
 
@@ -70,7 +70,7 @@
   - _Requirements: 3.2, 3.4, 6.1, 7.2_
 
 - [ ] 3.5 (P) Codex の入口資料 `references/install-codex.md` を作る
-  - 導入、有効化、更新、確認、外し方の順の `##` 見出しで、Git clone、`install-codex.mjs --repo`、`--skills-dir`、フック登録と `/hooks` の信頼、linked worktree の `.codex/` の扱い、更新（`git -C <clone> pull --ff-only`）、AGENTS.md に入れる 1 行（`brw guard` の実行）、フック定義の外し方を英語で書く（完了の判定: 見出しの並びが `install-claude.md` と一致し、AGENTS.md の 1 行が書かれている）
+  - 導入、有効化、更新、確認、外し方の順の `##` 見出しで、`brw setup`、導入先内の入口・skill・相対フック登録、初回取得の通信と `/hooks` での信頼、明示的な `--skills-dir`、linked worktree への反映、取得物と同梱資料の更新、AGENTS.md に入れる 1 行（導入先の入口から `brw guard` を実行）、フック定義の外し方と承認後の旧配置の撤去を英語で書く（完了の判定: 見出しの並びが `install-claude.md` と一致し、AGENTS.md の 1 行が書かれている）
   - _Boundary: C2_
   - _Requirements: 3.2, 3.4, 6.2, 7.2_
 

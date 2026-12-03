@@ -3,9 +3,9 @@
 ## Project Description (Input)
 BRW（branch-release-workflow。作業ブランチ運用を強制するフックと CLI の一式）を使う利用者・エージェントは、`brw create` / `brw resume` で worktree（ブランチごとの作業用ディレクトリ）を作るとき、古い版の BRW のまま作業を始めてしまうことがある。古い版では最新の判定（フックの拒否・置き換え・PR の手順）が効かず、作業の途中で挙動が変わる。
 
-現状、BRW の更新は利用者が手で行う（Claude プラグインは `claude plugin update branch-release-workflow@nekono-dev`、Codex は clone の `git pull --ff-only`）。`brw create` / `brw resume` は更新の確認をしない。
+作業場所を作る前に BRW 自身の最新化を確認する。Codex の更新対象は [brw-repo-contained](../brw-repo-contained/design.md) が定める導入先内の BRW 取得物（`.worktree/.brw/runtime/`）。
 
-変えたいこと: `brw create` / `brw resume` は、worktree を作る前に BRW 自身が最新であることを確かめ、古ければ更新してから worktree を作る。最新化できないとき（オフラインなど）は、worktree を作らず中止し、理由と次の手順を案内する。確認は配布の形（Claude プラグイン・Codex の clone・このリポジトリ自身）ごとの差を判定の裏側に閉じ込める。順序は「最新化の確認 → 置き場の決定 → 作成」とする。
+変えたいこと: `brw create` / `brw resume` は、worktree を作る前に BRW 自身が最新であることを確かめ、古ければ更新してから worktree を作る。最新化できないとき（オフラインなど）は、worktree を作らず中止し、理由と次の手順を案内する。確認は配布の形（Claude プラグイン・導入先内の BRW 取得物（`.worktree/.brw/runtime/`）・このリポジトリ自身）ごとの差を判定の裏側に閉じ込める。順序は「最新化の確認 → 置き場の決定 → 作成」とする。
 
 あわせて、最新化の確認は BRW 固有の事情から切り離した汎用の仕組み（共通のアーキテクチャ）として作る。BRW 以外の製品でも、開始時に最新かを確かめて古ければ更新する用途に同じ仕組みを使えるようにする。汎用の仕組みは利用する製品を知らず、製品ごとの差（版の取得・更新の手段、案内の文面）は利用側が与える。BRW はその 1 つの利用者であり、他の製品を知らない。
 
@@ -24,7 +24,7 @@ BRW を使う利用者・エージェントが、古い版の BRW で作業場�
   - BRW 以外の個別の製品の改修と、それらの名指し。
 - **Adjacent expectations**:
   - `brw-branch-gate` が、素の Git のブランチ作成を `brw create` に置き換えて実行する。この要件は、置き換えで実行された `brw create` にも同じ確認を課す。置き場の決定と作成の挙動そのものは `brw-branch-gate` が持つ。
-  - BRW の導入の形（Claude のプラグイン、Codex が参照する clone、BRW 自身を開発している作業ツリー）と、その更新手順は既存の導入手順に従う。この要件は更新手順を新しく定めず、更新を自動で実行する振る舞いを定める。
+  - BRW の導入の形（Claude のプラグイン、導入先内の BRW 取得物（`.worktree/.brw/runtime/`）、BRW 自身を開発している作業ツリー）と、その更新手順は既存の導入手順に従う。この要件は更新手順を新しく定めず、更新を自動で実行する振る舞いを定める。
 
 ## Requirements
 
@@ -47,7 +47,7 @@ BRW を使う利用者・エージェントが、古い版の BRW で作業場�
 
 #### Acceptance Criteria
 1. If 確認で実行中の BRW が最新でないと分かった, then the BRW shall 利用者の操作を待たずに、その導入の形に応じた更新を実行する。
-2. The BRW shall 導入の形（Claude のプラグイン、Codex が参照する clone、BRW 自身を開発している作業ツリー）ごとに、現在の版と最新の版の比較と更新を行い、利用者に導入の形を指定させない。
+2. The BRW shall 導入の形（Claude のプラグイン、導入先内の BRW 取得物（`.worktree/.brw/runtime/`）、BRW 自身を開発している作業ツリー）ごとに、現在の版と最新の版の比較と更新を行い、利用者に導入の形を指定させない。
 3. When 更新が成功し、更新後の版で今回の操作を続けられる, the BRW shall 元の操作（引数を含む）を続行する。
 4. If 更新は成功したが、今回の実行には反映されない（更新前の版が動き続けている）, then the BRW shall 作業場所を作らず、再実行を求める案内を表示して中止する。
 5. While 更新が完了していない, the BRW shall ブランチ・worktree・作業の記録を作らない。

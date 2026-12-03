@@ -29,7 +29,7 @@ BRW（branch-release-workflow）の手順書と指示文は、`SKILL.md`（現�
 ## 用語
 
 - **共有本体**: Claude と Codex の両方が読む 1 本の `SKILL.md`。
-- **入口**: エージェントがスキルを使えるようにする経路。Claude は Claude Code のプラグイン、Codex は Git clone と `install-codex` による導入。
+- **入口**: エージェントがスキルを使えるようにする経路。Claude は Claude Code のプラグイン、Codex は [brw-repo-contained](../brw-repo-contained/design.md) の `brw setup` による導入先内への配置。
 - **入口資料**: 入口ごとの導入・更新・確認の手順だけを書いた資料（`references/install-claude.md` と `references/install-codex.md`）。
 - **正本**: ある規則を書く唯一の場所。ほかの場所は正本へのリンクだけを持つ。
 - **移行資料**: 旧版から新版へ移るための手順と、削除された語の対応を 1 か所にまとめた資料。
@@ -68,7 +68,7 @@ BRW（branch-release-workflow）の手順書と指示文は、`SKILL.md`（現�
 
 1. The Claude と Codex shall 同じ `SKILL.md`、同じ `scripts/`、同じ案内文を使う。
 2. The 入口の違い（導入、更新、フックの登録と信頼、作業場所の扱い、入口固有のツールの注意） shall 入口資料（`references/install-claude.md` または `references/install-codex.md`）だけに書く。
-3. The `SKILL.md` shall 入口固有の語（プラグインの導入コマンド、`install-codex`、フックの承認、入口固有のツールの名前）を含まない。
+3. The `SKILL.md` shall 入口固有の語（プラグインや Codex 固有の導入コマンド、フックの承認、入口固有のツールの名前）を含まない。
 4. The 入口資料 shall 同じ見出しの順序（導入、有効化、更新、確認、外し方）で書き、両方を比べられるようにする。
 
 ### Requirement 4: コマンドの記述
@@ -107,7 +107,7 @@ BRW（branch-release-workflow）の手順書と指示文は、`SKILL.md`（現�
 #### Acceptance Criteria
 
 1. The `references/install-claude.md` shall Claude Code のプラグインの導入、リポジトリでの有効化、更新（`claude plugin update`）、フックの確認、EnterWorktree の注意を書く。
-2. The `references/install-codex.md` shall Git clone、`install-codex` による導入、導入先のフック登録、Codex での信頼の承認、linked worktree の `.codex/` の扱い、更新（`git pull --ff-only`）、AGENTS.md に入れる 1 行（`brw guard` の実行）を書く。
+2. The `references/install-codex.md` shall `brw setup` による入口と skill の同梱、初回取得に必要な通信、フック登録と Codex での信頼の承認、linked worktree の `.codex/`、取得物と同梱資料の更新、AGENTS.md に入れる 1 行（導入先の入口から `brw guard` を実行）を書く。
 3. The 導入の手順 shall 宣言ファイル `.branch-release-workflow.json` を作ってリポジトリに commit するところまでを必須として書く。この規則は `SKILL.md` に 1 か所で書き、入口資料はそれを参照する。
 4. The 宣言の項目の一覧 shall `references/config.md` の 1 か所に置き、削除された項目（`preview`・`deploy`）を含めない。
 

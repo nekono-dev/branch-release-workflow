@@ -51,7 +51,7 @@ BRW の手順書を、英語の 1 本の正本に作り直す。`SKILL.md` を C
 - `brw-core-slim` のコマンドの一覧、引数、案内の形、削除の表が変わったとき（手順書の検査の定義を更新する）。
 - `brw-fresh-start` の中止の語が変わったとき（`recovery.md` の表と検査を更新する）。
 - 宣言の項目が増減したとき（`references/config.md` と宣言の例を更新する）。
-- 導入の形（Claude のプラグイン、Codex の clone）が変わったとき（入口資料を更新する）。
+- 導入の形（Claude のプラグイン、Codex のリポジトリ内導入）が変わったとき（入口資料を更新する）。
 
 ## Architecture
 
@@ -238,7 +238,7 @@ tests/selftest.mjs             # 変更: docs-rules を呼び、instructions を
 - `commands` 表は、`brw-core-slim` の一覧（`create`・`resume`・`work`・`pr`・`finish`・`pr-merge`・`check`・`setup`・`guard`）と同じ 9 件だけを載せる。`work` は `start`・`list`・`resume`・`restrict`・`pause`・`ready` の副コマンドを持つ。`resume --all` は `brw-core-slim` の表に無いため載せない（利用者の判断 D5）。
 - 規則の文は、主語（BRW または agent）と動詞を持つ英語の文にする。
 - 内部の段階の名前（`resume-record`・`tidy`・`work-remainder`・`publish`）を書かない。利用者に見える結果（「片付けの後に再開の案内が出る」など）で書く（Requirement 4.4）。
-- 入口固有の語（plugin、`install-codex`、`/hooks`、`EnterWorktree`、`claude plugin`）を書かない（Requirement 3.3）。入口の差は C2 に書く。
+- 入口固有の語（plugin、`--skills-dir`、`/hooks`、`EnterWorktree`、`claude plugin`）を書かない（Requirement 3.3）。入口の差は C2 に書く。
 
 ### C2 入口資料 `install-claude.md`・`install-codex.md`
 
@@ -248,7 +248,7 @@ tests/selftest.mjs             # 変更: docs-rules を呼び、instructions を
 | Requirements | 3.2, 3.4, 6.1, 6.2, 7.2 |
 
 - `install-claude.md`: プラグインの導入（マーケットプレイスの指定）、リポジトリでの有効化、CI での `claude -p --plugin-dir` の利用、更新（`claude plugin update branch-release-workflow@nekono-dev`）、フックの確認、`EnterWorktree` の承認と注意（承認は利用者が行う。新しい worktree を作るのは `brw create` だけ）、無効化（プラグインの無効化）。
-- `install-codex.md`: `git clone`、`scripts/install-codex.mjs --repo <導入先>`、`--skills-dir`、フック登録と `/hooks` での信頼の承認、linked worktree の `.codex/` の扱い（親のフック登録を読むには worktree の `.codex/` が要る。`brw create`・`brw resume` が作る）、更新（`git -C <clone> pull --ff-only`）、AGENTS.md に入れる 1 行（「commit・push・PR の作成の前に `brw guard "<実際のコマンド>"` を実行する」）、外し方（導入先の `.codex/hooks.json` から BRW の定義だけを外す）。
+- `install-codex.md` は [brw-repo-contained](../brw-repo-contained/design.md) の方式に従う。導入先で `brw setup` を実行し、入口・同梱 skill・記録・相対フック登録をコミットする。外部の探索先を明示するときだけ `--skills-dir` を使う。初回取得に必要な通信、`/hooks` での信頼の承認、linked worktree へのコミットの反映と `.codex/` の有効化を説明する。取得物は本体の `.worktree/.brw/runtime/` を共有し、`create` と名前つきの `resume` が更新する。同梱物は `brw check` で確認し `brw setup` でそろえる。AGENTS.md に入れる 1 行では、入口を経由する `brw guard` の実行形を示す。外し方には導入先の `.codex/hooks.json` から BRW の定義だけを外す手順と、旧配置を撤去する場合は一覧を確認して利用者の承認を得る手順を書く。
 - 両資料は、宣言の作成と commit を `SKILL.md` の `declaration-source` へのリンクで参照する。
 - 手動の更新手順は、両資料の「更新」の節の 1 か所にだけ書く（Requirement 7.2）。
 
@@ -271,7 +271,7 @@ tests/selftest.mjs             # 変更: docs-rules を呼び、instructions を
   1. 宣言の移し方: 旧パス `.claude/branch-release-workflow.json` の内容を `.branch-release-workflow.json` へ写し、旧パスを削除する。値を手で確かめる（`brw setup --migrate` は削除された）。旧パスだけの宣言では、Git・GitHub の書き込みが拒否されることを示す。
   2. 削除された宣言の項目の除去: `preview`・`deploy` を宣言から取り除く。
   3. 作業場所の移動: 旧い `.claude/worktrees/` の worktree を `.worktree/` へ移す（手順は `brw-branch-gate` の旧版の手順と同じ。`git worktree move`、ロック時の `unlock`、作り直し）。
-  4. Codex のフック定義の入れ直し: 導入先の `.codex/hooks.json` から、旧版の BRW の定義を外し、`install-codex.mjs --repo` で入れ直す（入口資料へのリンク）。
+  4. Codex のフック定義の入れ直し: 導入先で `brw setup` を再実行し、管理対象の旧い絶対パスの登録を相対登録へ置き換える（入口資料へのリンク）。
   5. プラグインの更新: `claude plugin update`（入口資料へのリンク）。
   6. 削除されたコマンドの対応表（下表）。
   7. 導入済み Ruleset の外し方（下記）。
@@ -330,7 +330,7 @@ Failure { code: string, file: string, line: number | null, detail: string }
 | `budget-over` | `SKILL.md` が 120 行または 10 KB を超える、または `references/*.md` が 150 行を超える | 9.4 |
 | `japanese-in-procedure` | 英語の手順書（`SKILL.md`・`references/*.md`）に、ひらがな・カタカナ・漢字が現れる（`README.md` と `assets/pr-template.ja.md` は対象外） | 2.4, 9.6 |
 | `language-rule-repeated` | 言語の規則（`Japanese` の語を含む文）は `SKILL.md` の `language` 節の 1 か所だけに現れる | 2.2 |
-| `entry-term-in-shared` | `SKILL.md` に入口固有の語（`plugin`、`install-codex`、`/hooks`、`EnterWorktree`、`claude plugin`）が無い | 3.3, 9.7 |
+| `entry-term-in-shared` | `SKILL.md` に入口固有の語（`plugin`、`--skills-dir`、`/hooks`、`EnterWorktree`、`claude plugin`）が無い | 3.3, 9.7 |
 | `entry-heading-order` | `install-claude.md` と `install-codex.md` の `##` 見出しの並び（導入・有効化・更新・確認・外し方の対応）がそろう | 3.4 |
 | `stop-word-mismatch` | `recovery.md` の中止の語の集合が、`scripts/fresh-start/` で定義された語の集合と同じ | 7.1, 7.4 |
 | `output-quoted` | 手順書に、`brw-core-slim` の出力の文言を引用する行（日本語の文を含むコードブロック）が無い（出力の文言の写しを防ぐ） | 2.3 |
