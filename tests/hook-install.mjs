@@ -1,6 +1,5 @@
 // フックの登録と導入状態の検査（brw-enforcement 6.3）の契約テスト。selftest.mjs から呼ばれる。
 // 実際のホストは呼ばず、一時ディレクトリの設定ファイルだけを読み書きする。利用者の ~/.codex や ~/.claude には触れない。
-import { spawnSync } from "node:child_process";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -9,7 +8,6 @@ import { activateWorktree, checkClaudeHooks, installCodexHooks, installWorktreeH
 import { gitOut, mkRepoWithRemote, mkWorktree } from "./support/git-fixture.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const INSTALL = join(root, "scripts/install-codex.mjs");
 const LAUNCHER = join(root, "scripts/agent-hooks.mjs");
 // 空白と引用符を含む実体パス。シェルで 1 語として扱えることを確かめる
 const ODD = "/opt/brw's clone/scripts/agent-hooks.mjs";
@@ -252,22 +250,6 @@ export const runHookInstallChecks = async (eq) => {
     eq("hook-install/3.2 末尾改行のある類似コマンドは管理対象にせず利用者定義を保つ", [m.blocked, m.conflicts.some((c) => c.event === "PreToolUse" && c.kind === "shared-matcher"), m.doc.hooks.PreToolUse[0].hooks.map((h) => h.command)], [null, true, [similar]]);
   }
 
-  // ---- 導入スクリプト（install-codex.mjs --repo）----
-  {
-    const r = plain();
-    const skills = mkdtempSync(join(tmpdir(), "brw-skills-"));
-    const home = mkdtempSync(join(tmpdir(), "brw-home-"));
-    try {
-      // テスト用 HOME で実行し、実際の ~/.codex・~/.agents を変えない
-      const out = spawnSync("node", [INSTALL, "--skills-dir", skills, "--repo", r.dir], { encoding: "utf8", env: { ...process.env, HOME: home, CODEX_HOME: join(home, ".codex") } });
-      eq("hook-install/6.3 install-codex.mjs --repo はスキルのリンクとフックの登録を同時に行う", [out.status, existsSync(codexFile(r.dir))], [0, true]);
-    } finally {
-      r.cleanup();
-      rmSync(skills, { recursive: true, force: true });
-      rmSync(home, { recursive: true, force: true });
-    }
-  }
-
   // ---- 利用者の類似コマンドは自分の定義と取り違えない（指摘 1）----
   {
     const r = plain();
@@ -335,19 +317,13 @@ export const runHookInstallChecks = async (eq) => {
   }
   {
     const r = plain();
-    const skills = mkdtempSync(join(tmpdir(), "brw-skills-"));
-    const home = mkdtempSync(join(tmpdir(), "brw-home-"));
     try {
       const text = JSON.stringify({ hooks: { PreToolUse: [null] } });
       writeRaw(r.dir, text);
       const res = installCodexHooks({ repoDir: r.dir, launcherPath: LAUNCHER });
       eq("hook-install/6.3 形の崩れたファイルは衝突として書き換えない", [res.status, res.reasonCode, readFileSync(codexFile(r.dir), "utf8") === text], ["conflict", "shape-mismatch", true]);
-      const out = spawnSync("node", [INSTALL, "--skills-dir", skills, "--repo", r.dir], { encoding: "utf8", env: { ...process.env, HOME: home, CODEX_HOME: join(home, ".codex") } });
-      eq("hook-install/6.3 install-codex --repo は形の崩れた定義でもスタックトレースを出さず exit 1 で止まり、書き換えない", [out.status, out.stderr.includes("    at "), out.stderr.includes("形が想定と違います"), readFileSync(codexFile(r.dir), "utf8") === text], [1, false, true, true]);
     } finally {
       r.cleanup();
-      rmSync(skills, { recursive: true, force: true });
-      rmSync(home, { recursive: true, force: true });
     }
   }
 

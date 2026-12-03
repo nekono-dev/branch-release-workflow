@@ -369,7 +369,7 @@ function localRoute({ h, event, reg, commandHooks, codexTrust, launcher, pluginR
   if (reg.status === "unsupported") return L("unsupported", reg.reasonCode, reg.reason);
   if (reg.missing.has(event)) {
     const code = reg.missing.get(event);
-    if (code === WORKTREE_NOT_REGISTERED) return L("not-installed", code, "この worktree に .codex/ ディレクトリが無いため、親チェックアウトの登録は読まれません。brw create・brw resume で作り直すか、install-codex.mjs --repo <この worktree> で有効化してください。");
+    if (code === WORKTREE_NOT_REGISTERED) return L("not-installed", code, "この worktree に .codex/ ディレクトリが無いため、親チェックアウトの登録は読まれません。brw create・brw resume で作り直すか、この worktree で brw setup を実行してください。");
     return L("not-installed", code, code === "not-installed" ? "フックが導入されていません。導入を実行してください。" : "このイベントの登録がありません。導入をやり直してください。");
   }
   // 未承認と分かっている Codex は、応答の確認より先に未信頼と表示する（承認までは読み込まれない）

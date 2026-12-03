@@ -98,7 +98,7 @@ node tests/real-env/host-events.mjs --reset-counter      # 呼び出し回数の
 - **linked worktree（訂正済み）**: 当初の観測（worktree に `.codex` が無いと親の登録が届かない）を、Codex の `hooks/list`（モデルを呼ばず、cwd ごとに実際に読み込むフックを返す app-server の API）で詳しく調べた。
   - linked worktree は、**親（本体）チェックアウトの `.codex/hooks.json` を読む**。ただし worktree 自身に **`.codex/` ディレクトリがあるときだけ**（空でもよい）。無ければ、親が登録済みでもフックは 1 件も届かない。
   - worktree 側の `.codex/hooks.json` の中身は読まれない（独自の Stop 定義を置いても一覧に出ない）。登録と信頼（`trustStatus`）は親の hooks.json に結び付き、worktree ごとの承認は要らない。
-  - 対応: `brw create`・`brw resume` が作る worktree に、親に BRW の登録があるとき `.codex/`（印のファイル付き）を作って有効化し、共通の `info/exclude` に `.codex/` を足す。`install-codex.mjs --repo <worktree>` も同様に有効化する。診断は、親が登録済みでも `.codex/` の無い worktree を `not-installed`（`worktree-not-registered`）と表示する。
+  - 対応: `brw create`・`brw resume` が作る worktree に、親に BRW の登録があるとき `.codex/`（印のファイル付き）を作って有効化し、共通の `info/exclude` に `.codex/` を足す。手作業で作った worktree は、その worktree から `brw setup` を実行して有効化する。診断は、親が登録済みでも `.codex/` の無い worktree を `not-installed`（`worktree-not-registered`）と表示する。
   - 実機（X6）: `brw create` が有効化した worktree では親の登録のフックが届き、`restrict --no-push` の作業の `git push` と `gh pr merge` が deny された。`.codex/` の無い worktree はフック 0 件で push・merge がそのまま実行された。診断（有効化した worktree: 信頼済み active・未信頼 untrusted、無い worktree: not-installed[worktree-not-registered]）と一致した。
 - **PermissionRequest**: `codex exec`（非対話）では、承認を要する実行（権限の昇格の要求）をモデルが行わず、PermissionRequest は 1 件も届かなかった。allow の応答の実到達は未観測（対話の TUI が必要）。`approval_policy = "untrusted"` は 0.167 では使えない。
 - **サンドボックス**: Codex の workspace-write では `.git` が書き込み禁止で、`brw work start` が状態ファイル（`.git/brw/work`）を作れず失敗した。検証では状態の保存先だけを `--add-dir` で書き込み可にした。実運用では書き込みの承認（権限の昇格）が要る。

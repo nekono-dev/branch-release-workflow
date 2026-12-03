@@ -210,21 +210,6 @@ const newSetup = mkRepo("develop", null);
 writeFileSync(join(newSetup, ".branch-release-workflow.json"), JSON.stringify(cfg));
 eq("branch-guard/AC-12 未登録の共通宣言で worktree を作成できる", run(newSetup, "create", "shared-setup").status, 0);
 eq("branch-guard/AC-12 共通宣言は新規 worktree へ移される", existsSync(join(newSetup, ".worktree/dev-shared-setup/.branch-release-workflow.json")), true);
-const skillsDir = mkdtempSync(join(tmpdir(), "brw-skills-"));
-const install = () => spawnSync("node", [join(root, "scripts/install-codex.mjs"), "--skills-dir", skillsDir], { encoding: "utf8" });
-eq("branch-guard/AC-13 Codex skill をリンクできる", install().status, 0);
-eq("branch-guard/AC-13 Codex skill の再導入は成功する", install().status, 0);
-eq("branch-guard/AC-13 リンクから本体を読める", readFileSync(join(skillsDir, "branch-release-workflow/SKILL.md"), "utf8"), readFileSync(join(root, "SKILL.md"), "utf8"));
-const linkedCli = join(skillsDir, "branch-release-workflow/scripts/brw.mjs");
-const linkedGuard = spawnSync("node", [linkedCli, "guard", "git push origin HEAD:main"], { cwd: shared, encoding: "utf8" });
-eq("branch-guard/AC-13 リンク経由の CLI が保護ブランチへの push を拒否する", linkedGuard.status, 1);
-eq("branch-guard/AC-13 リンク経由の CLI が判定結果を表示する", linkedGuard.stdout.includes("[deny]"), true);
-rmSync(join(skillsDir, "branch-release-workflow"));
-mkdirSync(join(skillsDir, "branch-release-workflow"));
-writeFileSync(join(skillsDir, "branch-release-workflow/keep"), "keep");
-eq("branch-guard/AC-13 Codex の既存の別の導入先を上書きしない", install().status, 1);
-eq("branch-guard/AC-13 既存の内容を維持する", readFileSync(join(skillsDir, "branch-release-workflow/keep"), "utf8"), "keep");
-
 // ---- branch-guard ----
 eq("branch-guard/AC-1 作業ブランチが空の宣言は不正", validateConfig({ workBranches: [], protectedBranches: [] }).length, 1);
 eq("branch-guard/AC-1 不正な宣言ファイルは読み込みでエラー", typeof loadConfig(badCfg).error, "string");

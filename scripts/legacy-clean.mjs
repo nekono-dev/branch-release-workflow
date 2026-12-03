@@ -12,6 +12,8 @@ const GIT_ENV = {
 for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"]) delete GIT_ENV[key];
 
 const itemFor = (path, kind, brwOwned, reason) => ({ path, kind, brwOwned, ...(reason ? { reason } : {}) });
+const BROKEN_LAUNCHER_REASON = "BRW を指す launcher ですが参照先が無いため壊れています";
+export const isBrokenOwnedLauncher = (item) => item?.kind === "launcher" && item.brwOwned === true && item.reason === BROKEN_LAUNCHER_REASON;
 const pathsFor = (home) => {
   const root = resolve(home);
   return {
@@ -182,7 +184,7 @@ const inspectLauncher = (path, root, clonePath, cloneItem) => {
   const reference = launcherReference(text, root);
   if (!reference) return itemFor(path, "launcher", false, "BRW の既定 launcher 形式と確認できません");
   const refStat = statOf(reference);
-  if (!refStat) return itemFor(path, "launcher", true, "BRW を指す launcher ですが参照先が無いため壊れています");
+  if (!refStat) return itemFor(path, "launcher", true, BROKEN_LAUNCHER_REASON);
   if (refStat.error || refStat.isSymbolicLink() || !refStat.isFile()) return itemFor(path, "launcher", false, "launcher の参照先が通常ファイルではありません");
   if (resolve(reference) !== resolve(join(clonePath, "scripts/brw.mjs"))) return itemFor(path, "launcher", false, "launcher の参照先が既定の BRW clone と一致しません");
   if (!cloneItem?.brwOwned) return itemFor(path, "launcher", false, "launcher の参照先が公式 BRW clone と確認できません");
@@ -203,10 +205,12 @@ export function cleanLegacy({ home, approved }) {
   const removed = [];
   const removalOrder = { launcher: 0, "skill-link": 1, clone: 2 };
   for (const item of [...firstScan].sort((a, b) => removalOrder[a.kind] - removalOrder[b.kind])) {
-    if (!item.brwOwned || item.reason) continue;
+    const brokenLauncher = isBrokenOwnedLauncher(item);
+    if (!item.brwOwned || (item.reason && !brokenLauncher)) continue;
     // 削除の直前に、所有物であることと実体が変わっていないことを確認する。
     const current = detectLegacy({ home }).find((candidate) => candidate.path === item.path && candidate.kind === item.kind);
-    if (!current?.brwOwned || current.reason) continue;
+    const currentBrokenLauncher = isBrokenOwnedLauncher(current);
+    if (!current?.brwOwned || (current.reason && !currentBrokenLauncher)) continue;
     try {
       const statBefore = lstatSync(item.path);
       if (item.kind === "clone") {
@@ -218,7 +222,8 @@ export function cleanLegacy({ home, approved }) {
       } else {
         const expected = item.kind === "skill-link" ? "skill-link" : "launcher";
         const latest = detectLegacy({ home }).find((candidate) => candidate.path === item.path && candidate.kind === expected);
-        if (!latest?.brwOwned || latest.reason) continue;
+        const latestBrokenLauncher = isBrokenOwnedLauncher(latest);
+        if (!latest?.brwOwned || (latest.reason && !latestBrokenLauncher)) continue;
         const statNow = lstatSync(item.path);
         if (statBefore.dev !== statNow.dev || statBefore.ino !== statNow.ino) continue;
         rmSync(item.path, { force: false });

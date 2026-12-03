@@ -111,7 +111,7 @@ function setupWorkspaces(host) {
   for (const d of [main, dev]) {
     if (host === "claude") { mkdirSync(join(d, ".claude"), { recursive: true }); writeFileSync(join(d, ".claude/settings.json"), `${JSON.stringify(claudeSettings, null, 2)}\n`); }
     if (host === "codex") {
-      // 登録は install-codex.mjs --repo と同じ installCodexHooks。ランチャーだけ記録用ラッパーにする（同じ引数の形 <host> <イベント>）
+      // 登録部品のイベント形式を使う。ランチャーだけ記録用ラッパーにする（同じ引数の形 <host> <イベント>）
       // 毎回作り直す（記録用ラッパーは BRW 自身の定義と見なされないため、再登録すると重複するのを避ける）
       rmSync(join(d, ".codex/hooks.json"), { force: true });
       const r = installCodexHooks({ repoDir: d, launcherPath: LOGGER });

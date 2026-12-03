@@ -1,8 +1,9 @@
 // CLI の使い方の誤りと注意の表示（brw-prune 5.2）の試験。selftest.mjs から呼ばれる。
 // 削除したサブコマンド・オプションが終了コード 2 になること、作成と再開の出力にプレビューの語が無いこと、
-// check が配備・provider の検査を出さず、読み捨ての注意を 1 行だけ出すこと、setup が GitHub へ通信しないことを確かめる。
-// 実際の scripts/brw.mjs を子プロセスで起動し、一時リポジトリ（ローカルの bare origin）で行う。GitHub へは通信しない（偽の gh で観測する）。
+// check が配備・provider の検査を出さず、読み捨ての注意を 1 行だけ出すこと、setup が GitHub API を呼ばないことを確かめる。
+// 実際の scripts/brw.mjs を子プロセスで起動し、一時リポジトリとローカル BRW bare で行う。GitHub API は呼ばない（偽 gh で観測する）。
 import { brwEntry } from "./support/brw-entry.mjs";
+import { brwDist } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -53,10 +54,13 @@ export const runPruneCliChecks = async (eq) => {
   const bin = join(sandbox, "bin");
   mkdirSync(home);
   mkdirSync(bin);
+  const dist = brwDist();
+  const globalGit = join(sandbox, "gitconfig");
+  writeFileSync(globalGit, `[url "${dist.origin}"]\n\tinsteadOf = https://github.com/nekono-dev/branch-release-workflow.git\n`);
   writeFileSync(join(bin, "gh"), `#!/bin/sh\nexec node "${SHIM}" "$@"\n`, { mode: 0o755 });
   writeFileSync(join(sandbox, "gh-cfg.json"), JSON.stringify({ scenario: "success", routes: {} }));
   const brw = (cwd, args, ghLog = join(sandbox, "unused.log")) =>
-    spawnSync("node", [BRW, ...args], { cwd, encoding: "utf8", env: envOf(home, bin, ghLog) });
+    spawnSync("node", [BRW, ...args], { cwd, encoding: "utf8", env: { ...envOf(home, bin, ghLog), GIT_CONFIG_GLOBAL: globalGit } });
 
   try {
     // ---- 1. 削除したサブコマンドと --ruleset は終了コード 2 ----
@@ -103,11 +107,11 @@ export const runPruneCliChecks = async (eq) => {
       eq("prune/6.1 旧い項目を含む宣言でも brw check の終了コードは 0", ck.status, 0);
     });
 
-    // ---- 4. setup は GitHub へ通信しない（偽 gh の要求が 0 回） ----
+    // ---- 4. setup は GitHub API を呼ばない（取得物は local bare へ remap、偽 gh の要求が 0 回） ----
     withDevelop(WITH, (r) => {
       const setupLog = join(sandbox, "setup-gh.log");
       const s = brw(r.dir, ["setup"], setupLog);
-      eq("prune/5.2 brw setup は終了コード 0 で、GitHub への要求が 0 回", [s.status, ghCallsOf(setupLog)], [0, 0]);
+      eq("prune/5.2 brw setup は local 配布物で成功し、GitHub API の要求が 0 回", [s.status, ghCallsOf(setupLog)], [0, 0]);
 
       // 対照: 同じ置き方で偽 gh を直接呼ぶと要求が残る（観測が有効であることを示す）
       const controlLog = join(sandbox, "control-gh.log");

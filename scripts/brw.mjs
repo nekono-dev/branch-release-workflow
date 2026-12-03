@@ -17,7 +17,7 @@
 //   pr-merge <PR 番号>         取り込み先が恒常的な分岐元の PR を、利用者の端末で確認してから squash でマージする（エージェントからは実行できない）。終了コード: 0 マージ済み、1 実行せず・失敗、2 使い方
 //   check [--branches-only]    宣言・workflow の整合検査を出す。続けてフックの稼働を経路ごとに表示する（--branches-only は宣言と分岐の整合だけを見る）
 //                              終了コード: 0 問題なし、1 宣言・整合の誤り（フックの状態は終了コードに含めない）
-//   setup                      導入: フックを登録する（引数は取らない）
+//   setup [--skills-dir <dir> | --clean-legacy [--yes]] 導入、または旧配置の片付け
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -223,7 +223,7 @@ function hooksForWorktree(parent, wt) {
   try {
     const r = installWorktreeHooks({ parentDir: parent, worktreeDir: wt });
     if (r.status === "skipped") return;
-    if (r.status === "failed") console.log(`注意: この worktree の .codex/ を作れず、Codex のフックが読まれない可能性があります。install-codex.mjs --repo ${wt} で確認してください。`);
+    if (r.status === "failed") console.log(`注意: この worktree の .codex/ を作れず、Codex のフックが読まれない可能性があります。${BRW_RUN} setup を実行してください。`);
     else console.log("Codex のフックをこの worktree で有効にしました（親チェックアウトの登録を読みます）。親で /hooks の承認が済んでいなければ、承認するまで読み込まれません（承認は親と共通）。");
   } catch (error) {
     console.log(`注意: この worktree の Codex フックの有効化に失敗しました: ${error.message}`);

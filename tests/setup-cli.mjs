@@ -1,17 +1,17 @@
 // 導入・移行と使い方の誤りの契約テスト（brw-prune 3.3）。selftest.mjs から呼ばれる。
-// 残す振る舞い: フックの導入と再導入、フックの状態の表示、--ruleset・--migrate・--keep-confirm の使い方の誤り（終了コード 2）、--branches-only の表示。
-// 一時リポジトリだけを使い、GitHub へは通信しない。CODEX_HOME は空の一時ディレクトリへ向ける。利用者の ~/.codex・~/.claude には触れない。
-import { brwEntry } from "./support/brw-entry.mjs";
+// setup/check/clean-legacy の統合、フック状態の表示、使い方の誤り（終了コード 2）を確認する。
+// 一時リポジトリと HOME だけを使う。統合 setup の取得元は一時 bare に remap し、利用者の ~/.codex・~/.claude には触れない。
+import { brwDist, brwEntry } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ghEnv } from "../scripts/github-client.mjs";
+import { installCodexHooks } from "../scripts/hook-install.mjs";
 import { gitOut, mkRepoWithRemote } from "./support/git-fixture.mjs";
 
-// scripts/setup-cli.mjs が無い間も失敗として数えられるよう、名前が無くても落ちない形にする
-const cli = await import("../scripts/setup-cli.mjs").catch(() => ({}));
+const cli = await import("../scripts/setup-cli.mjs");
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const BRW = brwEntry();
 const CONFIG = { workBranches: ["dev/*"], protectedBranches: ["main"], baseBranch: "develop", baseBranches: ["release"] };
@@ -34,7 +34,12 @@ const setupRun = async (dir, args, extra = {}) => {
   const out = [];
   const err = [];
   const code = await cli.runSetup(args, {
-    cwd: dir, io: { out: (s) => out.push(s), err: (s) => err.push(s) }, codexHome: NO_CODEX, pluginRoot: ROOT, diagnose: STUB_DIAG, ...extra,
+    cwd: dir, io: { out: (s) => out.push(s), err: (s) => err.push(s) }, codexHome: NO_CODEX, home: NO_CODEX, pluginRoot: ROOT, diagnose: STUB_DIAG,
+    install: async ({ repoDir }) => {
+      const r = installCodexHooks({ repoDir, launcherPath: join(ROOT, "scripts/agent-hooks.mjs"), featuresText: "" });
+      return { written: r.changes.length ? [".codex/hooks.json"] : [], hooks: r.status, notes: [] };
+    },
+    ...extra,
   });
   return { code, text: [...out, ...err].join("\n"), out: out.join("\n"), err: err.join("\n") };
 };
@@ -44,7 +49,7 @@ const checkRun = async (dir, extra = {}) => {
   const out = [];
   const err = [];
   const code = await cli.runStateCheck(dir, {
-    cwd: dir, io: { out: (s) => out.push(s), err: (s) => err.push(s) }, codexHome: NO_CODEX, pluginRoot: ROOT, diagnose: STUB_DIAG, ...extra,
+    cwd: dir, io: { out: (s) => out.push(s), err: (s) => err.push(s) }, codexHome: NO_CODEX, home: NO_CODEX, pluginRoot: ROOT, diagnose: STUB_DIAG, ...extra,
   });
   return { code, text: [...out, ...err].join("\n") };
 };
@@ -57,6 +62,10 @@ const ghRepo = (config) => {
 };
 
 const codexHooksOf = (dir) => join(dir, ".codex", "hooks.json");
+const filesUnder = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+  const path = join(dir, entry.name);
+  return entry.isDirectory() ? filesUnder(path) : [path];
+});
 
 export const runSetupCliChecks = async (eq) => {
   if (!cli.runSetup || !cli.runStateCheck) {
@@ -64,6 +73,10 @@ export const runSetupCliChecks = async (eq) => {
     cleanupAll();
     return;
   }
+  eq("setup/5.1 setup は引数なしを導入として受理する", cli.parseSetupArgs([]), { mode: "install" });
+  eq("setup/5.1 --skills-dir は探索先を 1 件受理する", cli.parseSetupArgs(["--skills-dir", "/tmp/skills"]), { mode: "install", skillsDir: "/tmp/skills" });
+  eq("setup/5.1 --clean-legacy と --yes を受理する", cli.parseSetupArgs(["--clean-legacy", "--yes"]), { mode: "clean", approved: true });
+  eq("setup/5.1 複数モードや余分な引数は拒否する", [cli.parseSetupArgs(["--skills-dir", "/tmp/s", "--yes"]).error, cli.parseSetupArgs(["--clean-legacy", "--skills-dir", "/tmp/s"]).error], [true, true]);
 
   // ---- 旧パスの宣言（移行は削除した。旧パスの扱いは brw-core-slim 6.x が担当） ----
   {
@@ -111,6 +124,58 @@ export const runSetupCliChecks = async (eq) => {
       eq("setup/7.3 brw setup --ruleset on は使い方の誤り（終了コード 2）で、フックも登録しない", [res.code, existsSync(codexHooksOf(r.dir))], [2, false]);
     } finally { r.cleanup(); }
   }
+  {
+    const r = ghRepo(CONFIG);
+    try {
+      const failed = await setupRun(r.dir, [], { install: async () => { throw Object.assign(new Error("fixture failure"), { written: ["first-file"] }); } });
+      eq("setup/5.1 途中失敗は既に書いたファイルとエラーを表示する", [failed.code, failed.text.includes("first-file"), failed.text.includes("fixture failure")], [1, true, true]);
+    } finally { r.cleanup(); }
+  }
+
+  // ---- 統合 CLI: 実際の brw setup/check/clean-legacy をローカル配布元で実行 ----
+  {
+    const dist = brwDist();
+    const root = mkdtempSync(join(tmpdir(), "brw-setup-global-git-"));
+    const home = join(root, "home");
+    const globalGit = join(root, "gitconfig");
+    const externalSkills = join(root, "explicit-skills");
+    const pluginFiles = [join(ROOT, "hooks/hooks.json"), ...filesUnder(join(ROOT, ".claude-plugin"))];
+    const pluginBytes = pluginFiles.map((file) => readFileSync(file));
+    mkdirSync(home);
+    writeFileSync(globalGit, `[url "${dist.origin}"]\n\tinsteadOf = https://github.com/nekono-dev/branch-release-workflow.git\n`);
+    const r = ghRepo(CONFIG);
+    const cliEnv = { ...process.env, HOME: home, CODEX_HOME: join(home, ".codex"), GIT_CONFIG_GLOBAL: globalGit, GIT_CONFIG_NOSYSTEM: "1" };
+    const cliRun = (args) => spawnSync("node", [BRW, ...args], { cwd: r.dir, env: cliEnv, encoding: "utf8" });
+    try {
+      const setup = cliRun(["setup"]);
+      const setupText = setup.stdout + setup.stderr;
+      eq("setup/5.1 setup は配布物・skill・hooks を導入し、書き込み先と信頼承認を表示する", [setup.status, setup.error?.code ?? null, existsSync(join(r.dir, ".agent-hooks/branch-release-workflow/launch.mjs")), existsSync(join(r.dir, ".agents/skills/branch-release-workflow/SKILL.md")), setupText.includes("書き込みました:"), setupText.includes("信頼")], [0, null, true, true, true, true]);
+      const launch = spawnSync("node", [join(r.dir, ".agent-hooks/branch-release-workflow/launch.mjs"), "brw", "guard", "git push origin HEAD:main"], { cwd: r.dir, env: cliEnv, encoding: "utf8" });
+      eq("setup/5.1 導入先内 launcher から brw guard が配布物へ転送される", [launch.status, (launch.stdout + launch.stderr).includes("[deny]")], [1, true]);
+      eq("setup/5.1 既定導入は HOME に書かない", existsSync(join(home, ".agents")), false);
+      const hooks = readFileSync(codexHooksOf(r.dir), "utf8");
+      const again = cliRun(["setup"]);
+      eq("setup/5.1 再実行は同じ hook 登録を保持する", [again.status, readFileSync(codexHooksOf(r.dir), "utf8") === hooks], [0, true]);
+      const linked = cliRun(["setup", "--skills-dir", externalSkills]);
+      eq("setup/5.1 --skills-dir は導入先 skill への明示リンクを作る", [linked.status, existsSync(join(externalSkills, "branch-release-workflow")), (linked.stdout + linked.stderr).includes("リンクを作成")], [0, true, true]);
+      eq("setup/5.1 外部 skill リンク先には SKILL と references だけを公開する", [existsSync(join(externalSkills, "branch-release-workflow/SKILL.md")), existsSync(join(externalSkills, "branch-release-workflow/references")), existsSync(join(externalSkills, "branch-release-workflow/scripts"))], [true, true, false]);
+      const invalid = cliRun(["setup", "--skills-dir"]);
+      eq("setup/5.1 setup の不正な引数は終了コード 2", invalid.status, 2);
+      const check = cliRun(["check"]);
+      eq("setup/5.1 check は導入状態を検査し、問題と修正コマンドを表示する", [check.status, (check.stdout + check.stderr).includes(".gitignore"), (check.stdout + check.stderr).includes("printf")], [0, true, true]);
+      const launcher = join(home, ".local/bin/brw");
+      mkdirSync(join(home, ".local/bin"), { recursive: true });
+      writeFileSync(launcher, `#!/bin/sh\nexec node "${join(home, ".local/share/branch-release-workflow/scripts/brw.mjs")}" "$@"\n`);
+      const listed = cliRun(["setup", "--clean-legacy"]);
+      eq("setup/5.1 clean-legacy は終了コード 0 で検出理由と明示承認の手順を出す", [listed.status, (listed.stdout + listed.stderr).includes(launcher), (listed.stdout + listed.stderr).includes("検出理由"), (listed.stdout + listed.stderr).includes("--yes"), existsSync(launcher)], [0, true, true, true, true]);
+      const removed = cliRun(["setup", "--clean-legacy", "--yes"]);
+      eq("setup/5.1 --yes は期待された壊れた BRW launcher だけを撤去する", [removed.status, existsSync(launcher), (removed.stdout + removed.stderr).includes("撤去しました")], [0, false, true]);
+      eq("setup/5.1 hooks/hooks.json と .claude-plugin 定義を byte-for-byte 保持する", pluginFiles.every((file, index) => readFileSync(file).equals(pluginBytes[index])), true);
+    } finally {
+      r.cleanup();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
 
   // ---- 状態の表示（brw check の追加節） ----
   {
@@ -126,21 +191,19 @@ export const runSetupCliChecks = async (eq) => {
     const r = ghRepo(CONFIG);
     try {
       const out = [];
-      const code = await cli.runStateCheck(r.dir, { cwd: r.dir, io: { out: (s) => out.push(s), err: (s) => out.push(s) }, codexHome: NO_CODEX, pluginRoot: ROOT });
+      const code = await cli.runStateCheck(r.dir, { cwd: r.dir, io: { out: (s) => out.push(s), err: (s) => out.push(s) }, codexHome: NO_CODEX, home: NO_CODEX, pluginRoot: ROOT });
       eq("check/7.3 実際のフック診断の結果を経路ごとに表示する（子プロセスで確かめる）", [code, out.join("\n").includes("PreToolUse")], [0, true]);
     } finally { r.cleanup(); }
   }
 
-  // ---- 実際の CLI（brw.mjs）の配線。非対話で、フック・使い方の誤り・--branches-only だけを確かめる ----
+  // ---- 実際の CLI（brw.mjs）の配線。setup の使い方の誤りと --branches-only を確かめる ----
   {
     const r = ghRepo(CONFIG);
     try {
-      const env = { ...process.env, CODEX_HOME: NO_CODEX };
-      const s = spawnSync("node", [BRW, "setup"], { cwd: r.dir, env, encoding: "utf8" });
-      eq("setup/7.3 brw setup は非対話でフックを導入し、終了コード 0 で、Ruleset の案内を出さない（実際の CLI の配線）", [s.status, (s.stdout + s.stderr).includes("--ruleset")], [0, false]);
+      const env = { ...process.env, HOME: NO_CODEX, CODEX_HOME: NO_CODEX };
       const u = spawnSync("node", [BRW, "setup", "--ruleset", "on"], { cwd: r.dir, env, encoding: "utf8" });
       const m = spawnSync("node", [BRW, "setup", "--migrate"], { cwd: r.dir, env, encoding: "utf8" });
-      eq("setup/7.3 brw setup --migrate は削除済みの使い方の誤り（終了コード 2）", m.status, 2);
+      eq("setup/7.3 brw setup --migrate は未対応引数で終了コード 2", m.status, 2);
       eq("setup/7.3 brw setup --ruleset on は使い方の誤り（終了コード 2）", u.status, 2);
       const c = spawnSync("node", [BRW, "check", "--ruleset"], { cwd: r.dir, env, encoding: "utf8" });
       eq("check/7.3 brw check --ruleset は使い方の誤り（終了コード 2）", c.status, 2);

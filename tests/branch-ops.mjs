@@ -2,14 +2,13 @@
 // 一時リポジトリと bare remote で create・resume・merge・finish を実行する。GitHub には接続しない。
 import { brwEntry } from "./support/brw-entry.mjs";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { decide } from "../scripts/decide.mjs";
 import { installCodexHooks } from "../scripts/hook-install.mjs";
 import { diagnoseHooks } from "../scripts/hook-diagnose.mjs";
-import { realpathSync } from "node:fs";
 import { gitOut, mkRepoWithRemote, mkWorktree } from "./support/git-fixture.mjs";
 
 const BRW = brwEntry();
@@ -149,7 +148,6 @@ export const runBranchOpsChecks = async (eq) => {
 
   // ---- worktree ごとの Codex フック登録（8.4: Codex は worktree で親の .codex を読まない）----
   {
-    const launcher = realpathSync(join(dirname(BRW), "agent-hooks.mjs"));
     const codexHome = mkdtempSync(join(tmpdir(), "brw-codexhome-"));
     const env = { CODEX_HOME: codexHome };
     const t = mkTeam();
@@ -157,7 +155,7 @@ export const runBranchOpsChecks = async (eq) => {
       // 親に登録が無いときは何もしない
       const plain = brw(t.dir, ["create", "plain"], env);
       eq("branch-ops/8.4 親に Codex の登録が無ければ、create は worktree に .codex/ を作らない", [plain.status, existsSync(join(t.dir, ".worktree/dev-plain/.codex"))], [0, false]);
-      installCodexHooks({ repoDir: t.dir, launcherPath: launcher });
+      installCodexHooks({ repoDir: t.dir });
       const made = brw(t.dir, ["create", "hooked"], env);
       const wt = join(t.dir, ".worktree/dev-hooked");
       const wtd = (trust) => diagnoseHooks({ pluginRoot: dirname(dirname(BRW)), codexRepoDir: wt, host: "codex", codexTrust: trust, env: {} }).routes.filter((x) => x.environment === "local").map((x) => x.status);

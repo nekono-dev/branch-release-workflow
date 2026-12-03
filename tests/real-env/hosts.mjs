@@ -26,11 +26,11 @@ for (const [name, cmd] of [["claude", "claude"], ["codex", "codex"]]) {
 }
 
 console.log("\n== (a) Codex のプロジェクトフック導入（一時 HOME・CODEX_HOME）==");
-const inst = run("node", [join(BRW_ROOT, "scripts/install-codex.mjs"), "--skills-dir", join(home, ".agents/skills"), "--repo", clone], { env: childEnv });
+const inst = run("node", [join(BRW_ROOT, "scripts/brw.mjs"), "setup", "--skills-dir", join(home, ".agents/skills")], { cwd: clone, env: childEnv });
 console.log(inst.out.trim().split("\n").map((l) => `  ${l}`).join("\n"));
 if (inst.code !== 0) { console.error(inst.err); process.exit(1); }
 // 再実行しても変更なし（冪等）で、未信頼のまま残ることを確認する
-const again = run("node", [join(BRW_ROOT, "scripts/install-codex.mjs"), "--skills-dir", join(home, ".agents/skills"), "--repo", clone], { env: childEnv });
+const again = run("node", [join(BRW_ROOT, "scripts/brw.mjs"), "setup", "--skills-dir", join(home, ".agents/skills")], { cwd: clone, env: childEnv });
 console.log(`  再実行: ${again.out.split("\n").find((l) => l.startsWith("Codex hooks")) ?? again.err.trim()}`);
 const installed = /Codex hooks: (\w+)/.exec(inst.out)?.[1];
 if (!["untrusted", "registered"].includes(installed ?? "")) { console.error("導入の結果が想定と違います"); process.exit(1); }

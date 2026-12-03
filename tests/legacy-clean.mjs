@@ -147,4 +147,30 @@ try {
   rmSync(temp5, { recursive: true, force: true });
 }
 
+const temp6 = mkdtempSync(join(tmpdir(), "brw-legacy-launcher-"));
+const home6 = join(temp6, "home");
+mkdirSync(home6);
+try {
+  const bin = join(home6, ".local/bin");
+  mkdirSync(bin, { recursive: true });
+  const broken = join(bin, "brw");
+  writeFileSync(broken, `#!/bin/sh\nexec node "${join(home6, ".local/share/branch-release-workflow/scripts/brw.mjs")}" "$@"\n`);
+  const ambiguous = join(bin, "brw-other");
+  writeFileSync(ambiguous, "#!/bin/sh\necho keep\n");
+  const discovered = detectLegacy({ home: home6 });
+  assert.equal(discovered.some((item) => item.path === broken && item.brwOwned && /参照先が無い/.test(item.reason ?? "")), true);
+  const cleaned = cleanLegacy({ home: home6, approved: true });
+  assert.deepEqual(cleaned.removed, [broken]);
+  assert.equal(existsSync(broken), false, "an approved, positively identified broken launcher is removable");
+  assert.equal(readFileSync(ambiguous, "utf8"), "#!/bin/sh\necho keep\n", "ambiguous entries remain untouched");
+  writeFileSync(broken, "#!/bin/sh\necho user launcher\n");
+  const ambiguousAtExpectedPath = detectLegacy({ home: home6 }).find((item) => item.path === broken);
+  assert.equal(ambiguousAtExpectedPath?.brwOwned, false);
+  const preserved = cleanLegacy({ home: home6, approved: true });
+  assert.equal(preserved.removed.includes(broken), false);
+  assert.equal(readFileSync(broken, "utf8"), "#!/bin/sh\necho user launcher\n", "an ambiguous entry at the expected path remains untouched");
+} finally {
+  rmSync(temp6, { recursive: true, force: true });
+}
+
 console.log("legacy-clean: all checks passed");
