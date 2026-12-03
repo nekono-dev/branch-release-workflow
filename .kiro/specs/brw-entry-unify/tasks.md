@@ -60,7 +60,7 @@
   - _Requirements: 6.4_
   - _Blocked: 旧文面を消すと 5.2 まで残る instructions 試験が失敗する。旧試験を置き換える順序の判断が必要。_
 
-- [ ] 3.3 (P) 中止の語と復旧の資料 `references/recovery.md` を作る
+- [x] 3.3 (P) 中止の語と復旧の資料 `references/recovery.md` を作る
   - `stop-words` 表（語、意味、次の手順）と、`restore` の節（特定の作業の push・PR の禁止の記録、宣言の確認省略を止める方法、フックを外す方法）を英語で書く。手動の更新は入口資料へのリンクにする（完了の判定: 表に 7 語が載り、2.4 の一致の検査が通る。手動の更新の手順が入口資料以外に無い）
   - _Boundary: C3_
   - _Requirements: 7.1, 7.2, 7.3_
