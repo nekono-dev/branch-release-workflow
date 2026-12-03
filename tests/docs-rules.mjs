@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 const REQUIRED_FILES = [
@@ -501,4 +502,129 @@ export function checkDocs(root) {
   checkStopWords(root, docs, failures);
   checkEntryHeadingOrder(docs, failures);
   return { ok: failures.length === 0, failures };
+}
+
+const FIXTURE_ABORT_CODES = [
+  "invalid-profile", "unknown-form", "unknown-current", "unknown-latest",
+  "update-failed", "update-not-effective", "restart-unavailable",
+];
+const ENTRY_GUIDE_HEADINGS = ["Install", "Enable", "Update", "Verify", "Remove"];
+
+function entryGuide(title) {
+  return [`# ${title} installation`, ...ENTRY_GUIDE_HEADINGS.flatMap((heading) => [`## ${heading}`, "Follow the installation instructions."]), ""].join("\n");
+}
+
+function fixtureFiles() {
+  const recoveryRows = FIXTURE_ABORT_CODES.map((code) => `| \`${code}\` | The profile check stopped. | Review the configuration. |`).join("\n");
+  return {
+    "SKILL.md": [
+      "# Shared guide",
+      '<a id="language"></a>',
+      "## Language",
+      "Write procedures in English. User-facing messages remain Japanese.",
+      "## Commands",
+      "Run `brw work list` to inspect work.",
+      "Read the [language rule](SKILL.md#language).",
+      "",
+    ].join("\n"),
+    "README.md": "# Overview\n",
+    ".claude-plugin/plugin.json": JSON.stringify({ description: "Branch workflow guide." }, null, 2) + "\n",
+    ".claude-plugin/marketplace.json": JSON.stringify({ description: "Branch workflow guide." }, null, 2) + "\n",
+    "references/config.md": "# Configuration\n\nUse a clear configuration value.\n",
+    "references/recovery.md": [
+      "# Recovery",
+      '<a id="stop-words"></a>',
+      "## Stop words",
+      "| Code | Meaning | Next step |",
+      "|---|---|---|",
+      recoveryRows,
+      "## Restore",
+      "Review the saved state before continuing.",
+      "",
+    ].join("\n"),
+    "references/install-claude.md": entryGuide("Claude"),
+    "references/install-codex.md": entryGuide("Codex"),
+    "scripts/fresh-start/core.mjs": `export const ABORT_CODES = [${FIXTURE_ABORT_CODES.map((code) => JSON.stringify(code)).join(", ")}];\n`,
+  };
+}
+
+function writeFixture(root) {
+  for (const [relative, contents] of Object.entries(fixtureFiles())) {
+    const file = path.join(root, relative);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, contents);
+  }
+}
+
+function mutateFixture(root, relative, transform) {
+  const file = path.join(root, relative);
+  writeFileSync(file, transform(readFileSync(file, "utf8")));
+}
+
+/** Exercise each documentation rule against a small, synthetic corpus. */
+export function runDocsRulesChecks(eq) {
+  const root = mkdtempSync(path.join(tmpdir(), "brw-doc-rules-"));
+  const hasFailure = (result, code, file, line) => result.failures.some((item) => item.code === code && item.file === file && (line === undefined || item.line === line));
+  const assertMutation = (name, mutate, code, file, line) => {
+    writeFixture(root);
+    mutate();
+    const result = checkDocs(root);
+    eq(name, [result.ok, hasFailure(result, code, file, line)], [false, true]);
+  };
+
+  try {
+    writeFixture(root);
+    const clean = checkDocs(root);
+    eq("brw-entry-unify/9.1 synthetic control corpus has no failures", [clean.ok, clean.failures], [true, []]);
+
+    // Eleven repeated words are allowed; the twelfth repeated word crosses the shingle threshold.
+    const eleven = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda";
+    const twelve = `${eleven} mu`;
+    mutateFixture(root, "references/config.md", (text) => `${text}\n${eleven}\n`);
+    mutateFixture(root, "references/recovery.md", (text) => `${text}\n${eleven}\n`);
+    let result = checkDocs(root);
+    eq("brw-entry-unify/9.1 eleven repeated words remain allowed", hasFailure(result, "text-duplicate", "references/recovery.md"), false);
+    writeFixture(root);
+    mutateFixture(root, "references/config.md", (text) => `${text}\n${twelve}\n`);
+    mutateFixture(root, "references/recovery.md", (text) => `${text}\n${twelve}\n`);
+    result = checkDocs(root);
+    eq("brw-entry-unify/9.1 twelve repeated words report the later document and line", hasFailure(result, "text-duplicate", "references/recovery.md", 16), true);
+
+    assertMutation("brw-entry-unify/9.1 duplicate anchor reports its file and line", () => mutateFixture(root, "references/config.md", (text) => `${text}<a id="language"></a>\n`), "rule-id-duplicate", "references/config.md", 4);
+    assertMutation("brw-entry-unify/9.2 removed term reports its file and line", () => mutateFixture(root, "references/config.md", (text) => `${text}Use preview mode.\n`), "removed-term", "references/config.md", 4);
+    assertMutation("brw-entry-unify/9.3 unknown command on same line as valid work command is reported", () => mutateFixture(root, "SKILL.md", (text) => text.replace("Run `brw work list` to inspect work.", "Run `brw work list` then `brw work planning` on this line.")), "unknown-command", "SKILL.md", 6);
+
+    writeFixture(root);
+    let skill = readFileSync(path.join(root, "SKILL.md"), "utf8").trimEnd().split("\n");
+    writeFileSync(path.join(root, "SKILL.md"), `${[...skill, ...Array(120 - skill.length).fill("A short procedure line.")].join("\n")}\n`);
+    result = checkDocs(root);
+    eq("brw-entry-unify/9.4 exactly 120 skill lines pass", hasFailure(result, "budget-over", "SKILL.md"), false);
+    mutateFixture(root, "SKILL.md", (text) => `${text}A short procedure line.\n`);
+    result = checkDocs(root);
+    eq("brw-entry-unify/9.4 121 skill lines fail", hasFailure(result, "budget-over", "SKILL.md"), true);
+    writeFixture(root);
+    const refFile = path.join(root, "references/config.md");
+    const refLines = readFileSync(refFile, "utf8").trimEnd().split("\n");
+    writeFileSync(refFile, `${[...refLines, ...Array(150 - refLines.length).fill("A short configuration line.")].join("\n")}\n`);
+    result = checkDocs(root);
+    eq("brw-entry-unify/9.4 exactly 150 reference lines pass", hasFailure(result, "budget-over", "references/config.md"), false);
+    mutateFixture(root, "references/config.md", (text) => `${text}A short configuration line.\n`);
+    result = checkDocs(root);
+    eq("brw-entry-unify/9.4 151 reference lines fail", hasFailure(result, "budget-over", "references/config.md"), true);
+
+    assertMutation("brw-entry-unify/9.5 broken local link reports its file and line", () => mutateFixture(root, "SKILL.md", (text) => text.replace("SKILL.md#language", "missing.md#language")), "rule-link-broken", "SKILL.md", 7);
+    assertMutation("brw-entry-unify/9.6 Japanese procedure text reports its file and line", () => mutateFixture(root, "references/config.md", (text) => `${text}設定を確認する。\n`), "japanese-in-procedure", "references/config.md", 4);
+    assertMutation("brw-entry-unify/2.2 repeated language rule reports its file and line", () => mutateFixture(root, "references/config.md", (text) => `${text}Japanese language guidance belongs here.\n`), "language-rule-repeated", "references/config.md", 4);
+    assertMutation("brw-entry-unify/9.7 entry-specific term in shared guide reports its file and line", () => mutateFixture(root, "SKILL.md", (text) => `${text}The plugin activates this guide.\n`), "entry-term-in-shared", "SKILL.md");
+    assertMutation("brw-entry-unify/3.4 reordered headings are reported", () => mutateFixture(root, "references/install-codex.md", (text) => text.replace("## Enable", "## TEMP").replace("## Update", "## Enable").replace("## TEMP", "## Update")), "entry-heading-order", "references/install-codex.md");
+    assertMutation("brw-entry-unify/7.4 missing stop word is reported", () => mutateFixture(root, "references/recovery.md", (text) => text.replace("| `update-failed` | The profile check stopped. | Review the configuration. |\n", "")), "stop-word-mismatch", "references/recovery.md");
+    assertMutation("brw-entry-unify/2.3 quoted Japanese output is reported", () => mutateFixture(root, "references/config.md", (text) => `${text}\n\`\`\`text\n中止: unknown-form\n\`\`\`\n`), "output-quoted", "references/config.md", 6);
+
+    writeFixture(root);
+    rmSync(path.join(root, "references/recovery.md"));
+    result = checkDocs(root);
+    eq("brw-entry-unify/9.1 missing required file is reported", hasFailure(result, "file-missing", "references/recovery.md"), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
