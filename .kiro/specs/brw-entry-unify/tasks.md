@@ -21,7 +21,7 @@
   - _Boundary: C6_
   - _Requirements: 1.1, 9.5_
 
-- [ ] 2.2 規則の重複を検出する（P 以外。2.1 の後）
+- [x] 2.2 規則の重複を検出する（P 以外。2.1 の後）
   - 識別子の重複（`rule-id-duplicate`）、リンク先の不在（`rule-link-broken`）、12 語の連続の重複（`text-duplicate`。`install-claude.md` と `install-codex.md` の組は対象外）を検出する（完了の判定: 同じ識別子を 2 箇所に置いた合成の文書で `rule-id-duplicate` が出る。12 語が 2 つのファイルにある合成の文書で `text-duplicate` が出る）
   - _Boundary: C6_
   - _Depends: 2.1_

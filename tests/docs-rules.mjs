@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 const REQUIRED_FILES = [
@@ -159,8 +159,148 @@ export function collectDocs(root) {
   return { docs, failures };
 }
 
-/** Check the documentation collection; later tasks add the rule evaluations. */
+function checkDuplicateIds(docs, failures) {
+  const seen = new Map();
+  for (const doc of docs) {
+    for (const anchor of doc.ids) {
+      const first = seen.get(anchor.id);
+      if (first) {
+        failures.push(failure(
+          "rule-id-duplicate",
+          doc.file,
+          anchor.line,
+          `Anchor "${anchor.id}" also appears in ${first.file}:${first.line}`,
+        ));
+      } else {
+        seen.set(anchor.id, { file: doc.file, line: anchor.line });
+      }
+    }
+  }
+}
+
+function checkLinks(root, docs, failures) {
+  const anchorsByFile = new Map(docs.map((doc) => {
+    const anchors = new Set(doc.ids.map(({ id }) => id));
+    const headingCounts = new Map();
+    for (const { text } of doc.prose) {
+      const heading = text.match(/^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/);
+      if (!heading) continue;
+      const base = heading[1]
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/`([^`]*)`/g, "$1")
+        .replace(/<[^>]*>/g, "")
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}_ -]/gu, "")
+        .trim()
+        .replace(/\s+/g, "-");
+      if (!base) continue;
+      const count = headingCounts.get(base) ?? 0;
+      headingCounts.set(base, count + 1);
+      anchors.add(count === 0 ? base : `${base}-${count}`);
+    }
+    return [doc.file, anchors];
+  }));
+  for (const doc of docs) {
+    for (const link of doc.links) {
+      const target = link.target.trim();
+      if (!target || /^[a-z][a-z\d+.-]*:/i.test(target) || target.startsWith("//")) continue;
+
+      const hashAt = target.indexOf("#");
+      const beforeFragment = hashAt < 0 ? target : target.slice(0, hashAt);
+      const queryAt = beforeFragment.indexOf("?");
+      const rawPath = queryAt < 0 ? beforeFragment : beforeFragment.slice(0, queryAt);
+      const rawAnchor = hashAt < 0 ? "" : target.slice(hashAt + 1).split("?", 1)[0];
+      let targetPath;
+      let anchor;
+      try {
+        targetPath = decodeURIComponent(rawPath);
+        anchor = decodeURIComponent(rawAnchor);
+      } catch {
+        failures.push(failure("rule-link-broken", doc.file, link.line, `Invalid local link: ${target}`));
+        continue;
+      }
+      const resolvedPath = path.resolve(root, path.dirname(doc.file), targetPath || path.basename(doc.file));
+      const relativeTarget = path.relative(root, resolvedPath);
+      let exists = relativeTarget !== ".." && !relativeTarget.startsWith(`..${path.sep}`);
+      try {
+        if (exists) statSync(resolvedPath);
+      } catch {
+        exists = false;
+      }
+      if (!exists) {
+        failures.push(failure("rule-link-broken", doc.file, link.line, `Missing local target: ${target}`));
+        continue;
+      }
+
+      const markdownTarget = !targetPath || /\.md$/i.test(targetPath);
+      if (anchor && markdownTarget) {
+        const anchorFile = targetPath ? path.posix.normalize(path.posix.join(path.posix.dirname(doc.file), targetPath)) : doc.file;
+        if (!anchorsByFile.get(anchorFile)?.has(anchor)) {
+          failures.push(failure("rule-link-broken", doc.file, link.line, `Missing anchor "${anchor}" in ${anchorFile}`));
+        }
+      }
+    }
+  }
+}
+
+const INSTALL_PAIR = new Set(["references/install-claude.md", "references/install-codex.md"]);
+
+function isInstallPair(left, right) {
+  return left !== right && INSTALL_PAIR.has(left) && INSTALL_PAIR.has(right);
+}
+
+function normalizedWords(text) {
+  const prose = text
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/`[^`]*`/g, " ");
+  return (prose.toLowerCase().match(/[a-z]+(?:['’][a-z]+)*/g) ?? []);
+}
+
+function checkDuplicateText(docs, failures) {
+  const occurrences = new Map();
+  for (const doc of docs) {
+    let run = [];
+    let previousLine = null;
+    const filePhrases = new Map();
+    const flush = () => {
+      for (let index = 0; index + 12 <= run.length; index += 1) {
+        const window = run.slice(index, index + 12);
+        const phrase = window.map(({ word }) => word).join(" ");
+        if (!filePhrases.has(phrase)) filePhrases.set(phrase, window[0].line);
+      }
+      run = [];
+      previousLine = null;
+    };
+
+    for (const entry of doc.prose) {
+      if (!entry.text.trim() || (previousLine !== null && entry.line !== previousLine + 1)) flush();
+      if (!entry.text.trim()) continue;
+      const words = normalizedWords(entry.text);
+      if (words.length === 0) {
+        flush();
+        continue;
+      }
+      run.push(...words.map((word) => ({ word, line: entry.line })));
+      previousLine = entry.line;
+    }
+    flush();
+    for (const [phrase, line] of filePhrases) {
+      const entries = occurrences.get(phrase) ?? [];
+      const prior = entries.find((entry) => !isInstallPair(entry.file, doc.file));
+      if (prior) {
+        failures.push(failure("text-duplicate", doc.file, line, `12-word phrase also appears in ${prior.file}:${prior.line}: "${phrase}"`));
+      }
+      entries.push({ file: doc.file, line });
+      occurrences.set(phrase, entries);
+    }
+  }
+}
+
+/** Check the documentation collection and evaluate rules that depend on multiple documents. */
 export function checkDocs(root) {
-  const { failures } = collectDocs(root);
+  const { docs, failures } = collectDocs(root);
+  checkDuplicateIds(docs, failures);
+  checkLinks(root, docs, failures);
+  checkDuplicateText(docs, failures);
   return { ok: failures.length === 0, failures };
 }
