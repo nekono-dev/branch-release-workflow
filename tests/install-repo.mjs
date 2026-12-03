@@ -67,6 +67,13 @@ try {
   for (const [path, digest] of Object.entries(vendor.files)) {
     assert.equal(digest, `sha256:${createHash("sha256").update(readFileSync(join(repo, path))).digest("hex")}`, `${path} の記録ハッシュ`);
   }
+  const runtimeSkill = join(repo, ".worktree/.brw/runtime/SKILL.md");
+  const savedRuntimeSkill = readFileSync(runtimeSkill);
+  const copiedSkill = readFileSync(join(skill, "SKILL.md"));
+  writeFileSync(runtimeSkill, Buffer.concat([savedRuntimeSkill, Buffer.from("\nlocal runtime edit\n")]));
+  await assert.rejects(install({ repoDir: repo }), /未コミットの変更.*同梱しません/);
+  assert.deepEqual(readFileSync(join(skill, "SKILL.md")), copiedSkill, "runtime の変更を記録済み commit の内容として同梱しない");
+  writeFileSync(runtimeSkill, savedRuntimeSkill);
   assert.match(result.notes.join("\n"), /同梱/);
   assert.match(result.notes.join("\n"), /信頼/);
   assert.match(result.notes.join("\n"), /ネットワーク/);

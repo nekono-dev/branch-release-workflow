@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSy
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { ensureRuntime } from "./launcher/launch.mjs";
 import { installCodexHooks, registrationSourceOf } from "./hook-install.mjs";
+import { runtimeStatus } from "./runtime-state.mjs";
 
 const OFFICIAL_SOURCE_URL = "https://github.com/nekono-dev/branch-release-workflow.git";
 const INSTALL_DIR = ".agent-hooks/branch-release-workflow";
@@ -174,6 +175,10 @@ async function installRepoFromSource({ repoDir, skillsDir, sourceUrl = OFFICIAL_
     if (runtime.status === "unavailable") throw new Error(`取得物を用意できません: ${runtime.reason ?? "理由不明"}`);
 
     const runtimeDir = runtime.runtimeDir;
+    const state = runtimeStatus(runtimeDir);
+    const quotedRuntime = `'${runtimeDir.replaceAll("'", "'\\''")}'`;
+    if (!state.ok) throw new Error(`取得物の状態を確認できないため、同梱を停止しました: ${state.reason}。確認: git -C ${quotedRuntime} status`);
+    if (state.dirty) throw new Error(`取得物に未コミットの変更があるため、記録された Git commit と異なる内容を同梱しません。確認: git -C ${quotedRuntime} status。変更を保管してから取得物を再取得し、導入をやり直してください`);
     const launchSource = join(runtimeDir, ENTRY_SOURCE);
     const launchStat = lstatSync(launchSource);
     if (launchStat.isSymbolicLink() || !launchStat.isFile()) throw new Error(`入口の原本がありません: ${launchSource}`);

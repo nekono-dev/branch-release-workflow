@@ -2,11 +2,12 @@
 // 与える差: 表示名・導入先（この実行中のスクリプトの実体から求める）・起動スクリプト・手動更新の手順・戦略（git の clone・Claude プラグイン）。
 // 判定・更新・起動し直しの流れは汎用部品（ensureFresh）に任せる。BRW の名前は、このファイル（scripts/fresh-start/ の外）にだけ置く。
 import { realpathSync } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ABORT_EXIT_CODE, ensureFresh, formatAbort } from "./fresh-start/core.mjs";
 import { gitStrategy } from "./fresh-start/strategy-git.mjs";
 import { claudePluginStrategy } from "./fresh-start/strategy-claude-plugin.mjs";
+import { runtimeStatus } from "./runtime-state.mjs";
 
 /** Claude プラグインの導入の識別子（<プラグイン>@<マーケットプレイス>）。手動更新の手順に使う。 */
 export const BRW_PLUGIN = "branch-release-workflow@nekono-dev";
@@ -43,12 +44,32 @@ export function brwManualUpdate(root) {
 
 /** BRW のプロファイル（汎用部品に渡す差）。戦略は git の clone・Claude プラグインの順。 */
 export function brwProfile(root = brwRoot()) {
+  const target = resolve(root);
+  const managedRuntime = basename(target) === "runtime"
+    && basename(dirname(target)) === ".brw"
+    && basename(dirname(dirname(target))) === ".worktree";
+  const inspectRuntime = `git -C ${shellQuote(target)} status --short`;
+  // 取得物では、既存の更新手順に入る前と、排他中の再検査で未コミットの変更を検出する。
+  const strategy = managedRuntime ? {
+    ...gitStrategy,
+    async check(ctx) {
+      const state = runtimeStatus(ctx.root, Math.max(1, ctx.deadline - Date.now()));
+      if (!state.ok) return { ok: false, code: "invalid", detail: `BRW の取得物の状態を確認できません: ${state.reason}` };
+      if (state.dirty) return {
+        ok: false,
+        code: "invalid",
+        detail: "BRW の取得物に未コミットの変更があります。変更を保管するには取得物ディレクトリごと別の場所へ退避し、導入先の入口から再実行してください",
+      };
+      return gitStrategy.check(ctx);
+    },
+  } : gitStrategy;
+  const manualUpdate = brwManualUpdate(root);
   return {
     name: "BRW",
     root,
     entry: BRW_ENTRY,
-    manualUpdate: brwManualUpdate(root),
-    strategies: [gitStrategy, claudePluginStrategy],
+    manualUpdate: (id) => (managedRuntime && id === "git" ? [`取得物の状態を確認: ${inspectRuntime}`] : manualUpdate(id)),
+    strategies: [strategy, claudePluginStrategy],
   };
 }
 
