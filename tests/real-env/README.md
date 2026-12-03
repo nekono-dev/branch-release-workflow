@@ -539,6 +539,19 @@ node tests/real-env/plugin-update-observe.mjs   # 5 つの観察。食い違い�
 - 結果は、観察ごとの「設計どおり」「食い違い」と、最後に機械可読の 1 行（`観察結果（機械可読）: {...}`）で出る。
 - 後片付けは `plugin-lab.mjs` と同じく、この実行が作った一時ディレクトリとサーバーだけを対象にする。
 
+# Codex の repo-contained skill 探索と取得時間（brw-repo-contained 6.2）
+
+実際の Codex CLI で、導入先を新しく clone した場合と linked worktree の場合の skill 探索、およびフック内の初回取得時間を確かめる。`BRW_REAL_ENV=1` を付けたときだけ動き、付けなければ説明を出して終了コード 0 で何もしない。
+
+```sh
+BRW_REAL_ENV=1 node tests/real-env/repo-contained.mjs
+```
+
+- 一時 Git 配布元・clone・linked worktree・`HOME`・`CODEX_HOME` を作り、Git の URL 書き換えも一時設定に限定する。利用者の設定や認証情報は読み書きせず、GitHub へ接続しない。終了時に一時ファイルを削除する。
+- `codex app-server` の `skills/list` と `hooks/list` で両方の作業場所を調べ、同梱 skill の実ファイルと親 checkout のフック登録を確認する。取得時間は、Codex が実際に呼び出す一時の計測ラッパーから本番のフックコマンドへ転送して測る。
+- Codex の `exec` は隔離した `CODEX_HOME` と loopback の未接続モデル endpoint で起動する。モデル応答や外部通信は成功条件にせず、実際にフックが呼ばれて計測記録を作ったことを確認する。9 秒以内に計測記録がない場合、RPC が期限を超えた場合、または計測が Codex のフック制限時間を超えた場合は失敗する。
+- 出力には Codex の版、clone と linked worktree それぞれの skill 探索、実測した取得時間、Codex が報告したフック制限時間を表示する。この時間はローカル配布元からの取得・起動の測定であり、ネットワーク遅延の見積もりではない。
+
 # 期限切れの打ち切りと起動し直しの実機の観察（brw-fresh-start 1.3）
 
 応答しない相手と孫プロセスを起こすコマンドを、期限で打ち切ったあとに孫まで止まることを観察する（poc/design_03.md・design_04.md）。あわせて、1.1 の道具で版を上げた更新を自ら行い、更新後の導入先の起動スクリプトを元の引数のまま子として起動し、終了コードが親に伝わることを観察する（design.md の起動し直し）。`BRW_REAL_ENV=1` のときだけ動き、付けなければ説明を出して終了コード 0 で何もしない。

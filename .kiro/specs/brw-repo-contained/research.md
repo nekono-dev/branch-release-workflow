@@ -120,3 +120,9 @@
 5. `stale-launcher` の新しい判定規則（相対形と旧絶対形が共存したとき）。
 6. 登録の文字列を変えたとき、Codex の承認が再要求されるか。
 7. 浅い clone での `strategy-git` の fetch・ff-only の動作。
+
+## タスク 6.2 の実測（2026-12-03）
+
+- `BRW_REAL_ENV=1 node tests/real-env/repo-contained.mjs` を Codex CLI 0.172.0 で実行した。実際の `brw setup` 後に作った新しい clone と linked worktree の双方で、Codex が同梱した `SKILL.md` を検出し、親 checkout のフック設定を各作業場所から 1 件読み込んだ。
+- Codex の `UserPromptSubmit` で、ローカルの配布元から浅く取得して応答するまで 153 ミリ秒だった。Codex が通知した当該フックの制限時間は 600 秒。入口の取得上限は 3 秒を維持した。
+- 計測は使い捨ての HOME・CODEX_HOME とローカルの配布元を使った。通信を経由する配布元の取得時間は計測範囲外。

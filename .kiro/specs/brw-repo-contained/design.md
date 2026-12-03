@@ -111,6 +111,7 @@ graph TB
 - `scripts/launcher/launch.mjs`（新規）— 導入先へコピーされる入口の原本。`ensureRuntime` を export し、直接実行時に転送する。
 - `scripts/install-repo.mjs`（新規）— 導入先への書き込み（入口・同梱 skill・`vendor.json`・登録）。
 - `scripts/install-check.mjs`（新規）— 導入の検査（要件 2.4・4.5・6.4・7.4・9.2・9.3）。
+- `scripts/runtime-state.mjs`（新規）— 導入時と、リポジトリ内の取得物を最新化する前に、未コミットの変更を読み取り専用で確かめる。
 - `scripts/legacy-clean.mjs`（新規）— 旧配置の検出と片付け（要件 10）。
 - `scripts/hook-install.mjs`（変更）— 登録の書式を相対の形にし、旧い絶対パスの BRW の定義を新しい形へ置き換える。
 - `scripts/setup-cli.mjs`（変更）— `setup` が `install-repo`・`install-check`・`--clean-legacy` を呼ぶ。
@@ -389,10 +390,10 @@ export function cleanLegacy(opts: { home: string; approved: boolean }): { remove
 
 ### E2E（実機の確認）
 - Codex 0.172.0 で、導入先に同梱した skill が、新しい clone と linked worktree の両方で見つかる（要件 7.1。PoC P1・P4 の再現）。
-- 実際のフックの時間制限の中で、初回の取得が収まるか（研究ログのリスク）。
+- `BRW_REAL_ENV=1 node tests/real-env/repo-contained.mjs` で、実際のフックの制限時間と、ローカル配布元からの初回取得にかかった時間を測る。
 
 ## Security Considerations
-- 取得元は導入時に `vendor.json` へ記録する公式の取得元で、入口は URL を標準入力・環境から受け取らない（フックの入力で取得元を差し替えられない）。
+- 入口は実行ファイルに記載した公式 URL から取得する。導入時に `vendor.json` へ同じ URL を記録し、導入の検査で照合する。
 - 入口は取得物のコードを、取得に成功した後の転送先としてだけ実行する。拒否の判定を入口が自前で行うのは、取得できない場面の安全側の応答だけ。
 - 片付けは、BRW のものと確認できないファイルを外さず、承認がなければ何も削除しない。
 
