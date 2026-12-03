@@ -71,7 +71,7 @@
   - _Boundary: C2_
   - _Requirements: 3.2, 3.4, 6.1, 7.2_
 
-- [ ] 3.5 (P) Codex の入口資料 `references/install-codex.md` を作る
+- [x] 3.5 (P) Codex の入口資料 `references/install-codex.md` を作る
   - 導入、有効化、更新、確認、外し方の順の `##` 見出しで、`brw setup`、導入先内の入口・skill・相対フック登録、初回取得の通信と `/hooks` での信頼、明示的な `--skills-dir`、linked worktree への反映、取得物と同梱資料の更新、AGENTS.md に入れる 1 行（導入先の入口から `brw guard` を実行）、フック定義の外し方と承認後の旧配置の撤去を英語で書く（完了の判定: 見出しの並びが `install-claude.md` と一致し、AGENTS.md の 1 行が書かれている）
   - _Boundary: C2_
   - _Requirements: 3.2, 3.4, 6.2, 7.2_
