@@ -15,7 +15,7 @@
   - _Requirements: 9.2_
 
 - [ ] 2. 手順書の検査を作る（まだ `selftest.mjs` からは呼ばない）
-- [ ] 2.1 検査の土台を作る（文書の読み込み、規則の抽出）
+- [x] 2.1 検査の土台を作る（文書の読み込み、規則の抽出）
   - `tests/docs-rules.mjs` を新規に作り、対象の集合（`SKILL.md`・`references/*.md`・`README.md`・`.claude-plugin/*.json` の説明文）を読み込む。コードブロックと表を、散文の検査から外す。`<a id="…"></a>` の識別子とリンク（`](…#…)`）を抽出する（完了の判定: 関数 `checkDocs(root)` が `{ ok, failures }` を返し、対象の集合の件数を試験で確かめられる）
   - Node.js の標準モジュールだけを使い、外部パッケージを入れない（完了の判定: `import` が `node:` の標準モジュールだけ）
   - _Boundary: C6_
