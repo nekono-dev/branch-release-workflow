@@ -65,7 +65,7 @@
   - _Boundary: C3_
   - _Requirements: 7.1, 7.2, 7.3_
 
-- [ ] 3.4 (P) Claude の入口資料 `references/install-claude.md` を作る
+- [x] 3.4 (P) Claude の入口資料 `references/install-claude.md` を作る
   - 導入、有効化、更新、確認、外し方の順の `##` 見出しで、プラグインの導入、リポジトリでの有効化、CI での利用、更新（`claude plugin update`）、フックの確認、`EnterWorktree` の承認と注意を英語で書く（完了の判定: 見出しの並びが 2.4 の検査の基準と一致する。`install-codex.md` と見出しの順が同じ）
   - 宣言の作成と commit は `SKILL.md` の `declaration-source` へのリンクにする
   - _Boundary: C2_
